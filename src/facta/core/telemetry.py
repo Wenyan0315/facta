@@ -27,7 +27,9 @@ from dataclasses import dataclass, field
 # 线程边界处由 spawn 显式转录），网关记账时读当前值——两重叠 Run 各归各的
 # 调用，快照差窗口的双记由逐笔真值取代（外部评审 0.04 双记回归）。
 
-_ATTRIB: ContextVar[tuple[str, str]] = ContextVar("facta_attribution", default=("", ""))
+_ATTRIB: ContextVar[tuple[str, str, str]] = ContextVar(
+    "facta_attribution", default=("", "", "")
+)
 _EXTRA_FLAGS: ContextVar[tuple[str, ...]] = ContextVar("facta_extra_flags", default=())
 _BUDGET_GUARD: ContextVar[Callable[[], str | None]] = ContextVar(
     "facta_budget_guard", default=lambda: None
@@ -39,16 +41,20 @@ class BudgetExceededError(RuntimeError):
 
 
 @contextmanager
-def attribution(task_id: str = "", run_id: str = "") -> Iterator[None]:
-    """把 (task_id, run_id) 绑进当前调用链：网关记账逐笔读取。"""
-    token = _ATTRIB.set((task_id, run_id))
+def attribution(
+    task_id: str = "", run_id: str = "", session_id: str = "",
+) -> Iterator[None]:
+    """把 (task_id, run_id, session_id) 绑进当前调用链：网关记账与 durable
+    子任务记录逐笔读取。session_id 是 R5 加的最窄扩展——父会话归属只在
+    执行点知道，不给 ToolContext/build_agent 加参数（签名面不扩散）。"""
+    token = _ATTRIB.set((task_id, run_id, session_id))
     try:
         yield
     finally:
         _ATTRIB.reset(token)
 
 
-def current_attribution() -> tuple[str, str]:
+def current_attribution() -> tuple[str, str, str]:
     return _ATTRIB.get()
 
 
@@ -98,6 +104,25 @@ def reset_call_purpose(token: Token[str]) -> None:
 
 def current_call_purpose() -> str:
     return _PURPOSE.get()
+
+
+# R5：当前正在执行的工具调用 id（主循环在 agent.execute 外层注入）。
+# durable fan-out 靠它把子任务记录绑定到父会话里那条 tool_call——
+# 不扩 registry.execute 的参数面，工具签名零改动。
+_TOOL_CALL: ContextVar[str] = ContextVar("facta_tool_call_id", default="")
+
+
+@contextmanager
+def tool_call_scope(call_id: str) -> Iterator[None]:
+    token = _TOOL_CALL.set(call_id)
+    try:
+        yield
+    finally:
+        _TOOL_CALL.reset(token)
+
+
+def current_tool_call_id() -> str:
+    return _TOOL_CALL.get()
 
 
 @contextmanager
@@ -342,7 +367,7 @@ class CallLedger:
         if call_id is None:
             self._seq += 1
             call_id = f"c{self._seq:04d}"
-        ctx_task, ctx_run = current_attribution()
+        ctx_task, ctx_run, _ = current_attribution()
         if usage is not None:
             usage = dict(usage)
             usage.setdefault("reasoning_tokens", None)

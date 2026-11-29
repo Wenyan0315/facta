@@ -15,6 +15,9 @@ import pytest
 @pytest.fixture(autouse=True)
 def _isolate_tasks_dir(tmp_path, monkeypatch):
     monkeypatch.setattr("facta.orchestrator.task.TASKS_DIR", tmp_path / "tasks")
+    # R5：durable 子任务现场默认落在 TASKS_DIR/subtasks；同一把钥匙隔离，
+    # 避免跑测试时往仓库 data/ 写记录。
+    monkeypatch.setattr("facta.orchestrator.subtask.TASKS_DIR", tmp_path / "tasks")
 
 
 @pytest.fixture(scope="session")

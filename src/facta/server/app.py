@@ -499,7 +499,7 @@ def _run_scope(ctx: AppContext, run: Run, task: Task | None):
             return f"预算耗尽（budget_exhausted）：已花费 {used:.4f} ≥ 预算 {task.budget}"
         return None
 
-    with attribution(tid, run.run_id), budget_scope(guard):
+    with attribution(tid, run.run_id, run.session_id), budget_scope(guard):
         yield
 
 

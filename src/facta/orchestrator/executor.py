@@ -14,6 +14,7 @@ from facta.core.telemetry import (
     budget_scope,
     current_attribution,
     current_budget_guard,
+    tool_call_scope,
 )
 from facta.core.types import Message
 from facta.memory.compressor import trim_incomplete_round
@@ -103,7 +104,7 @@ def _run_parallel(
     guard = current_budget_guard()
 
     def _one(tc: dict) -> str:
-        with attribution(*attr), budget_scope(guard):
+        with attribution(*attr), budget_scope(guard), tool_call_scope(tc["id"]):
             return agent.execute(
                 tc["name"], tc["arguments"],
                 confirm=on_confirm, on_event=on_event, should_cancel=should_cancel,
@@ -153,13 +154,15 @@ def _execute_tool_calls(
         if parallel_ok and len(batch) > 1:
             results = _run_parallel(batch, agent, on_confirm, on_event, should_cancel)
         else:
-            results = [
-                agent.execute(
-                    tc["name"], tc["arguments"], confirm=on_confirm, on_event=on_event,
-                    should_cancel=should_cancel,
-                )
-                for tc in batch
-            ]
+            # R5：逐条注入 tool_call 作用域——durable fan-out 用父 tool_call id
+            # 绑定子任务记录；串行执行，退出作用域即复位。
+            results = []
+            for tc in batch:
+                with tool_call_scope(tc["id"]):
+                    results.append(agent.execute(
+                        tc["name"], tc["arguments"], confirm=on_confirm, on_event=on_event,
+                        should_cancel=should_cancel,
+                    ))
         # 按序回填（点菜顺序，确定性——模型靠位置对应 tool_call_id）
         for tc, result in zip(batch, results, strict=True):
             # 结果以 role="tool" 回填，tool_call_id 对应是哪次调用
