@@ -293,11 +293,13 @@ def _mark_running(run_id: str) -> Callable[[SubtaskRecord], None]:
     return mutate
 
 
-def _mark_resumed(run_id: str) -> Callable[[SubtaskRecord], None]:
+def _mark_resumed(run_id: str, operation_id: str = "") -> Callable[[SubtaskRecord], None]:
     """恢复续跑的 running 迁移：不动 started_at——同一 attempt 的时钟不归零。"""
     def mutate(record: SubtaskRecord) -> None:
         record.status = STATUS_RUNNING
         record.active_run_id = run_id
+        if operation_id:
+            record.recovery_operation_id = operation_id
     return mutate
 
 
@@ -477,16 +479,18 @@ def _resume_interrupted_subtask(
     confirm: Callable[[str, dict], bool] | None,
     on_event: Callable[[str, dict], None] | None,
     should_cancel: Callable[[], bool] | None,
+    operation_id: str = "",
 ) -> tuple[RunResult | None, str]:
     """interrupted 原 attempt 续跑（Spec §3.3）：heal → resume 段 → 续跑 → 终态。
 
     返回 (None, 原因) = 记录被并发变更（CAS 失败，调用方按 mismatch 等人）。
     轮数预算 = max(1, record.max_rounds - rounds_used)——同一 attempt 的总
-    预算不因重启归零（底片即游标）。
+    预算不因重启归零（底片即游标）。operation_id 非空时随 CAS 落进记录
+    （PR3 恢复操作幂等键）。
     """
     if store.transition(
         rec.subtask_id, expect_status=STATUS_INTERRUPTED, expect_attempt=rec.attempt,
-        mutate=_mark_resumed(run_id),
+        mutate=_mark_resumed(run_id, operation_id),
     ) is None:
         return None, "恢复被抢先：记录已不在 interrupted"
 
@@ -700,6 +704,211 @@ def recover_fanout_barrier(
         if err is not None:
             return err
     return None
+
+
+# ---- R5 PR3：单任务 resume / retry（p1-spec-durable-retry）----
+
+_TERMINAL_SUBTASK = frozenset({STATUS_COMPLETED, STATUS_FAILED, STATUS_CANCELLED})
+
+
+def check_recovery_request(
+    kind: object, rec: SubtaskRecord, expected_attempt: object, operation_id: object,
+) -> tuple[str, int]:
+    """状态矩阵预检（Spec §1）：("", 0)=可执行或幂等补交付；(错误串, HTTP 码)。
+
+    422 = 状态/组合不允许（含 expected_attempt 不符）；409 = 另一操作进行中。
+    API 入口与执行入口共用同一判据——两处不漂移。
+    """
+    if kind not in ("resume", "retry"):
+        return f"未知操作：{kind!r}（只认 resume/retry）", 422
+    if not isinstance(operation_id, str) or not operation_id.strip():
+        return "operation_id 不能为空", 422
+    if not isinstance(expected_attempt, int) or expected_attempt != rec.attempt:
+        return f"expected_attempt 不符（当前 attempt {rec.attempt}）", 422
+    if rec.status in (STATUS_QUEUED, STATUS_RUNNING):
+        if rec.recovery_operation_id == operation_id:
+            return "", 0   # 同 operation：恢复句柄幂等，不重复执行
+        return (
+            f"子任务正在执行中（operation {str(rec.recovery_operation_id or '')[:8] or '未知'}）",
+            409,
+        )
+    if rec.recovery_operation_id == operation_id and rec.status in _TERMINAL_SUBTASK:
+        return "", 0   # 同 operation 已终态：只补交付回执
+    if kind == "resume":
+        if rec.status == STATUS_COMPLETED:
+            return "", 0   # §7.1：completed 上 resume 返回原结果，不执行
+        if rec.status != STATUS_INTERRUPTED:
+            return f"resume 只作用于 interrupted（当前 {rec.status}）", 422
+    elif rec.status != STATUS_FAILED:
+        return f"retry 只作用于 failed（当前 {rec.status}）", 422
+    return "", 0
+
+
+def _receipt(rec: SubtaskRecord, operation_id: str) -> str:
+    """恢复回执（单行，含幂等标记 operation <op8>，Spec §3）。"""
+    summary = rec.result_summary or (rec.error or {}).get("message") or "（无存档结论）"
+    return (
+        f"[恢复回执] 子任务 {rec.subtask_id[:8]}"
+        f"（attempt {rec.attempt}，operation {operation_id[:8]}）："
+        f"{rec.status}——{str(summary)[:300]}"
+    )
+
+
+def _delivered(session: Session, operation_id: str) -> bool:
+    marker = f"operation {operation_id[:8]}"
+    return any(marker in (m.content or "") for m in session.messages)
+
+
+def _retry_subtask(
+    store: SubtaskStore,
+    rec: SubtaskRecord,
+    *,
+    run_id: str,
+    operation_id: str,
+    llm: LLM,
+    registry: ToolRegistry,
+    confirm: Callable[[str, dict], bool] | None,
+    on_event: Callable[[str, dict], None] | None,
+    should_cancel: Callable[[], bool] | None,
+) -> tuple[RunResult | None, str]:
+    """failed → attempt+1 新执行段（Spec §1）：旧 attempt 现场只读保留。
+
+    新 attempt 从原始任务书建全新 Session（分歧裁定：旧失败消息不复制进
+    上下文）；旧底片归档 session-attempt-<n>.json，旧账本按 attempt 分文件
+    天然不覆盖。返回 (None, 原因)=CAS 被抢先。
+    """
+    old_attempt = rec.attempt
+    new_attempt = old_attempt + 1
+
+    def _mark_retry(r: SubtaskRecord) -> None:
+        r.status = STATUS_RUNNING
+        r.active_run_id = run_id
+        r.attempt = new_attempt
+        r.started_at = time.time()
+        r.finished_at = 0.0
+        r.error = None
+        r.result_summary = ""
+        r.recovery_operation_id = operation_id
+
+    if store.transition(
+        rec.subtask_id, expect_status=STATUS_FAILED, expect_attempt=old_attempt,
+        mutate=_mark_retry,
+    ) is None:
+        return None, "retry 被抢先：记录已不在 failed/原 attempt"
+
+    store.archive_session(rec.subtask_id, old_attempt)   # 旧底片留档后才换新
+    sub_session = Session()
+    sub_session.messages.append(Message(role="system", content=TASK_TEMPLATE.format(task=rec.task_text)))
+    sub_session.messages.append(Message(role="user", content=rec.task_text))
+    sub_agent = Agent(
+        name="sub",
+        system_prompt=TASK_TEMPLATE.format(task=rec.task_text),
+        registry=registry,
+        allowed_tools=frozenset(rec.tools),
+        max_tool_rounds=rec.max_rounds,   # 新 attempt 新预算（rounds_used 归零）
+    )
+    writer = StrictCheckpointWriter(
+        store.ledger_path(rec.subtask_id, new_attempt),
+        lambda: _save_sub_session(store, rec.subtask_id, sub_session),
+    )
+    try:
+        writer.begin(run_id)   # 新 attempt 新账本文件，旧证据不覆盖
+    except PersistenceError as exc:
+        _best_effort_fail(store, rec.subtask_id, "persistence", str(exc), sub_session)
+        return RunResult.FAILED, _durable_unavailable(str(exc))
+
+    sub_emit = _sub_emitter(on_event, rec.task_text)
+
+    def _bridge(type_: str, data: dict) -> None:
+        writer.on_event(type_, data)
+        store.append_event(
+            rec.subtask_id, type_, {**data, "task": rec.task_text[:_SUB_TASK_LEN]},
+        )
+        if sub_emit is not None:
+            sub_emit(type_, data)
+
+    try:
+        result, reply = run_turn(
+            sub_session, None, agent=sub_agent, llm=llm,
+            on_confirm=confirm, on_event=_bridge, should_cancel=should_cancel,
+            purpose="subagent",
+        )
+    except PersistenceError as exc:
+        _best_effort_fail(store, rec.subtask_id, "persistence", str(exc), sub_session)
+        with suppress(PersistenceError):
+            _save_sub_session(store, rec.subtask_id, sub_session)
+        return RunResult.FAILED, _durable_unavailable(str(exc))
+
+    conclusion = _conclusion_of(result, reply)
+    err = _finalize_subtask(
+        store, rec.subtask_id, sub_session, result, conclusion, attempt=new_attempt,
+    )
+    if err is not None:
+        return RunResult.FAILED, _durable_unavailable(err)
+    return result, conclusion
+
+
+def execute_recovery_request(
+    *,
+    session: Session,
+    agent: Agent,
+    llm: LLM,
+    run_id: str,
+    request: dict,
+    confirm: Callable[[str, dict], bool] | None = None,
+    on_event: Callable[[str, dict], None] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+    save: Callable[[], None] | None = None,
+    store: SubtaskStore | None = None,
+) -> str:
+    """消费结构化恢复请求（Spec §2–3）：返回回执；空串=回执已交付，走普通文本。
+
+    幂等三件套：同 operation 已终态只补交付；父 Session 已含回执标记不重复
+    追加；执行前 CAS 落 recovery_operation_id（防双起）。
+    """
+    store = store or SubtaskStore()
+    kind = request.get("kind")
+    sid = str(request.get("subtask_id") or "")
+    op = str(request.get("operation_id") or "")
+    rec = store.load(sid) if sid else None
+    if rec is None:
+        return f"[恢复回执] 子任务 {sid[:8] or '?'}（operation {op[:8] or '?'}）：failed——记录不存在"
+    err, _ = check_recovery_request(kind, rec, request.get("expected_attempt"), op)
+    if err:
+        return f"[恢复回执] 子任务 {sid[:8]}（operation {op[:8]}）：failed——{err}"
+
+    # 幂等补交付（同 operation 已终态 / resume 已完成兄弟）：不执行，只交回执
+    no_execution = (
+        rec.status in _TERMINAL_SUBTASK
+        and (rec.recovery_operation_id == op or (kind == "resume" and rec.status == STATUS_COMPLETED))
+    )
+    if no_execution:
+        return "" if _delivered(session, op) else _receipt(rec, op)
+    if rec.status in (STATUS_QUEUED, STATUS_RUNNING):
+        return ""   # 同 operation 在飞：不重复执行，本轮走普通文本
+
+    if kind == "resume":
+        outcome = _resume_interrupted_subtask(
+            store, rec, run_id=run_id, llm=llm, registry=agent.registry,
+            confirm=confirm, on_event=on_event, should_cancel=should_cancel,
+            operation_id=op,
+        )
+    else:
+        outcome = _retry_subtask(
+            store, rec, run_id=run_id, operation_id=op, llm=llm,
+            registry=agent.registry, confirm=confirm, on_event=on_event,
+            should_cancel=should_cancel,
+        )
+    result, detail = outcome
+    if result is None:
+        return f"[恢复回执] 子任务 {sid[:8]}（operation {op[:8]}）：failed——{detail}"
+    final = store.load(sid)
+    receipt = _receipt(final, op) if final is not None else (
+        f"[恢复回执] 子任务 {sid[:8]}（operation {op[:8]}）：{result.value}"
+    )
+    if save is not None:
+        save()
+    return receipt
 
 
 def _bound_sandbox(

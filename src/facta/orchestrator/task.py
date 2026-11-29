@@ -133,6 +133,10 @@ class Task:
     acceptance_history: list[dict] = field(default_factory=list)  # 版本历史（预留，首版不可修改）
     acceptance_results: list[dict] = field(default_factory=list)  # 判定记录（Spec §2 形状）
     outcome_evidence: str = ""       # verified / unverified:* / legacy_unverified（裁决时落）
+    # ---- R5 PR3：结构化恢复请求（p1-spec-durable-retry）----
+    # {kind: resume|retry, subtask_id, expected_attempt, operation_id}；
+    # 机器指令不走 next_text（模型不改写、不重复执行）；消费后清空。
+    recovery_request: dict | None = None
 
 
 def usage_delta(before: Any, after: Any) -> dict[str, float]:

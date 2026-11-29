@@ -66,7 +66,11 @@ from facta.orchestrator.agent import Agent
 from facta.orchestrator.assemble import AppContext, settle_session
 from facta.orchestrator.checkpoint import CheckpointWriter, Ledger, heal, ledger_path, read_ledger
 from facta.orchestrator.loop import RunResult, run_turn
-from facta.orchestrator.subtask import SubtaskStore, reconcile_subtasks
+from facta.orchestrator.subtask import (
+    SubtaskStore,
+    reconcile_subtasks,
+    records_for_parent,
+)
 from facta.orchestrator.task import (
     CONTINUE_RETRY_INTERVAL_S,
     CONTINUE_RETRY_TIMES,
@@ -123,7 +127,11 @@ from facta.tools.mcp_config import ServerSpec, load_server_specs
 from facta.tools.notes import record_provenance, resolve_note_path
 from facta.tools.registry import approval_policy
 from facta.tools.sandbox import detect_backend, sandbox_level
-from facta.tools.spawn import recover_fanout_barrier
+from facta.tools.spawn import (
+    check_recovery_request,
+    execute_recovery_request,
+    recover_fanout_barrier,
+)
 from facta.tools.worktree import (
     commit_and_merge_back,
     create_worktree,
@@ -392,6 +400,13 @@ class AcceptanceConfirmRequest(BaseModel):
 
     status: str
     detail: str = ""
+
+
+class SubtaskRecoveryRequest(BaseModel):
+    """子任务恢复请求（R5 PR3）：expected_attempt 防误操作，operation_id 幂等键。"""
+
+    expected_attempt: int
+    operation_id: str
 
 
 class WorktreeActionRequest(BaseModel):
@@ -828,6 +843,37 @@ def _recover_barrier_or_stuck(
     return True
 
 
+def _consume_recovery(
+    ctx: AppContext,
+    run: Run,
+    session: Session,
+    agent: Agent,
+    on_confirm: Callable[[str, dict], bool] | None,
+    task: Task | None,
+    task_store: TaskStore | None,
+) -> str:
+    """R5 PR3：消费 Task.recovery_request（p1-spec-durable-retry §3）。
+
+    返回回执 = 本轮 user_text 换成回执交主 Agent；空串 = 无请求或回执已
+    交付（走普通续跑文本）。执行/补交付由 execute_recovery_request 收口。
+    """
+    if task is None or not task.recovery_request:
+        return ""
+    receipt = execute_recovery_request(
+        session=session, agent=agent, llm=ctx.llm, run_id=run.run_id,
+        request=task.recovery_request,
+        confirm=on_confirm,
+        on_event=run.emit,
+        should_cancel=lambda: run.cancel_requested,
+        save=lambda: ctx.store.save(run.session_id, session),
+        store=SubtaskStore(),
+    )
+    task.recovery_request = None
+    if task_store is not None:
+        task_store.save(task)
+    return receipt
+
+
 def _run_worker(
     ctx: AppContext,
     run: Run,
@@ -991,6 +1037,10 @@ def _run_worker(
         if _recover_barrier_or_stuck(ctx, run, session, agent, on_confirm, task, task_store):
             status = STATUS_COMPLETED   # 半截 barrier 不喂模型；stuck 语义等人 resume
             return
+        # R5 PR3：恢复请求消费（p1-spec-durable-retry §3）——回执换掉本轮 user_text
+        receipt = _consume_recovery(ctx, run, session, agent, on_confirm, task, task_store)
+        if receipt:
+            user_text = receipt
         ledger = ledger_path(run.session_id)
         # 绑定 save：writer 因此不懂 SessionStore，测试可注入
         writer = CheckpointWriter(ledger, lambda: ctx.store.save(run.session_id, session))
@@ -2693,6 +2743,67 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             "status": task.status,
             "acceptance_results": task.acceptance_results,
         }
+
+    def _begin_subtask_recovery(
+        task_id: str, subtask_id: str, kind: str, body: SubtaskRecoveryRequest,
+    ) -> dict:
+        """R5 PR3 动作入口（p1-spec-durable-retry §1–2）：
+
+        状态矩阵与执行侧共用 check_recovery_request（两处不漂移）；机器指令
+        落 Task.recovery_request 后复用 resume 调度（next_text 置空，不走
+        自然语言）。422=状态/组合不允许；409=另一操作进行中。
+        """
+        task = _require_task(task_id)
+        pending = task.recovery_request
+        if pending is not None:
+            if pending.get("operation_id") != body.operation_id:
+                raise HTTPException(409, "已有恢复操作进行中")
+            return {"task_id": task.task_id, "recovery_request": pending}   # 同 operation 幂等
+        if task.status not in (TASK_WAITING_STEER, TASK_BLOCKED):
+            raise HTTPException(
+                422, f"状态 {task.status} 不可发起恢复（只有 waiting-steer / blocked）",
+            )
+        sub_store = SubtaskStore()
+        rec = sub_store.load(subtask_id)
+        if rec is None or rec.parent_task_id != task.task_id:
+            raise HTTPException(404, "子任务不存在")
+        err, code = check_recovery_request(kind, rec, body.expected_attempt, body.operation_id)
+        if err:
+            raise HTTPException(code, err)
+        task.recovery_request = {
+            "kind": kind,
+            "subtask_id": subtask_id,
+            "expected_attempt": body.expected_attempt,
+            "operation_id": body.operation_id,
+        }
+        # 复用 resume 调度语义（保险丝基线重置，同 resume_task）
+        task.cancel_requested = False
+        task.fuse_fired = False
+        task.blocked_reason = ""
+        task.continuations = 0
+        task.started_at = time.time()
+        task.cost_base = billing_totals(task).get("llm_cost", 0.0)
+        task.status = TASK_QUEUED
+        task.next_text = ""
+        task_store.save(task)
+        _maybe_start_queued(ctx, store, task_store)
+        return {"task_id": task.task_id, "recovery_request": task.recovery_request}
+
+    @app.post("/api/tasks/{task_id}/subtasks/{subtask_id}/resume")
+    def resume_subtask(task_id: str, subtask_id: str, body: SubtaskRecoveryRequest):
+        """恢复 interrupted 子任务（原 attempt 续跑）。"""
+        return _begin_subtask_recovery(task_id, subtask_id, "resume", body)
+
+    @app.post("/api/tasks/{task_id}/subtasks/{subtask_id}/retry")
+    def retry_subtask(task_id: str, subtask_id: str, body: SubtaskRecoveryRequest):
+        """重试 failed 子任务（attempt+1 新执行段，旧证据只读保留）。"""
+        return _begin_subtask_recovery(task_id, subtask_id, "retry", body)
+
+    @app.get("/api/tasks/{task_id}/subtasks")
+    def list_subtasks(task_id: str):
+        """子任务清单：真实状态/attempt/操作键（UI 不把「可恢复」写成「已恢复」）。"""
+        task = _require_task(task_id)
+        return [asdict(r) for r in records_for_parent(SubtaskStore(), task.task_id)]
 
     @app.get("/api/tasks/{task_id}/worktree")
     def get_task_worktree(task_id: str):
