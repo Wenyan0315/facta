@@ -23,6 +23,7 @@ from facta.orchestrator.subtask import (
     STATUS_COMPLETED,
     STATUS_FAILED,
     STATUS_INTERRUPTED,
+    STATUS_QUEUED,
     STATUS_RUNNING,
     SubtaskRecord,
     SubtaskStore,
@@ -66,17 +67,20 @@ def _make_record(
     error: dict | None = None,
     recovery_operation_id: str = "",
     parent_task_id: str = TASK_ID,
+    ordinal: int = 1,
+    active_run_id: str = "",
 ) -> SubtaskRecord:
     sid = new_subtask_id()
     record = SubtaskRecord(
         subtask_id=sid, batch_id="c" * 32,
         parent_task_id=parent_task_id, parent_session_id=SESSION_ID,
         origin_run_id="run-old", parent_tool_call_id="call_old",
-        ordinal=1, task_text=task_text,
+        ordinal=ordinal, task_text=task_text,
         tools=["read_file"], max_rounds=3, read_only=True,
         status=status, attempt=attempt,
         result_summary=result_summary, error=error,
         recovery_operation_id=recovery_operation_id,
+        active_run_id=active_run_id,
         started_at=time.time(),
     )
     sub = Session()
@@ -346,3 +350,89 @@ def test_api_resume_flow_end_to_end(tmp_path):
         json={"expected_attempt": 1, "operation_id": "op-new"},
     )
     assert r4.status_code == 422   # completed 上 retry 拒绝
+
+
+# ---------- PR4a：子任务列表视图契约（p1-spec-durable-ui-evidence §1.4） ----------
+
+
+def _view_app(tmp_path):
+    """最小 App：任务预置 waiting-steer，不起 worker，只测列表与操作预检。"""
+    from fastapi.testclient import TestClient
+
+    from facta.core.llm import ScriptedLLM
+    from facta.memory.store import SessionStore
+    from facta.memory.todos import TodoStore
+    from facta.orchestrator.assemble import AppContext, ensure_persona
+    from facta.server.app import create_app
+
+    tools = ToolRegistry()
+
+    def build_agent(session: Session, repo_root=None) -> Agent:
+        agent = Agent(name="test", system_prompt="测试人设", registry=tools)
+        ensure_persona(session, agent)
+        return agent
+
+    ctx = AppContext(
+        provider="mock", ledger=UsageLedger(), embedder=None,
+        llm=ScriptedLLM([]), internal_llm=ScriptedLLM([]), kb=None,
+        store=SessionStore(tmp_path / "sessions"),
+        build_agent=build_agent, todos=TodoStore(tmp_path / "todos.json"),
+    )
+    return TestClient(create_app(ctx))
+
+
+def test_subtask_view_contract(tmp_path):
+    from dataclasses import fields
+
+    from facta.orchestrator.task import TaskStore
+
+    task_store = TaskStore()
+    task = task_store.create("fan-out 任务")
+    task.status = "waiting-steer"   # PR3 恢复入口只在此态开放（操作预检要先过这关）
+    task_store.save(task)
+
+    store = SubtaskStore()
+    # 先起 App 再落记录：启动 reconcile 会把存量 queued/running 迁成 interrupted，
+    # 本用例要验证的正是 queued/running 的原始状态矩阵，不能被启动期改写
+    client = _view_app(tmp_path)
+    # 故意乱序创建：排序由服务端负责（U2）
+    _make_record(store, status=STATUS_COMPLETED, task_text="甲", ordinal=1,
+                 result_summary="查到 3 条", active_run_id="run-aaaa1111",
+                 parent_task_id=task.task_id)
+    _make_record(store, status=STATUS_INTERRUPTED, task_text="乙", ordinal=2,
+                 parent_task_id=task.task_id)
+    _make_record(store, status=STATUS_FAILED, task_text="丙", ordinal=3,
+                 error={"code": "E_X", "message": "命令退出码 2"},
+                 parent_task_id=task.task_id)
+    _make_record(store, status=STATUS_QUEUED, task_text="丁", ordinal=4,
+                 recovery_operation_id="op-queued", parent_task_id=task.task_id)
+
+    items = client.get(f"/api/tasks/{task.task_id}/subtasks").json()
+
+    # U2：ordinal 升序，顺序由服务端定（前端不自行排序）
+    assert [i["ordinal"] for i in items] == [1, 2, 3, 4]
+    # U1 + U3：记录字段完整；所属 Run 是记录真值
+    first = items[0]
+    for key in ("subtask_id", "status", "attempt", "active_run_id",
+                "origin_run_id", "recovery_operation_id", "error",
+                "result_summary", "rounds_used", "max_rounds", "artifact_refs"):
+        assert key in first
+    assert first["active_run_id"] == "run-aaaa1111"
+    assert items[2]["error"]["code"] == "E_X"
+    # 恢复已排队如实可见（前端据此不给按钮，不得显示「已恢复」）
+    assert items[3]["recovery_operation_id"] == "op-queued"
+    # U5：列表只暴露记录字段，不含子任务会话内容
+    assert set(first) == {f.name for f in fields(SubtaskRecord)}
+    assert "messages" not in first
+    # U4：queued 上的 resume 由后端 CAS 拒绝（前端矩阵与后端判据一致，不依赖前端自觉）
+    r = client.post(
+        f"/api/tasks/{task.task_id}/subtasks/{items[3]['subtask_id']}/resume",
+        json={"expected_attempt": items[3]["attempt"], "operation_id": "op-new"},
+    )
+    assert r.status_code == 409
+    # 终态 completed 上 retry 同样拒绝（只有 failed 可 retry）
+    r2 = client.post(
+        f"/api/tasks/{task.task_id}/subtasks/{items[0]['subtask_id']}/retry",
+        json={"expected_attempt": items[0]["attempt"], "operation_id": "op-new"},
+    )
+    assert r2.status_code == 422

@@ -41,6 +41,7 @@ export const fetchTasks = () => get("/api/tasks");
 export const fetchRuns = () => get("/api/runs");   // Run 下钻摘要（既有契约不动）
 export const fetchTaskBilling = (taskId) => get(`/api/tasks/${taskId}/billing`);
 export const fetchTaskWorktree = (taskId) => get(`/api/tasks/${taskId}/worktree`);
+export const fetchSubtasks = (taskId) => get(`/api/tasks/${taskId}/subtasks`);
 export const fetchSkills = () => get("/api/skills");
 export const fetchProjects = async () => (await get("/api/projects")).projects;
 export const fetchStatus = () => get("/api/status");
@@ -69,5 +70,17 @@ export const decideApproval = (id, approved, args, target) =>
 export const settleTaskWorktree = (taskId, action, candidate) =>
   post(`/api/tasks/${taskId}/worktree`, { action, ...(candidate ? { candidate } : {}) });
 export const putProject = (name, body) => put(`/api/projects/${name}`, body);
+// R5 PR4a：子任务恢复带 expected_attempt（CAS 防误操作）+ operation_id（幂等键）；
+// 409 = 另一操作进行中或状态已变 —— 调用方刷新列表后由人决定是否重试，不自动重发
+export const resumeSubtask = (taskId, subtaskId, expectedAttempt, operationId) =>
+  post(`/api/tasks/${taskId}/subtasks/${subtaskId}/resume`, {
+    expected_attempt: expectedAttempt,
+    operation_id: operationId,
+  });
+export const retrySubtask = (taskId, subtaskId, expectedAttempt, operationId) =>
+  post(`/api/tasks/${taskId}/subtasks/${subtaskId}/retry`, {
+    expected_attempt: expectedAttempt,
+    operation_id: operationId,
+  });
 // 107「发送时刻取走」语义只作用于 run 通道；任务创建不经它，故信箱靠显式 DELETE 清
 export const clearIdeContext = () => fetch("/api/ide/context", { method: "DELETE" }).then(unwrap);
