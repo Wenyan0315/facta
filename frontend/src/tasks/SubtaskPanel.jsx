@@ -1,25 +1,19 @@
-// SubtaskPanel（R5 PR4a）：任务详情内的 Durable 子任务卡片列表。
+// SubtaskPanel：把 Durable fan-out 呈现为普通开发者能读懂的 Agent 协作图。
 //
-// 数据源 `GET /api/tasks/{id}/subtasks`（SubtaskRecord 全字段，服务端已按 ordinal
-// 排序）；操作 resume/retry 带 `expected_attempt`（CAS）+ `operation_id`（幂等键）。
-// 契约（p1-spec-durable-ui-evidence §1）：
-// - 只按后端状态决定可用操作；queued/running 不给按钮，completed/cancelled 终态；
-// - `recovery_operation_id` 非空 = 「恢复已排队」，**不得显示成「已恢复」**；
-//   只有新 attempt 的 active_run_id 出现且状态 running 才算恢复完成，由列表刷新体现；
-// - 409/422 = 状态已变：刷新列表后就地报错，不自动重发（避免用户无感重复执行）；
-// - 字段缺失显示「—」，不猜测、不沿用上一任务的值。
+// 首层只回答四个问题：主 Agent 要做什么、拆成了哪些分工、每项进展如何、结果是什么。
+// Run / operation / attempt 等排障信息仍完整保留，但收进每项的「技术详情」。
+// 操作契约不变：resume/retry 携带 expected_attempt（CAS）+ operation_id（幂等键）。
 import { useEffect, useState } from "preact/hooks";
 import { fetchSubtasks, resumeSubtask, retrySubtask } from "./api.js";
 
 const STATUS_ZH = {
-  queued: "排队中",
-  running: "运行中",
-  completed: "完成",
-  failed: "失败",
-  interrupted: "已中断",
+  queued: "等待开始",
+  running: "正在执行",
+  completed: "已完成",
+  failed: "需要重试",
+  interrupted: "可继续",
   cancelled: "已取消",
 };
-// 徽标配色沿用 task-badge 既有变体（不新造色）
 const STATUS_CLS = {
   queued: "pending",
   running: "running",
@@ -28,91 +22,202 @@ const STATUS_CLS = {
   interrupted: "blocked",
   cancelled: "cancelled",
 };
-
-const shortId = (id) => (id ? String(id).slice(0, 8) : "");
-const clip = (text, n = 60) => {
-  const s = String(text || "");
-  return s.length > n ? `${s.slice(0, n)}…` : s;
+const PARENT_STATUS_ZH = {
+  queued: "主任务排队中",
+  running: "主任务运行中",
+  "waiting-approval": "等待你的确认",
+  "waiting-steer": "等待继续指令",
+  blocked: "主任务已暂停",
+  done: "主任务已完成",
+  failed: "主任务未完成",
+  cancelled: "主任务已取消",
 };
 
-// 幂等键：同一次点击只发一个 operation；点击即新键（重复点击是两个不同操作，
-// 后端 409 挡住第二个并让人看见状态已变）
+const shortId = (id) => (id ? String(id).slice(0, 8) : "—");
+const displayValue = (value) => {
+  if (value === null || value === undefined || value === "") return "—";
+  if (typeof value === "string" || typeof value === "number") return String(value);
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+};
+
 function newOperationId() {
   const c = globalThis.crypto;
   if (c?.randomUUID) return c.randomUUID();
   return `op-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-// 可用操作（p1-spec-durable-ui-evidence §1.2）：恢复已排队时一律不给按钮
+// recovery_operation_id 会作为历史记录留到终态，不能再用「非空」推断仍在排队。
+// 在后端提供独立 pending 字段前，仅进行中的状态可显示恢复请求处理中；
+// failed / interrupted 始终保留人工操作入口。
+function recoveryPending(rec) {
+  return Boolean(rec.recovery_operation_id) && ["queued", "running"].includes(rec.status);
+}
+
 function actionFor(rec) {
-  if (rec.recovery_operation_id) return null;
+  if (recoveryPending(rec)) return null;
   if (rec.status === "interrupted") return "resume";
   if (rec.status === "failed") return "retry";
   return null;
 }
 
-function SubtaskCard({ rec, busy, onAct }) {
-  const action = actionFor(rec);
-  const runId = rec.active_run_id || rec.origin_run_id;
-  const ownerLabel = rec.active_run_id ? "Run" : "原 Run";
+function groupBatches(items) {
+  const groups = new Map();
+  for (const rec of items) {
+    const key = rec.batch_id || `unbatched-${rec.subtask_id}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(rec);
+  }
+  return [...groups.entries()];
+}
+
+function collaborationSummary(items) {
+  const count = (status) => items.filter((rec) => rec.status === status).length;
+  const completed = count("completed");
+  const running = count("running");
+  const queued = count("queued");
+  const attention = count("failed") + count("interrupted");
+  const cancelled = count("cancelled");
+  const parts = [];
+  if (completed) parts.push(`${completed} 个已完成`);
+  if (running) parts.push(`${running} 个执行中`);
+  if (queued) parts.push(`${queued} 个等待开始`);
+  if (attention) parts.push(`${attention} 个需要处理`);
+  if (cancelled) parts.push(`${cancelled} 个已取消`);
+  return `主 Agent 将任务拆成 ${items.length} 个子任务${parts.length ? `：${parts.join("，")}` : ""}。`;
+}
+
+function AgentMark() {
   return (
-    <div class="tp-billing" data-testid="subtask-card" data-status={rec.status}>
-      <div class="tp-meta" style="align-items:center">
-        <span class={`task-badge ${STATUS_CLS[rec.status] || "pending"}`}>
-          {STATUS_ZH[rec.status] || rec.status}
-        </span>
-        <span class="tp-chip">#{rec.ordinal}</span>
-        <span class="task-title" title={rec.task_text || ""}>{clip(rec.task_text)}</span>
-        <span class="tp-chip">第 {rec.attempt} 次尝试</span>
-        {rec.attempt > 1 ? <span class="task-badge tp-alert">新执行段</span> : null}
-      </div>
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false">
+      <rect x="8" y="3" width="8" height="6" rx="2" fill="none" stroke="currentColor" stroke-width="1.6" />
+      <rect x="2" y="15" width="7" height="6" rx="2" fill="none" stroke="currentColor" stroke-width="1.6" />
+      <rect x="15" y="15" width="7" height="6" rx="2" fill="none" stroke="currentColor" stroke-width="1.6" />
+      <path d="M12 9v3M5.5 15v-3h13v3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+    </svg>
+  );
+}
 
-      <div class="tp-meta">
-        <span class="tp-chip" title={runId || ""}>
-          {ownerLabel} {shortId(runId) || "—"}
-        </span>
-        <span class="tp-chip">
-          轮次 {rec.rounds_used ?? 0}/{rec.max_rounds ?? "—"}
-        </span>
-        <span class="tp-chip">产物 {(rec.artifact_refs || []).length} 个</span>
-        {rec.read_only ? <span class="tp-chip">只读</span> : null}
-        {rec.recovery_operation_id ? (
-          <span class="tp-chip tp-alert" data-testid="subtask-recovery-queued">
-            恢复已排队（operation {shortId(rec.recovery_operation_id)}）
-          </span>
-        ) : null}
-      </div>
-
-      {/* 结果只在 completed 展示；空摘要如实说「无摘要」，不拿错误信息冒充结果 */}
-      {rec.status === "completed" ? (
-        <div class="detail-muted">{rec.result_summary || "无摘要"}</div>
-      ) : null}
-      {/* 错误只在 failed 展示；缺 error 就说缺，不编造原因 */}
-      {rec.status === "failed" ? (
-        <div class="tp-err" data-testid="subtask-error">
-          {rec.error?.message || rec.error?.code || "失败（无错误详情）"}
+function MainAgent({ goal, status, empty = false }) {
+  return (
+    <div class="agent-root" data-testid="main-agent-node">
+      <div class="agent-root__mark"><AgentMark /></div>
+      <div class="agent-root__body">
+        <div class="agent-root__eyebrow">
+          <span>主 Agent · 协调者</span>
+          {status ? <span class="agent-root__status">{PARENT_STATUS_ZH[status] || status}</span> : null}
         </div>
-      ) : null}
-
-      {action ? (
-        <div class="tp-actions">
-          <button
-            class="tp-btn"
-            disabled={busy}
-            data-testid={`subtask-${action}`}
-            onClick={() => onAct(rec, action)}
-          >
-            {action === "resume" ? "续跑（原 attempt）" : "重试（新 attempt）"}
-          </button>
+        <div class="agent-root__goal">{goal || "未填写任务目标"}</div>
+        <div class="agent-root__role">
+          {empty ? "当前独立理解任务并执行；发生拆分后，也负责协调与汇总。" : "负责拆解任务、协调子 Agent，并根据各项结果继续决策。"}
         </div>
-      ) : null}
+      </div>
     </div>
   );
 }
 
-export default function SubtaskPanel({ taskId, updatedAt, onChanged }) {
-  const [items, setItems] = useState(null);   // null = 加载中
-  const [busy, setBusy] = useState(false);
+function TechnicalDetails({ rec }) {
+  const rows = [
+    ["子任务 ID", rec.subtask_id],
+    ["Batch ID", rec.batch_id],
+    ["当前 Run", rec.active_run_id],
+    ["初始 Run", rec.origin_run_id],
+    ["执行次数", `第 ${rec.attempt ?? "—"} 次尝试`],
+    ["模型轮次", `${rec.rounds_used ?? 0} / ${rec.max_rounds ?? "—"}`],
+    ["只读", rec.read_only ? "是" : "否"],
+    ["工具", (rec.tools || []).join(", ")],
+    ["产物引用", `${(rec.artifact_refs || []).length} 个`],
+    ["证据引用", `${(rec.evidence_refs || []).length} 个`],
+    ["最近恢复 operation", rec.recovery_operation_id],
+  ];
+  return (
+    <details class="agent-tech">
+      <summary>技术详情</summary>
+      <dl class="agent-tech__list">
+        {rows.map(([label, value]) => (
+          <div class="agent-tech__row" key={label}>
+            <dt>{label}</dt>
+            <dd title={displayValue(value)}>{displayValue(value)}</dd>
+          </div>
+        ))}
+      </dl>
+    </details>
+  );
+}
+
+function SubtaskCard({ rec, busy, onAct }) {
+  const action = actionFor(rec);
+  const pending = recoveryPending(rec);
+  const error = rec.error?.message || rec.error?.code || "执行失败，但没有返回错误详情。";
+  return (
+    <article class="agent-card" data-testid="subtask-card" data-status={rec.status}>
+      <div class="agent-card__head">
+        <div class="agent-card__identity">
+          <span class="agent-card__number">{String(rec.ordinal ?? "—").padStart(2, "0")}</span>
+          <span>子 Agent #{rec.ordinal ?? "—"}</span>
+        </div>
+        <span class={`task-badge ${STATUS_CLS[rec.status] || "pending"}`}>
+          {STATUS_ZH[rec.status] || rec.status || "未知状态"}
+        </span>
+      </div>
+
+      <div class="agent-card__assignment">
+        <span class="agent-card__label">负责事项</span>
+        <p>{rec.task_text || "未记录任务书"}</p>
+      </div>
+
+      {rec.status === "completed" ? (
+        <div class="agent-card__result" data-testid="subtask-result">
+          <span class="agent-card__label">交付结果</span>
+          <p>{rec.result_summary || "已完成，但没有留下结果摘要。"}</p>
+        </div>
+      ) : null}
+      {rec.status === "failed" ? (
+        <div class="agent-card__error" data-testid="subtask-error">
+          <span class="agent-card__label">失败原因</span>
+          <p>{error}</p>
+        </div>
+      ) : null}
+      {rec.status === "interrupted" ? (
+        <p class="agent-card__explain">执行已中断，可以从这一项继续，不影响其他子任务。</p>
+      ) : null}
+      {rec.status === "running" ? (
+        <p class="agent-card__explain">正在处理这项分工，结果会返回给主 Agent。</p>
+      ) : null}
+      {rec.status === "queued" ? <p class="agent-card__explain">分工已记录，等待开始执行。</p> : null}
+      {rec.status === "cancelled" ? <p class="agent-card__explain">这项分工已取消，保留现有记录。</p> : null}
+
+      {pending ? (
+        <div class="agent-card__pending" data-testid="subtask-recovery-queued">
+          恢复请求处理中，等待最新执行状态。
+        </div>
+      ) : null}
+
+      {action ? (
+        <div class="agent-card__actions">
+          <button
+            class="tp-btn tp-btn-primary agent-card__button"
+            disabled={busy}
+            data-testid={`subtask-${action}`}
+            onClick={() => onAct(rec, action)}
+          >
+            {busy ? "正在提交…" : action === "resume" ? "继续执行" : "仅重试此项"}
+          </button>
+          <span>只处理这一项，其他已完成子任务不会重跑。</span>
+        </div>
+      ) : null}
+
+      <TechnicalDetails rec={rec} />
+    </article>
+  );
+}
+
+export default function SubtaskPanel({ taskId, goal, parentStatus, updatedAt, onChanged }) {
+  const [items, setItems] = useState(null);
+  const [busyId, setBusyId] = useState(null);
   const [err, setErr] = useState(null);
   const [note, setNote] = useState(null);
 
@@ -121,7 +226,7 @@ export default function SubtaskPanel({ taskId, updatedAt, onChanged }) {
       setItems(await fetchSubtasks(taskId));
       setErr(null);
     } catch (e) {
-      setItems((v) => v ?? []);
+      setItems((value) => value ?? []);
       setErr(e.message);
     }
   };
@@ -132,38 +237,90 @@ export default function SubtaskPanel({ taskId, updatedAt, onChanged }) {
   }, [taskId, updatedAt]);
 
   const act = async (rec, kind) => {
-    setBusy(true);
+    setBusyId(rec.subtask_id);
     setErr(null);
     setNote(null);
     try {
       const send = kind === "resume" ? resumeSubtask : retrySubtask;
       await send(taskId, rec.subtask_id, rec.attempt, newOperationId());
-      // 文案只到「已排队」为止：是否真的恢复由列表刷新后的状态说话
-      setNote("恢复请求已排队，等待新 Run 消费（状态以列表为准）");
+      setNote(`${kind === "resume" ? "继续" : "重试"}请求已提交，只处理子任务 #${rec.ordinal}；其他子任务不会重跑。`);
       await load();
       onChanged?.();
     } catch (e) {
-      if (e.status === 409 || e.status === 422) await load();   // 状态已变：刷新，不重发
+      if (e.status === 409 || e.status === 422) await load();
       setErr(e.message);
     } finally {
-      setBusy(false);
+      setBusyId(null);
     }
   };
 
+  const batches = groupBatches(items || []);
   return (
-    <div class="tp-billing" data-testid="subtask-panel">
-      <div class="detail-muted">子任务（Durable fan-out · 状态/尝试/所属 Run）</div>
-      {err ? <div class="tp-err">{err}</div> : null}
-      {note ? <div class="tp-hint" data-testid="subtask-note">{note}</div> : null}
+    <section class="agent-collab" data-testid="subtask-panel" aria-label="Agent 协作视图">
+      <div class="agent-collab__header">
+        <div>
+          <h3>Agent 协作</h3>
+          <p>看清主 Agent 如何分工，以及每个子 Agent 带回了什么结果。</p>
+        </div>
+        {items?.length ? <span class="agent-collab__count">{items.length} 项分工</span> : null}
+      </div>
+
+      {err ? <div class="tp-err" role="alert">{err}</div> : null}
+      {note ? <div class="agent-collab__notice" role="status" data-testid="subtask-note">{note}</div> : null}
+
+      <MainAgent goal={goal} status={parentStatus} empty={!items?.length} />
+
       {items === null ? (
-        <p class="muted detail-muted">加载中…</p>
+        <div class="agent-loading" role="status">正在读取分工与执行状态…</div>
       ) : items.length === 0 ? (
-        <p class="muted detail-muted" data-testid="subtask-empty">本任务没有子任务</p>
+        <div class="agent-empty" data-testid="subtask-empty">
+          <div class="agent-empty__connector" aria-hidden="true" />
+          <strong>当前由主 Agent 独立处理</strong>
+          <p>拆分协作后，这里会显示每个子 Agent 的分工、进度和交付结果。</p>
+        </div>
       ) : (
-        items.map((rec) => (
-          <SubtaskCard rec={rec} busy={busy} onAct={act} key={rec.subtask_id} />
-        ))
+        <>
+          <div class="agent-collab__summary" data-testid="collaboration-summary">
+            {collaborationSummary(items)}
+          </div>
+          <div class="agent-delegate" aria-hidden="true">
+            <span>拆解任务 · 分派给子 Agent</span>
+          </div>
+          <div class="agent-batches">
+            {batches.map(([batchId, records], batchIndex) => {
+              const readOnly = records.filter((rec) => rec.read_only).length;
+              return (
+                <section class="agent-batch" key={batchId} aria-label={`第 ${batchIndex + 1} 批并行分工`}>
+                  <div class="agent-batch__header">
+                    <div>
+                      <span class="agent-batch__kicker">第 {batchIndex + 1} 批</span>
+                      <h4>并行分工</h4>
+                    </div>
+                    <span>{records.length} 项子任务{readOnly ? ` · ${readOnly} 项只读` : ""}</span>
+                  </div>
+                  <div class={`agent-batch__grid ${records.length === 1 ? "is-single" : ""}`}>
+                    {records.map((rec) => (
+                      <div class="agent-branch" key={rec.subtask_id}>
+                        <SubtaskCard rec={rec} busy={busyId === rec.subtask_id} onAct={act} />
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+          <div class="agent-return">
+            <span class="agent-return__line" aria-hidden="true" />
+            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false">
+              <path d="M10 16V4m0 0L5 9m5-5 5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <div>
+              <strong>结果返回主 Agent</strong>
+              <span>汇总各项交付，决定继续、补充分工或结束任务。</span>
+            </div>
+          </div>
+        </>
       )}
-    </div>
+    </section>
   );
 }

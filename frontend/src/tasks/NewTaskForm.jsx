@@ -63,12 +63,15 @@ export default function NewTaskForm({ skills, projects, ideContext, onCreated, o
 
   return (
     <form class="tp-form" onSubmit={submit} data-testid="new-task-form">
-      <div class="tp-form-title">委派一个任务</div>
+      <div class="tp-form-title">你想让 Facta 完成什么？</div>
+      <p class="tp-form-subtitle">描述期望的结果和约束，主 Agent 会自行规划并在需要时拆分协作。</p>
 
+      <label class="tp-goal-label" for="new-task-goal">任务目标</label>
       <textarea
+        id="new-task-goal"
         class="tp-goal"
         rows="3"
-        placeholder="要它做什么（goal 即首条消息）"
+        placeholder="例如：审查这个仓库的测试稳定性，定位问题并给出修复建议"
         value={goal}
         onInput={(e) => setGoal(e.target.value)}
       />
@@ -151,10 +154,10 @@ export default function NewTaskForm({ skills, projects, ideContext, onCreated, o
       {err ? <div class="tp-err">{err}</div> : null}
 
       <div class="tp-actions">
-        <button class="tp-btn tp-btn-primary" type="submit" disabled={busy}>
-          {busy ? "提交中…" : "委派"}
+        <button class="tp-btn tp-btn-primary tp-create-task" type="submit" disabled={busy}>
+          {busy ? "正在创建…" : "创建任务"}
         </button>
-        <span class="muted tp-hint">创建后入队；并发上限见 ADR 117（超出则排队）</span>
+        <span class="muted tp-hint">创建后自动入队，你可以随时查看分工、进度与结果。</span>
       </div>
     </form>
   );

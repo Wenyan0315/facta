@@ -436,3 +436,34 @@ def test_subtask_view_contract(tmp_path):
         json={"expected_attempt": items[0]["attempt"], "operation_id": "op-new"},
     )
     assert r2.status_code == 422
+
+
+
+def test_subtask_summaries_are_batched_and_scoped_to_parent(tmp_path):
+    """任务列表只读聚合：一次请求返回各父任务计数，不泄露任务书或 Session。"""
+    from facta.orchestrator.task import TaskStore
+
+    task_store = TaskStore()
+    first = task_store.create("多子任务")
+    second = task_store.create("独立子任务")
+    client = _view_app(tmp_path)
+    store = SubtaskStore()
+    # 在 App 启动后造记录，避免 running 被启动 reconcile 改成 interrupted。
+    _make_record(store, status=STATUS_COMPLETED, parent_task_id=first.task_id, ordinal=1)
+    _make_record(store, status=STATUS_FAILED, parent_task_id=first.task_id, ordinal=2)
+    _make_record(store, status=STATUS_INTERRUPTED, parent_task_id=first.task_id, ordinal=3)
+    _make_record(store, status=STATUS_RUNNING, parent_task_id=first.task_id, ordinal=4)
+    _make_record(store, status=STATUS_COMPLETED, parent_task_id=second.task_id, ordinal=1)
+
+    response = client.get("/api/subtask-summaries")
+    assert response.status_code == 200
+    rows = response.json()
+    assert rows[first.task_id]["total"] == 4
+    assert rows[first.task_id]["completed"] == 1
+    assert rows[first.task_id]["running"] == 1
+    assert rows[first.task_id]["attention"] == 2
+    assert rows[first.task_id]["batches"] == 1
+    assert rows[first.task_id]["updated_at"] > 0
+    assert rows[second.task_id]["total"] == 1
+    assert rows[second.task_id]["attention"] == 0
+    assert "task_text" not in response.text and "messages" not in response.text

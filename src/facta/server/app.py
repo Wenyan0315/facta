@@ -70,6 +70,7 @@ from facta.orchestrator.subtask import (
     SubtaskStore,
     reconcile_subtasks,
     records_for_parent,
+    subtask_summaries,
 )
 from facta.orchestrator.task import (
     CONTINUE_RETRY_INTERVAL_S,
@@ -2613,6 +2614,11 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     def list_tasks():
         return [_task_view(t) for t in task_store.list()]
 
+    @app.get("/api/subtask-summaries")
+    def list_subtask_summaries():
+        """任务列表协作摘要：一次磁盘扫描服务整页，不暴露子会话内容。"""
+        return subtask_summaries(SubtaskStore())
+
     @app.get("/api/tasks/events")
     def task_events(request: Request):
         """任务级 SSE（M5 承诺件 b）：快照 + 增量推送 + 断线续传，取代 20s 轮询。
@@ -2639,6 +2645,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
                     }
                     for r in store.list_runs()
                 ],
+                "subtask_summaries": subtask_summaries(SubtaskStore()),
             }
 
         return StreamingResponse(

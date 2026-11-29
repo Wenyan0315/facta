@@ -1,10 +1,6 @@
-// TaskCard（ADR 118 §2）：Task 一等视图的一张卡。
-//
-// 数据全部来自 `Task.to_dict` 现有字段 + `_task_view` 派生；操作全部复用既有
-// 端点（cancel / resume / steer / billing / confirm / worktree）。展开才挂 Run
-// 下钻与确认卡 ⇒ SSE 订阅数随展开数走，不常驻。
-// P0（S1-6/S2-5）：+绑定信息区块（工作区/目标分支/基线/执行方式）、三态分列
-// （运行状态｜检查结果｜合入状态）、四段 diff 查看、收口钉 candidate 与 409 重新核验。
+// TaskCard：面向任务使用者的渐进披露视图。
+// 首层 = 目标 / 下一步 / 协作摘要 / 执行·检查·验收·合入；
+// 展开 = 审批、Agent 协作、验收与产物；Run、账单和绑定信息继续下钻。
 import { useState } from "preact/hooks";
 import {
   cancelTask,
@@ -24,15 +20,37 @@ const STATUS_ZH = {
   queued: "排队中",
   running: "运行中",
   "waiting-approval": "待确认",
-  "waiting-steer": "待纠偏",
-  blocked: "已熔断",
-  done: "完成",
-  failed: "失败",
+  "waiting-steer": "待继续",
+  blocked: "已暂停",
+  done: "已完成",
+  failed: "未完成",
   cancelled: "已取消",
 };
-// 与 CSS 类名同形（.task-badge.<status>）：Run 状态与 Task 状态两套词汇，
-// 这里各给一个色，不共用（waiting_approval 是 Run 的下划线版，别混）
+const NEXT_ACTION = {
+  queued: "已进入队列，等待执行资源",
+  running: "主 Agent 正在推进，你可以查看分工或补充指令",
+  "waiting-approval": "需要你确认一项操作，处理后任务才会继续",
+  "waiting-steer": "任务已暂停，可以补充指令或继续执行",
+  blocked: "执行已暂停，请查看原因后决定是否继续",
+  done: "执行已完成，可以查看交付、验收与改动",
+  failed: "任务未完成，请查看错误和可恢复项",
+  cancelled: "任务已取消，历史记录与结果仍可查看",
+};
 const TERMINAL = ["done", "failed", "cancelled"];
+const EXEC_ZH = {
+  sandbox: "隔离执行",
+  direct: "无隔离 · 直接在仓库工作",
+  default: "默认工作区",
+};
+const MERGE_ZH = { none: "未合入", merged: "已合入", conflicted: "冲突", discarded: "已丢弃" };
+const MERGE_CLS = { none: "pending", merged: "done", conflicted: "blocked", discarded: "cancelled" };
+const VERIF_ZH = { passed: "通过", failed: "失败", not_run: "未运行", skipped: "跳过" };
+const SEGMENTS = [
+  ["committed", "已提交未合入"],
+  ["staged", "已暂存"],
+  ["unstaged", "未暂存"],
+  ["untracked", "未跟踪"],
+];
 
 function money(total) {
   const cost = total?.llm_cost;
@@ -41,66 +59,38 @@ function money(total) {
   return `${calls ?? 0} 次调用 / ¥${(cost ?? 0).toFixed(4)}`;
 }
 
-// 历时：started_at → updated_at（终态）或此刻（在飞）。resume 会重置
-// started_at（保险丝基线），所以这里报的是「本轮」历时，不是任务总寿命
 function duration(task) {
   if (!task.started_at) return "—";
-  const end = ["done", "failed", "cancelled"].includes(task.status)
-    ? task.updated_at || task.started_at
-    : Date.now() / 1000;
-  let s = Math.max(0, Math.round(end - task.started_at));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  s = s % 60;
-  return h ? `${h}时${m}分` : m ? `${m}分${s}秒` : `${s}秒`;
+  const end = TERMINAL.includes(task.status) ? task.updated_at || task.started_at : Date.now() / 1000;
+  let seconds = Math.max(0, Math.round(end - task.started_at));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  seconds %= 60;
+  return hours ? `${hours}时${minutes}分` : minutes ? `${minutes}分${seconds}秒` : `${seconds}秒`;
 }
 
-// Token 合计：tokens_in + tokens_out（prompt cache 命中/未命中都算在 in 里，
-// 不重复计）。k/M 缩写防 chip 撑爆卡片
 function tokens(total) {
-  const n = (total?.tokens_in ?? 0) + (total?.tokens_out ?? 0);
-  if (!n) return "—";
-  return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
+  const count = (total?.tokens_in ?? 0) + (total?.tokens_out ?? 0);
+  if (!count) return "—";
+  return count >= 1e6 ? `${(count / 1e6).toFixed(1)}M`
+    : count >= 1e3 ? `${(count / 1e3).toFixed(1)}k` : String(count);
 }
 
-// updated_at 是 epoch 秒（Task.to_dict），不是 ISO 串——按本地时刻渲染成
-// 「2026-11-19 22:14」够读了（秒级精度对 20s 轮询的面板没意义）
-function stamp(ts) {
-  if (!ts) return "—";
-  const d = new Date(ts * 1000);
-  const p = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+function stamp(timestamp) {
+  if (!timestamp) return "—";
+  const date = new Date(timestamp * 1000);
+  const pad = (number) => String(number).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-// 基线/合入 commit 读验用短 SHA（8-12 位取 10）；空串如实不显示
 const shortSha = (sha) => (sha ? String(sha).slice(0, 10) : "");
-
-// 验证记录的 time 格式契约未钉（epoch 秒 / ISO 串都可能）：数字走 stamp，其余原样
-const fmtTime = (t) => (typeof t === "number" ? stamp(t) : t || "—");
-
-// 执行方式三态（_task_view.exec_mode）
-const EXEC_ZH = {
-  sandbox: "沙箱隔离",
-  direct: "无隔离 · 直接在仓库工作",
-  default: "默认工作区",
+const fmtTime = (value) => (typeof value === "number" ? stamp(value) : value || "—");
+const baseName = (path) => {
+  if (!path) return "Facta 当前项目";
+  const parts = String(path).replace(/\/$/, "").split("/");
+  return parts[parts.length - 1] || path;
 };
 
-// 合入状态四态（S2-3）；徽标配色沿用 task-badge 既有变体，不新造色
-const MERGE_ZH = { none: "未合入", merged: "已合入", conflicted: "冲突", discarded: "已丢弃" };
-const MERGE_CLS = { none: "pending", merged: "done", conflicted: "blocked", discarded: "cancelled" };
-
-const VERIF_ZH = { passed: "通过", failed: "失败", not_run: "未运行", skipped: "跳过" };
-
-// 产物四段（S2-1）：label 用 spec 用语
-const SEGMENTS = [
-  ["committed", "已提交未合入"],
-  ["staged", "已暂存"],
-  ["unstaged", "未暂存"],
-  ["untracked", "未跟踪"],
-];
-
-// 一段 diff 文本按 unified diff 的 `diff --git` 行切成文件块（文件级可展开）；
-// 不带该标记的（stat 摘要 / 未跟踪清单）整段一块兜底展示
 function fileChunks(text) {
   const chunks = [];
   for (const line of text.split("\n")) {
@@ -115,7 +105,6 @@ function fileChunks(text) {
   return chunks;
 }
 
-// diff 呈现：四段分段展示；unified diff 切到文件级展开；segments 缺失回落兼容串
 function DiffView({ wt }) {
   if (!wt.segments) return <pre class="tp-changes">{wt.changes || "（无改动）"}</pre>;
   return (
@@ -127,16 +116,15 @@ function DiffView({ wt }) {
         return (
           <details key={key} open>
             <summary class="detail-muted">{label}</summary>
-            {fileChunks(text).map((c, i) =>
-              c.name ? (
-                <details key={i}>
-                  <summary class="tp-chip">{c.name}</summary>
-                  <pre class="tp-changes">{c.lines.join("\n")}</pre>
+            {fileChunks(text).map((chunk, index) =>
+              chunk.name ? (
+                <details key={index}>
+                  <summary class="tp-chip">{chunk.name}</summary>
+                  <pre class="tp-changes">{chunk.lines.join("\n")}</pre>
                 </details>
               ) : (
-                <pre class="tp-changes" key={i}>{c.lines.join("\n")}</pre>
-              )
-            )}
+                <pre class="tp-changes" key={index}>{chunk.lines.join("\n")}</pre>
+              ))}
           </details>
         );
       })}
@@ -144,365 +132,378 @@ function DiffView({ wt }) {
   );
 }
 
-export default function TaskCard({ task, runs, onChanged }) {
+function CollaborationGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" focusable="false">
+      <circle cx="12" cy="5" r="2.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+      <circle cx="5" cy="18" r="2.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+      <circle cx="19" cy="18" r="2.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+      <path d="M12 8v3M6.8 15.8 10 12h4l3.2 3.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+    </svg>
+  );
+}
+
+function CollaborationSummary({ summary, open, onOpen }) {
+  if (summary === null) {
+    return (
+      <div class="task-collab-summary is-unavailable" data-testid="task-collab-summary">
+        <CollaborationGlyph />
+        <div><strong>协作摘要暂不可用</strong><span>任务本身不受影响，展开后仍可读取详细状态。</span></div>
+      </div>
+    );
+  }
+  if (!summary.total) {
+    return (
+      <div class="task-collab-summary" data-testid="task-collab-summary" data-total="0">
+        <CollaborationGlyph />
+        <div><strong>主 Agent 独立处理</strong><span>当前没有并行子任务，发生拆分后会在这里显示分工。</span></div>
+        {!open ? <button onClick={onOpen}>查看任务<span aria-hidden="true">→</span></button> : null}
+      </div>
+    );
+  }
+  return (
+    <div class="task-collab-summary has-subtasks" data-testid="task-collab-summary" data-total={summary.total}>
+      <CollaborationGlyph />
+      <div class="task-collab-summary__lead">
+        <strong>{summary.total} 项 Agent 分工</strong>
+        <span>{summary.batches || 1} 批协作 · 结果由主 Agent 统一汇总</span>
+      </div>
+      <div class="task-collab-summary__counts">
+        {summary.completed ? <span class="is-done">{summary.completed} 完成</span> : null}
+        {summary.running ? <span class="is-running">{summary.running} 执行中</span> : null}
+        {summary.queued ? <span>{summary.queued} 等待</span> : null}
+        {summary.attention ? <span class="is-attention">{summary.attention} 待处理</span> : null}
+        {!summary.completed && !summary.running && !summary.queued && !summary.attention && summary.cancelled ? (
+          <span>{summary.cancelled} 已取消</span>
+        ) : null}
+      </div>
+      {!open ? <button onClick={onOpen}>查看协作<span aria-hidden="true">→</span></button> : null}
+    </div>
+  );
+}
+
+export default function TaskCard({ task, runs, subtaskSummary = null, onChanged }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
   const [steerText, setSteerText] = useState("");
-  const [billing, setBilling] = useState(null);   // null = 未展开明细（列表用 to_dict 里的合计）
+  const [billing, setBilling] = useState(null);
   const [openRun, setOpenRun] = useState(null);
-  const [wt, setWt] = useState(null);             // null = 未拉 GET worktree（全量：segments/candidate/…）
-  const [settleR, setSettleR] = useState(null);   // settle 响应（旧键 result/cleared 与新键 status/detail 都收）
-  const [stale, setStale] = useState(false);      // 预览失效（候选已变）：合入冻结在按钮态待重新核验
-  const [checksOpen, setChecksOpen] = useState(false);   // 检查明细展开
+  const [wt, setWt] = useState(null);
+  const [settleR, setSettleR] = useState(null);
+  const [stale, setStale] = useState(false);
+  const [checksOpen, setChecksOpen] = useState(false);
 
   const lastRunId = task.run_ids?.[task.run_ids.length - 1] || null;
   const steerable = ["running", "waiting-steer"].includes(task.status) && lastRunId;
   const resumable = ["waiting-steer", "blocked"].includes(task.status);
+  const needsAction = ["waiting-approval", "waiting-steer", "blocked", "failed"].includes(task.status);
 
-  // 一次一个动作：失败文案就地显示（ADR 093「诚实降级做成可见」）
   const act = async (fn) => {
     setBusy(true);
     setErr(null);
     try {
       await fn();
       onChanged?.();
-    } catch (e) {
-      setErr(e.message);
+    } catch (error) {
+      setErr(error.message);
     } finally {
       setBusy(false);
     }
   };
-
-  const showBilling = () =>
-    act(async () => {
-      setBilling(billing ? null : await fetchTaskBilling(task.task_id));
-    });
-
-  // 线五①：沙箱收口——改动摘要按需拉取（四段 + candidate）；合并/丢弃后把结果留给人看
-  const loadWt = () =>
-    act(async () => {
-      if (wt !== null) {
-        setWt(null);
+  const showBilling = () => act(async () => {
+    setBilling(billing ? null : await fetchTaskBilling(task.task_id));
+  });
+  const loadWt = () => act(async () => {
+    if (wt !== null) {
+      setWt(null);
+      return;
+    }
+    setWt(await fetchTaskWorktree(task.task_id));
+  });
+  const recheck = () => act(async () => {
+    setStale(false);
+    setSettleR(null);
+    setWt(await fetchTaskWorktree(task.task_id));
+  });
+  const settleWt = (action) => act(async () => {
+    try {
+      const result = await settleTaskWorktree(task.task_id, action, wt?.candidate || task.candidate);
+      setSettleR(result);
+      setStale(false);
+      setWt(null);
+    } catch (error) {
+      if (/重新核验|重新生成预览|确认版本/.test(error.message) || (error.status === 409 && /失效/.test(error.message))) {
+        setStale(true);
+        setSettleR(null);
+        setWt(await fetchTaskWorktree(task.task_id));
         return;
       }
-      setWt(await fetchTaskWorktree(task.task_id));
-    });
+      throw error;
+    }
+  });
 
-  // 预览失效后的「重新核验」：重拉预览并解冻合入按钮（核验结论归用户）
-  const recheck = () =>
-    act(async () => {
-      setStale(false);
-      setSettleR(null);
-      setWt(await fetchTaskWorktree(task.task_id));
-    });
-
-  // 收口：merge 带 GET 预览的 candidate 钉版本；409「重新核验」语义转按钮态提示
-  const settleWt = (action) =>
-    act(async () => {
-      try {
-        const r = await settleTaskWorktree(task.task_id, action, wt?.candidate || task.candidate);
-        setSettleR(r);
-        setStale(false);
-        setWt(null);
-      } catch (e) {
-        if (/重新核验|重新生成预览|确认版本/.test(e.message) || (e.status === 409 && /失效/.test(e.message))) {
-          setStale(true);
-          setSettleR(null);
-          setWt(await fetchTaskWorktree(task.task_id));   // 预览顺手刷新
-          return;
-        }
-        throw e;   // 其余错误走 act 的就地报错
-      }
-    });
-
-  // 三态分列（S2-5）：运行/检查/合入各自独立，运行完成 ≠ 已合入
   const verifs = Array.isArray(task.verifications) ? task.verifications : [];
-  const passed = verifs.filter((v) => v.result === "passed").length;
-  const failed = verifs.filter((v) => v.result === "failed").length;
+  const passed = verifs.filter((item) => item.result === "passed").length;
+  const failed = verifs.filter((item) => item.result === "failed").length;
   const notRun = verifs.length - passed - failed;
   const mergeStatus = task.merge_status || "none";
-  const mergeLabel =
-    mergeStatus === "merged"
-      ? `已合入${task.merge_commit ? ` ${shortSha(task.merge_commit)}` : ""}`
-      : MERGE_ZH[mergeStatus] || mergeStatus;
-  // 清理失败（Spec 2.7）：settle 明报（merged 但没清干净），或处置记录留痕（重启后仍可见）
-  const cleanupFailed =
-    (settleR?.status === "merged" && settleR?.cleared === false) ||
-    /清理失败/.test(`${task.disposition?.status ?? ""}${task.disposition?.detail ?? ""}`);
-
-  // 验收结论（R2/R3）：与运行/检查/合入并列展示，互不冒充
-  const acc = acceptanceChip(task);
-
-  // 绑定信息（S1-6）：旧任务字段全空 → 「未绑定（旧任务）」；exec_mode 缺失按旧字段派生兜底
-  const bound =
-    task.repo_root || task.target_branch || task.baseline || task.worktree_branch || task.worktree;
-  const execMode =
-    task.exec_mode || (task.worktree ? "sandbox" : task.repo_root || task.skill ? "direct" : "default");
-
-  const myRuns = (runs || []).filter((r) => task.run_ids?.includes(r.run_id));
+  const mergeLabel = mergeStatus === "merged"
+    ? `已合入${task.merge_commit ? ` ${shortSha(task.merge_commit)}` : ""}`
+    : MERGE_ZH[mergeStatus] || mergeStatus;
+  const cleanupFailed = (settleR?.status === "merged" && settleR?.cleared === false)
+    || /清理失败/.test(`${task.disposition?.status ?? ""}${task.disposition?.detail ?? ""}`);
+  const acceptance = acceptanceChip(task);
+  const bound = task.repo_root || task.target_branch || task.baseline || task.worktree_branch || task.worktree;
+  const execMode = task.exec_mode
+    || (task.worktree ? "sandbox" : task.repo_root || task.skill ? "direct" : "default");
+  const myRuns = (runs || []).filter((run) => task.run_ids?.includes(run.run_id));
+  const primaryLabel = task.status === "waiting-approval" ? "处理确认"
+    : task.status === "done" ? "查看交付"
+      : task.status === "failed" ? "查看问题"
+        : task.status === "running" ? "查看进展" : "查看详情";
 
   return (
-    <div class="task-item" data-testid="task-card" data-status={task.status}>
-      <div class="task-head" onClick={() => setOpen(!open)}>
-        <span class={`task-badge ${task.status}`}>
-          {STATUS_ZH[task.status] || task.status}
+    <article class={`task-item ${needsAction ? "needs-action" : ""}`} data-testid="task-card" data-status={task.status}>
+      <button
+        type="button"
+        class="task-head task-head-button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <span class={`task-badge ${task.status}`}>{STATUS_ZH[task.status] || task.status}</span>
+        <span class="task-heading">
+          <span class="task-title">{task.goal}</span>
+          <span class="task-next">{NEXT_ACTION[task.status] || "打开任务查看当前状态"}</span>
         </span>
-        <span class="task-title">{task.goal}</span>
-        {task.status === "waiting-approval" ? (
-          <span class="task-badge tp-alert" data-testid="pending-badge">待确认</span>
+        {task.status === "waiting-approval" || task.fuse_fired ? (
+          <span class="task-head-alerts">
+            {task.status === "waiting-approval" ? (
+              <span class="task-badge tp-alert" data-testid="pending-badge">待你处理</span>
+            ) : null}
+            {task.fuse_fired ? <span class="task-badge failed">保险丝已熔断</span> : null}
+          </span>
         ) : null}
-        {task.fuse_fired ? <span class="task-badge failed">保险丝已熔断</span> : null}
-        <span class="task-caret">{open ? "▾" : "▸"}</span>
-      </div>
+        <span class="task-caret" aria-hidden="true">{open ? "▾" : "▸"}</span>
+      </button>
 
-      {/* 117 观察 4：无技能任务不显示档位徽章（authorization 字段对它是空语义），
-          改说「主 agent（全工具池）」——API 契约一字不动，只改呈现 */}
-      <div class="tp-meta">
-        {task.skill ? (
-          <>
-            <span class="tp-chip">技能：{task.skill}</span>
-            <span class="tp-chip">
-              档位：{task.authorization === "write" ? "write（可写）" : "readonly（只读）"}
-            </span>
-            {task.authorized_write ? <span class="tp-chip tp-ok">本任务写已授权</span> : null}
-          </>
-        ) : (
-          <span class="tp-chip">主 agent（全工具池）</span>
-        )}
-        <span class="tp-chip">续跑 {task.continuations} 次</span>
-        <span class="tp-chip">Run {task.run_ids?.length ?? 0} 条</span>
-        <span class="tp-chip">历时 {duration(task)}</span>
-        <span class="tp-chip">Token {tokens(task.billing?.totals)}</span>
-        <span class="tp-chip">账单：{money(task.billing?.totals)}</span>
+      <div class="task-context">
+        <span title={task.repo_root || "Facta 当前项目"}>{baseName(task.repo_root)}</span>
+        <i aria-hidden="true" />
+        <span>{task.skill ? `技能 ${task.skill}` : "主 Agent"}</span>
+        <i aria-hidden="true" />
+        <span>{EXEC_ZH[execMode] || execMode}</span>
         {task.worktree ? (
-          // 线五①：沙箱可见性——终态=待收口（给动作），在飞=隔离中（只告知）
-          <span class="tp-chip tp-ok" data-testid="sandbox-chip">
-            {TERMINAL.includes(task.status) ? "沙箱待收口" : "沙箱隔离中"}
+          <span class="task-context__sandbox" data-testid="sandbox-chip">
+            {TERMINAL.includes(task.status) ? "改动待收口" : "隔离执行中"}
           </span>
         ) : null}
       </div>
 
-      {/* S1-6 绑定信息：实际工作区（仓 + 沙箱路径）/目标分支/基线短 SHA/worktree 分支/
-          执行方式徽标；旧任务字段全空如实标「未绑定（旧任务）」，不崩 */}
-      <div class="tp-meta" data-testid="task-binding">
-        {bound ? (
-          <>
-            {task.repo_root ? (
-              <span class="tp-chip" style="word-break:break-all">仓：{task.repo_root}</span>
-            ) : null}
-            {task.worktree ? (
-              <span class="tp-chip" style="word-break:break-all">沙箱：{task.worktree}</span>
-            ) : null}
-            {task.target_branch ? <span class="tp-chip">目标分支：{task.target_branch}</span> : null}
-            {task.baseline ? <span class="tp-chip">基线：{shortSha(task.baseline)}</span> : null}
-            {task.worktree_branch ? <span class="tp-chip">工作分支：{task.worktree_branch}</span> : null}
-            <span class={`tp-chip ${execMode === "sandbox" ? "tp-ok" : ""}`}>
-              执行方式：{EXEC_ZH[execMode] || execMode}
-            </span>
-          </>
-        ) : (
-          <span class="tp-chip">未绑定（旧任务）</span>
-        )}
+      <CollaborationSummary summary={subtaskSummary} open={open} onOpen={() => setOpen(true)} />
+
+      <div class="task-state-grid" data-testid="task-tri">
+        <div class="task-state">
+          <span>执行状态</span>
+          <strong class={`is-${task.status}`}>{STATUS_ZH[task.status] || task.status}</strong>
+        </div>
+        <div class="task-state" data-testid="tri-checks">
+          <span>检查结果</span>
+          <strong>{verifs.length ? `${passed} 通过 · ${failed} 失败 · ${notRun} 未运行` : "无检查记录"}</strong>
+          {verifs.length ? (
+            <button disabled={busy} onClick={() => setChecksOpen(!checksOpen)}>
+              {checksOpen ? "收起" : "明细"}
+            </button>
+          ) : null}
+        </div>
+        <div class="task-state" data-testid="tri-acceptance">
+          <span>验收结果</span>
+          <strong class={`is-${accClass(acceptance.cls)}`}>{acceptance.label}</strong>
+        </div>
+        <div class="task-state" data-testid="tri-merge">
+          <span>改动合入</span>
+          <strong class={`is-${accClass(MERGE_CLS[mergeStatus])}`}>{mergeLabel}</strong>
+          {cleanupFailed ? <small>清理失败</small> : null}
+        </div>
       </div>
 
-      {/* S2-5 三态分列：运行状态｜检查结果｜合入状态——互不冒充，运行完成 ≠ 已合入 */}
-      <div class="tp-meta" data-testid="task-tri">
-        <span class="tp-chip">
-          运行状态 <span class={`task-badge ${task.status}`}>{STATUS_ZH[task.status] || task.status}</span>
-        </span>
-        <span class="tp-chip" data-testid="tri-checks">
-          检查结果{" "}
-          {verifs.length ? (
-            <>
-              {passed} 通过 / <span style="color:#b91c1c">{failed} 失败</span> /{" "}
-              <span style="color:#b45309">{notRun} 未运行</span>
-            </>
-          ) : (
-            "无检查记录"
-          )}
-        </span>
-        <span class="tp-chip" data-testid="tri-merge">
-          合入状态 <span class={`task-badge ${MERGE_CLS[mergeStatus] || "pending"}`}>{mergeLabel}</span>
-          {cleanupFailed ? <span class="task-badge failed">清理失败</span> : null}
-        </span>
-        <span class="tp-chip" data-testid="tri-acceptance">
-          验收结果 <span class={`task-badge ${acc.cls}`}>{acc.label}</span>
-        </span>
-        {verifs.length ? (
-          <button class="tp-btn tp-btn-mini" disabled={busy} onClick={() => setChecksOpen(!checksOpen)}>
-            {checksOpen ? "收起检查明细" : "检查明细"}
-          </button>
-        ) : null}
-      </div>
-      {/* 检查明细：failed/not_run 如实着色不装绿，每条可定位检查名/结果/候选 SHA */}
       {checksOpen ? (
-        <div class="tp-billing" data-testid="tri-checks-detail">
-          {verifs.map((v, i) => (
-            <div class="tp-billing-row" key={i}>
-              <span
-                class={`task-badge ${
-                  v.result === "passed" ? "done" : v.result === "failed" ? "failed" : "pending"
-                }`}
-              >
-                {VERIF_ZH[v.result] || v.result || "未运行"}
+        <div class="tp-billing task-checks" data-testid="tri-checks-detail">
+          {verifs.map((item, index) => (
+            <div class="tp-billing-row" key={index}>
+              <span class={`task-badge ${item.result === "passed" ? "done" : item.result === "failed" ? "failed" : "pending"}`}>
+                {VERIF_ZH[item.result] || item.result || "未运行"}
               </span>
-              <span>{v.name || "（未命名检查）"}</span>
-              {v.candidate ? <span class="muted">候选 {shortSha(v.candidate)}</span> : null}
-              <span class="muted">{fmtTime(v.time)}</span>
+              <span>{item.name || "（未命名检查）"}</span>
+              {item.candidate ? <span class="muted">候选 {shortSha(item.candidate)}</span> : null}
+              <span class="muted">{fmtTime(item.time)}</span>
             </div>
           ))}
         </div>
       ) : null}
-      {task.blocked_reason ? <div class="tp-blocked">熔断原因：{task.blocked_reason}</div> : null}
+      {task.blocked_reason ? <div class="tp-blocked task-blocked">暂停原因：{task.blocked_reason}</div> : null}
 
-      <div class="tp-actions">
-        {steerable ? (
-          <button
-            class="tp-btn"
-            disabled={busy}
-            onClick={() => act(() => steerRun(lastRunId, steerText))}
-          >
-            纠偏
-          </button>
-        ) : null}
-        {steerable ? (
-          <input
-            class="tp-steer"
-            placeholder="给在飞的 Run 改向（下次模型调用前生效）"
-            value={steerText}
-            onInput={(e) => setSteerText(e.target.value)}
-          />
-        ) : null}
+      <div class="task-actions-main">
         {resumable ? (
-          <button class="tp-btn" disabled={busy} onClick={() => act(() => resumeTask(task.task_id))}>
-            恢复
+          <button class="tp-btn tp-btn-primary" disabled={busy} onClick={() => act(() => resumeTask(task.task_id))}>
+            继续任务
           </button>
-        ) : null}
+        ) : (
+          <button class="tp-btn tp-btn-primary" onClick={() => setOpen(!open)}>
+            {open ? "收起详情" : primaryLabel}
+          </button>
+        )}
+        {resumable ? <button class="tp-btn" onClick={() => setOpen(!open)}>{open ? "收起详情" : "查看详情"}</button> : null}
         {!TERMINAL.includes(task.status) ? (
-          // 语义区分（编排控制台第一刀）：排队/熔断时没有在飞 Run，取消立即
-          // 生效；running/waiting 时是协作式打断——当前步收尾后才停，不能
-          // 让用户以为是立刻 kill（诚实降级做成可见）
           <button
-            class="tp-btn tp-btn-danger"
+            class="tp-btn task-stop-button"
             disabled={busy}
-            title={
-              ["running", "waiting-approval", "waiting-steer"].includes(task.status)
-                ? "协作式打断：当前步收尾后才停；若正在写文件，可能留下半写状态"
-                : undefined
-            }
+            title={["running", "waiting-approval", "waiting-steer"].includes(task.status)
+              ? "协作式打断：当前步收尾后才停；若正在写文件，可能留下半写状态" : undefined}
             onClick={() => act(() => cancelTask(task.task_id))}
           >
-            {["running", "waiting-approval", "waiting-steer"].includes(task.status)
-              ? "打断"
-              : "取消（立即生效）"}
+            {["running", "waiting-approval", "waiting-steer"].includes(task.status) ? "打断" : "取消任务"}
           </button>
         ) : null}
-        <button class="tp-btn" disabled={busy} onClick={showBilling}>
-          {billing ? "收起账单" : "查看账单"}
-        </button>
-        <span class="muted tp-time">更新 {stamp(task.updated_at)}</span>
+        <span class="task-updated">更新于 {stamp(task.updated_at)}</span>
       </div>
-
-      {err ? <div class="tp-err">{err}</div> : null}
-
-      {billing ? (
-        <div class="tp-billing">
-          <div class="detail-muted">
-            合计：{money(billing.totals)}
-            {billing.approx_runs?.length
-              ? `（其中 ${billing.approx_runs.length} 条 Run 为并发近似值）`
-              : ""}
-          </div>
-          {billing.runs?.map((r) => (
-            <div class="tp-billing-row" key={r.run_id}>
-              <code>{r.run_id.slice(0, 8)}</code> {money(r.usage)}
-            </div>
-          ))}
-        </div>
-      ) : null}
+      {err ? <div class="tp-err" role="alert">{err}</div> : null}
 
       {open ? (
-        <div class="tp-detail">
-          {task.worktree ? (
-            <div class="tp-billing" data-testid="task-sandbox">
-              <div class="detail-muted">
-                沙箱（git worktree）：文件改动未进主工作区，收口才生效
-              </div>
-              <div class="tp-actions">
-                <button class="tp-btn" disabled={busy} onClick={loadWt}>
-                  {wt === null ? "查看改动" : "收起改动"}
-                </button>
-                {stale ? (
-                  // 预览失效（S2-4）：合入冻结在按钮态，重新核验才解冻
-                  <>
-                    <button class="tp-btn" disabled title="候选已变化，需重新核验后再合入">
-                      产物已变化，请重新核验
-                    </button>
-                    <button class="tp-btn" disabled={busy} onClick={recheck}>
-                      重新核验
-                    </button>
-                  </>
-                ) : (
-                  <button class="tp-btn" disabled={busy} onClick={() => settleWt("merge")}>
-                    {settleR?.status === "conflict" ? "重试合入" : "合并入库"}
-                  </button>
-                )}
-                <button
-                  class="tp-btn tp-btn-danger"
-                  disabled={busy}
-                  title="整棵丢弃沙箱改动，不可恢复"
-                  onClick={() => settleWt("discard")}
-                >
-                  丢弃改动
+        <div class="tp-detail task-detail">
+          {steerable ? (
+            <section class="task-steer-panel">
+              <div><strong>给主 Agent 补充指令</strong><span>新指令会在下一次模型调用前生效。</span></div>
+              <div class="task-steer-panel__controls">
+                <input
+                  class="tp-steer"
+                  placeholder="例如：优先检查恢复回执是否落盘"
+                  value={steerText}
+                  onInput={(event) => setSteerText(event.target.value)}
+                />
+                <button class="tp-btn" disabled={busy || !steerText.trim()} onClick={() => act(() => steerRun(lastRunId, steerText))}>
+                  发送指令
                 </button>
               </div>
-              {wt !== null ? <DiffView wt={wt} /> : null}
-            </div>
+            </section>
           ) : null}
-          {settleR || cleanupFailed ? (
-            <div class="detail-muted">
-              沙箱收口：{settleR?.result || "清理失败"}
-              {settleR?.detail ? `（${settleR.detail}）` : ""}
-              {settleR?.status === "conflict" ? " · 冲突可重试，候选已保留" : ""}
-              {cleanupFailed ? (
-                <button
-                  class="tp-btn tp-btn-mini"
-                  disabled={busy}
-                  title="产物已安全合入，只重试清理 worktree 与分支"
-                  onClick={() => settleWt("merge")}
-                >
-                  重试清理
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-          {/* R2/R3：验收契约与逐条判定（无契约如实「未设置」，不冒充通过） */}
-          <AcceptancePanel task={task} />
-          {/* R5 PR4a：Durable 子任务卡片（状态/attempt/所属 Run/错误/可用操作） */}
-          <SubtaskPanel taskId={task.task_id} updatedAt={task.updated_at} onChanged={onChanged} />
-          {/* P1 审批面板：审批项列表 + 按项裁决（新端点优先）；旧布尔弹窗保留在其后 */}
-          <ApprovalPanel taskId={task.task_id} updatedAt={task.updated_at} onDecided={onChanged} />
+
+          <ApprovalPanel taskId={task.task_id} updatedAt={task.updated_at} onDecided={onChanged} hideEmpty />
           {task.status === "waiting-approval" && lastRunId ? (
             <ConfirmCard runId={lastRunId} onDecided={onChanged} />
           ) : null}
-          <div class="detail-muted">本任务的 Run（点条目看计划面板）</div>
-          {myRuns.length === 0 ? (
-            <p class="muted detail-muted">尚无 Run（排队中，或本服务进程重启前创建）</p>
-          ) : null}
-          {myRuns.map((run) => (
-            <div class="tp-run" key={run.run_id}>
-              <div class="task-head" onClick={() => setOpenRun(openRun === run.run_id ? null : run.run_id)}>
-                <span class={`task-badge ${run.status}`}>{run.status}</span>
-                <span class="task-title">{run.title || "(无标题)"}</span>
-                <span class="task-caret">{openRun === run.run_id ? "▾" : "▸"}</span>
-              </div>
-              <div class="task-preview">{run.preview || "（无交付摘要）"}</div>
-              {openRun === run.run_id ? <RunDetail runId={run.run_id} /> : null}
+
+          <SubtaskPanel
+            taskId={task.task_id}
+            goal={task.goal}
+            parentStatus={task.status}
+            updatedAt={`${task.updated_at}-${subtaskSummary?.updated_at || 0}`}
+            onChanged={onChanged}
+          />
+
+          <details class="task-detail-section" open={acceptance.cls === "failed"}>
+            <summary>
+              <span><strong>验收与产物</strong><small>检查交付依据、沙箱改动与合入状态</small></span>
+              <span class={`task-badge ${acceptance.cls}`}>{acceptance.label}</span>
+            </summary>
+            <div class="task-detail-section__body">
+              <AcceptancePanel task={task} />
+              {task.worktree ? (
+                <div class="tp-billing" data-testid="task-sandbox">
+                  <div class="detail-muted">沙箱改动尚未进入主工作区，确认预览后再合入。</div>
+                  <div class="tp-actions">
+                    <button class="tp-btn" disabled={busy} onClick={loadWt}>{wt === null ? "查看改动" : "收起改动"}</button>
+                    {stale ? (
+                      <>
+                        <button class="tp-btn" disabled>产物已变化，请重新核验</button>
+                        <button class="tp-btn" disabled={busy} onClick={recheck}>重新核验</button>
+                      </>
+                    ) : (
+                      <button class="tp-btn" disabled={busy} onClick={() => settleWt("merge")}>
+                        {settleR?.status === "conflict" ? "重试合入" : "合并入库"}
+                      </button>
+                    )}
+                    <button class="tp-btn tp-btn-danger" disabled={busy} onClick={() => settleWt("discard")}>丢弃改动</button>
+                  </div>
+                  {wt !== null ? <DiffView wt={wt} /> : null}
+                </div>
+              ) : <p class="task-section-empty">本任务没有独立沙箱产物。</p>}
+              {settleR || cleanupFailed ? (
+                <div class="detail-muted">
+                  沙箱收口：{settleR?.result || "清理失败"}{settleR?.detail ? `（${settleR.detail}）` : ""}
+                  {settleR?.status === "conflict" ? " · 冲突可重试，候选已保留" : ""}
+                  {cleanupFailed ? <button class="tp-btn" onClick={() => settleWt("merge")}>重试清理</button> : null}
+                </div>
+              ) : null}
             </div>
-          ))}
+          </details>
+
+          <details class="task-detail-section">
+            <summary>
+              <span><strong>运行记录</strong><small>查看主 Agent 的 Run、计划与过程事件</small></span>
+              <span>{myRuns.length} 条</span>
+            </summary>
+            <div class="task-detail-section__body">
+              {myRuns.length === 0 ? <p class="task-section-empty">尚无 Run，任务可能在排队，或创建于旧服务进程。</p> : null}
+              {myRuns.map((run) => (
+                <div class="tp-run" key={run.run_id}>
+                  <button class="task-run-head" onClick={() => setOpenRun(openRun === run.run_id ? null : run.run_id)}>
+                    <span class={`task-badge ${run.status}`}>{run.status}</span>
+                    <span class="task-title">{run.title || "(无标题)"}</span>
+                    <span class="task-caret">{openRun === run.run_id ? "▾" : "▸"}</span>
+                  </button>
+                  <div class="task-preview">{run.preview || "（无交付摘要）"}</div>
+                  {openRun === run.run_id ? <RunDetail runId={run.run_id} /> : null}
+                </div>
+              ))}
+            </div>
+          </details>
+
+          <details class="task-detail-section">
+            <summary>
+              <span><strong>技术详情与用量</strong><small>工作区、授权、Token、账单和任务标识</small></span>
+              <span>{tokens(task.billing?.totals)} Token</span>
+            </summary>
+            <div class="task-detail-section__body task-technical">
+              <div class="task-technical__grid">
+                <div><span>任务 ID</span><code>{task.task_id}</code></div>
+                <div><span>执行方式</span><strong>{EXEC_ZH[execMode] || execMode}</strong></div>
+                <div><span>历时</span><strong>{duration(task)}</strong></div>
+                <div><span>续跑 / Run</span><strong>{task.continuations} 次 / {task.run_ids?.length ?? 0} 条</strong></div>
+                <div><span>Token</span><strong>{tokens(task.billing?.totals)}</strong></div>
+                <div><span>账单</span><strong>{money(task.billing?.totals)}</strong></div>
+              </div>
+              <div class="task-binding" data-testid="task-binding">
+                <strong>工作区与授权</strong>
+                {task.skill ? <span>技能：{task.skill} · {task.authorization === "write" ? "write（可写）" : "readonly（只读）"}</span> : <span>主 Agent（全工具池）</span>}
+                {task.authorized_write ? <span>本任务写操作已授权</span> : null}
+                {bound ? (
+                  <>
+                    {task.repo_root ? <span title={task.repo_root}>项目：{task.repo_root}</span> : null}
+                    {task.worktree ? <span title={task.worktree}>沙箱：{task.worktree}</span> : null}
+                    {task.target_branch ? <span>目标分支：{task.target_branch}</span> : null}
+                    {task.baseline ? <span>基线：{shortSha(task.baseline)}</span> : null}
+                    {task.worktree_branch ? <span>工作分支：{task.worktree_branch}</span> : null}
+                  </>
+                ) : <span>未绑定项目（存量任务）</span>}
+              </div>
+              <div class="tp-actions">
+                <button class="tp-btn" disabled={busy} onClick={showBilling}>{billing ? "收起账单明细" : "查看账单明细"}</button>
+              </div>
+              {billing ? (
+                <div class="tp-billing">
+                  <div class="detail-muted">合计：{money(billing.totals)}{billing.approx_runs?.length ? `（${billing.approx_runs.length} 条 Run 为并发近似值）` : ""}</div>
+                  {billing.runs?.map((run) => <div class="tp-billing-row" key={run.run_id}><code>{run.run_id.slice(0, 8)}</code>{money(run.usage)}</div>)}
+                </div>
+              ) : null}
+            </div>
+          </details>
         </div>
       ) : null}
-    </div>
+    </article>
   );
+}
+
+function accClass(value) {
+  return value || "pending";
 }
