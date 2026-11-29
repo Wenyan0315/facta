@@ -817,6 +817,8 @@ body {
 .task-outcomes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 10px; color: #475467; font-size: 12px; }
 .task-outcomes .is-failed { color: #b42318; }
 .task-state-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); gap: 1px; margin-top: 15px; background: #eaecf0; border: 1px solid #eaecf0; border-radius: 9px; overflow: hidden; }
+.task-state-others { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 10px 0 0; color: #667085; font-size: 11px; line-height: 1.6; }
+.task-state-others button { padding: 2px 0; color: #245dcc; background: transparent; border: 0; cursor: pointer; font-size: 11px; }
 .task-state { position: relative; min-width: 0; min-height: 65px; padding: 11px 12px; background: #fff; }
 .task-state > span, .task-state > strong { display: block; }
 .task-state > span { color: #98a2b3; font-size: 9px; font-weight: 650; }
@@ -920,6 +922,14 @@ body {
   .task-detail-section > summary small { max-width: 220px; line-height: 1.4; }
   .task-detail-section__body { padding: 0 11px 11px; }
   .task-technical__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .task-center .task-state-grid { grid-template-columns: minmax(0, 1fr); }
+  .task-center .task-head-button .task-title {
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .task-center .task-actions-main .tp-btn-primary { flex: 1 1 100%; justify-content: center; }
+  .agent-card__assignment p, .agent-card__result p, .agent-tech__row dd {
+    overflow-wrap: anywhere; word-break: break-word;
+  }
 }
 
 @media (max-width: 380px) {

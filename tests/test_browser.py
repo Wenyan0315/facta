@@ -221,7 +221,7 @@ from facta.tools.registry import ToolRegistry
 
 root = Path(sys.argv[1])
 
-review = sys.argv[3] == "review"
+review = sys.argv[3].startswith("review")
 _spec = SkillSpec(
     name="review" if review else "demo", system_prompt="浏览器冒烟技能",
     authorization=AUTH_READONLY if review else AUTH_WRITE,
@@ -356,6 +356,63 @@ def test_delegate_task_confirm_approve_done(task_server, browser):
     page.click('[data-testid="approval-approve"]')
     _wait_task_status(page, "done")
     assert (repo / "hello.txt").exists()
+    page.close()
+
+
+def _json_request(url: str, payload: dict | None = None) -> dict:
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(
+        url, data=data, method="POST" if data else "GET",
+        headers={"Content-Type": "application/json"} if data else {},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read())
+
+
+def _wait_task_state(base: str, task_id: str, wanted: set[str], tries: int = 60) -> str:
+    status = ""
+    for _ in range(tries):
+        status = _json_request(f"{base}/api/tasks/{task_id}")["status"]
+        if status in wanted:
+            return status
+        time.sleep(0.2)
+    pytest.fail(f"任务 {task_id} 未在 {tries * 0.2}s 内进入 {wanted}（当前 {status}）")
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_list_shows_only_status_and_context(task_server, browser):
+    """简单模式：列表卡只留状态、标题、一行上下文和单一主操作。"""
+    base, _repo = task_server
+    task = _json_request(f"{base}/api/tasks", {"goal": "评审 README 的一致性与可执行性"})
+    _wait_task_state(base, task["task_id"], {"waiting-steer", "done", "failed", "blocked"})
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    card = page.locator(f'[data-testid="task-card"][data-task-id="{task["task_id"]}"]').first
+    card.wait_for()
+    text = card.inner_text()
+    for banned in ("更新于", "验收", "Run", "Token", "主 Agent", "已进入队列"):
+        assert banned not in text, f"列表卡不应出现 {banned!r}：{text}"
+    assert card.locator("a.tp-btn-primary").count() == 1
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_detail_hides_normal_states_and_fits_mobile(task_server, browser):
+    """正常态收进一行「其他状态」；390px 下无横向滚动。"""
+    base, _repo = task_server
+    goal = "评审 " + "这是一段用于检查窄屏换行的较长任务目标。" * 6
+    task = _json_request(f"{base}/api/tasks", {"goal": goal})
+    _wait_task_state(base, task["task_id"], {"waiting-steer", "done", "failed", "blocked"})
+
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    page.goto(f"{base}/tasks?task={task['task_id']}")
+    others = page.locator('[data-testid="task-other-states"]')
+    others.wait_for()
+    assert page.locator('[data-testid="task-tri"]').count() == 0
+    text = others.inner_text()
+    assert "无检查记录" in text and "未设置验收" in text
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     page.close()
 
 

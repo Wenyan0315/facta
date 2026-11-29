@@ -14,12 +14,12 @@ import SubtaskPanel from "./SubtaskPanel.jsx";
 
 const STATUS_ZH = {
   queued: "排队中",
-  running: "运行中",
-  "waiting-approval": "待确认",
-  "waiting-steer": "待继续",
-  blocked: "已暂停",
-  done: "执行结束",
-  failed: "未完成",
+  running: "执行中",
+  "waiting-approval": "待你处理",
+  "waiting-steer": "待补充",
+  blocked: "需要你",
+  done: "完成",
+  failed: "执行中断",
   cancelled: "已取消",
 };
 const NEXT_ACTION = {
@@ -226,15 +226,42 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
   const hasMergeState = mergeStatus !== "none" || cleanupFailed || (task.worktree && canSettle);
   const acceptance = acceptanceChip(task);
   const needsAcceptance = awaitingAcceptance(task);
+  // 详情四态只默认展示「需要关注」的事实；完成/未设置/未合入收进一行次要文案，
+  // 避免每次打开任务都铺一块同权重的大网格（简单模式 Spec §4）。
+  const stateChips = [];
+  const otherStates = [];
+  if (failedChecks) {
+    stateChips.push({ key: "checks", label: "检查结果", value: checkSummary, cls: "failed" });
+  } else {
+    otherStates.push(verifs.length ? "检查已通过" : "无检查记录");
+  }
+  if (needsAcceptance || acceptance.cls === "failed") {
+    stateChips.push({
+      key: "acceptance", label: "验收结果", value: acceptance.label,
+      cls: accClass(acceptance.cls),
+    });
+  } else {
+    otherStates.push(acceptance.label.startsWith("未设置") ? acceptance.label : `验收${acceptance.label}`);
+  }
+  if (hasMergeState) {
+    if (cleanupFailed || mergeStatus === "conflicted" || mergeStatus === "failed") {
+      stateChips.push({
+        key: "merge", label: "改动合入", value: mergeLabel,
+        cls: accClass(MERGE_CLS[mergeStatus]), extra: cleanupFailed ? "清理失败" : "",
+      });
+    } else {
+      otherStates.push(`改动${mergeLabel}`);
+    }
+  }
   const bound = task.repo_root || task.target_branch || task.baseline || task.worktree_branch || task.worktree;
   const execMode = task.exec_mode
     || (task.worktree ? "sandbox" : task.repo_root || task.skill ? "direct" : "default");
-  const primaryLabel = waitingApproval ? "处理确认"
-    : task.status === "done" ? "查看交付"
+  const primaryLabel = waitingApproval ? "继续处理"
+    : task.status === "done" ? "查看任务"
       : task.status === "failed" ? "查看问题"
         : needsAcceptance ? "核对交付"
-          : resumable ? "查看并继续"
-          : task.status === "running" ? "查看进展" : "查看详情";
+          : resumable ? "继续处理"
+          : task.status === "running" ? "查看进展" : "查看任务";
   const Heading = detail ? "div" : "a";
   const Title = detail ? "h1" : "span";
   const TitleWrap = detail ? "div" : "span";
@@ -248,7 +275,7 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
         </span>
         <TitleWrap class="task-heading">
           <Title class="task-title">{task.goal}</Title>
-          <span class="task-next">{cancelling ? "正在等待执行停止" : NEXT_ACTION[task.status] || "查看当前任务状态"}</span>
+          {detail ? <span class="task-next">{cancelling ? "正在等待执行停止" : NEXT_ACTION[task.status] || "查看当前任务状态"}</span> : null}
         </TitleWrap>
         {waitingApproval ? (
           <span class="task-head-alerts">
@@ -260,51 +287,56 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
 
       <div class="task-context">
         <span title={task.repo_root || "Facta 当前项目"}>{baseName(task.repo_root)}</span>
-        <i aria-hidden="true" />
-        <span>{task.skill ? `技能 ${task.skill}` : "主 Agent"}</span>
-        <i aria-hidden="true" />
-        <span>{EXEC_ZH[execMode] || execMode}</span>
+        {detail ? (
+          <>
+            <i aria-hidden="true" />
+            <span>{EXEC_ZH[execMode] || execMode}</span>
+          </>
+        ) : null}
         {task.worktree && detail ? (
           <span class="task-context__sandbox" data-testid="sandbox-chip">
             {canSettle ? "改动待收口" : "隔离工作区"}
           </span>
         ) : null}
-        {subtaskSummary?.total ? <span class="task-context__subtasks">{subtaskSummary.total} 项分工</span> : null}
+        {subtaskSummary?.total ? (
+          <span class="task-context__subtasks">
+            {detail ? `${subtaskSummary.total} 项分工` : `${subtaskSummary.completed}/${subtaskSummary.total} 项分工`}
+          </span>
+        ) : null}
       </div>
 
-      {task.blocked_reason ? <div class="tp-blocked task-blocked">{task.blocked_reason}</div> : null}
+      {task.blocked_reason && detail ? <div class="tp-blocked task-blocked">{task.blocked_reason}</div> : null}
 
       {detail ? (
-        <div class="task-state-grid" data-testid="task-tri">
-          <div class="task-state" data-testid="tri-checks">
-            <span>检查结果</span>
-            <strong class={failedChecks ? "is-failed" : ""}>{checkSummary || "无检查记录"}</strong>
-            {verifs.length ? (
-              <button disabled={busy} aria-expanded={checksOpen} onClick={() => setChecksOpen(!checksOpen)}>
-                {checksOpen ? "收起" : "明细"}
-              </button>
-            ) : null}
-          </div>
-          <div class="task-state" data-testid="tri-acceptance">
-            <span>验收结果</span>
-            <strong class={`is-${accClass(acceptance.cls)}`}>{acceptance.label}</strong>
-          </div>
-          {hasMergeState ? (
-            <div class="task-state" data-testid="tri-merge">
-              <span>改动合入</span>
-              <strong class={`is-${accClass(MERGE_CLS[mergeStatus])}`}>{mergeLabel}</strong>
-              {cleanupFailed ? <small>清理失败</small> : null}
+        <>
+          {stateChips.length ? (
+            <div class="task-state-grid" data-testid="task-tri">
+              {stateChips.map((chip) => (
+                <div class="task-state" data-testid={`tri-${chip.key}`} key={chip.key}>
+                  <span>{chip.label}</span>
+                  <strong class={`is-${chip.cls}`}>{chip.value}</strong>
+                  {chip.extra ? <small>{chip.extra}</small> : null}
+                  {chip.key === "checks" ? (
+                    <button disabled={busy} aria-expanded={checksOpen} onClick={() => setChecksOpen(!checksOpen)}>
+                      {checksOpen ? "收起" : "明细"}
+                    </button>
+                  ) : null}
+                </div>
+              ))}
             </div>
           ) : null}
-        </div>
-      ) : (
-        failedChecks || task.status === "done" || task.acceptance ? (
-          <div class="task-outcomes">
-            {failedChecks ? <strong class="is-failed">{checkSummary}</strong> : null}
-            {task.status === "done" || task.acceptance ? <span>验收 {acceptance.label}</span> : null}
-          </div>
-        ) : null
-      )}
+          {otherStates.length ? (
+            <p class="task-state-others" data-testid="task-other-states">
+              其他状态：{otherStates.join(" · ")}
+              {verifs.length && !failedChecks ? (
+                <button disabled={busy} aria-expanded={checksOpen} onClick={() => setChecksOpen(!checksOpen)}>
+                  {checksOpen ? "收起检查" : "检查明细"}
+                </button>
+              ) : null}
+            </p>
+          ) : null}
+        </>
+      ) : null}
 
       {checksOpen ? (
         <div class="tp-billing task-checks" data-testid="tri-checks-detail">
@@ -328,7 +360,6 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
         {detail && task.source_session_id && task.source_session_id !== task.session_id ? (
           <a class="tp-btn" href={`/?session=${encodeURIComponent(task.source_session_id)}`}>查看原对话</a>
         ) : null}
-        <span class="task-updated">更新于 {stamp(task.updated_at)}</span>
       </div>
       {err ? <div class="tp-err" role="alert">{err}</div> : null}
 
@@ -439,7 +470,7 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
           <details class="task-detail-section">
             <summary>
               <span><strong>技术详情与用量</strong><small>工作区、授权、Token、账单和任务标识</small></span>
-              <span>{tokens(task.billing?.totals)} Token</span>
+              <span>展开</span>
             </summary>
             <div class="task-detail-section__body task-technical">
               <div class="task-technical__grid">
