@@ -46,9 +46,12 @@ P0 绑定继承 + fan-out 只读（Spec 1 §2.4/§2.5）：worktree 模式下子
 from __future__ import annotations
 
 import re
+import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 
 from facta.core.llm import LLM
@@ -57,11 +60,24 @@ from facta.core.telemetry import (
     budget_scope,
     current_attribution,
     current_budget_guard,
+    current_tool_call_id,
 )
 from facta.core.types import Message
-from facta.memory.store import Session
+from facta.memory.store import Session, save_session
 from facta.orchestrator.agent import Agent
+from facta.orchestrator.checkpoint import StrictCheckpointWriter
 from facta.orchestrator.loop import RunResult, run_turn
+from facta.orchestrator.subtask import (
+    STATUS_CANCELLED,
+    STATUS_COMPLETED,
+    STATUS_FAILED,
+    STATUS_QUEUED,
+    STATUS_RUNNING,
+    PersistenceError,
+    SubtaskRecord,
+    SubtaskStore,
+    new_subtask_id,
+)
 from facta.tools.context import ToolContext, WorkspaceBinding
 from facta.tools.plan import format_view
 from facta.tools.registry import Tool, ToolRegistry
@@ -230,6 +246,187 @@ def _conclusion_of(result: RunResult, reply: Message | None) -> str:
     return "子任务失败：模型不可用（可稍后重试，或由你直接执行）"
 
 
+# ---- R5 Durable Subtask PR1：fan-out 子任务的私有现场 ----
+
+@dataclass(frozen=True)
+class SubtaskOrigin:
+    """durable 分支的批次归属（仅 fan-out 注入，不进模型可见 schema）。"""
+
+    batch_id: str
+    ordinal: int
+    parent_tool_call_id: str
+    store: SubtaskStore
+
+
+def _durable_unavailable(exc: BaseException) -> str:
+    """durable 承诺破裂时的父侧固定回执（零静默降级）。"""
+    return f"错误：durable_unavailable：子任务现场无法可靠落盘（{exc}）"
+
+
+def _save_sub_session(store: SubtaskStore, subtask_id: str, session: Session) -> None:
+    try:
+        save_session(session, store.session_path(subtask_id))
+    except OSError as exc:
+        raise PersistenceError(f"子任务 Session 落盘失败（{subtask_id}）：{exc}") from exc
+
+
+def _rounds_used(session: Session) -> int:
+    return sum(1 for m in session.messages if m.role == "assistant")
+
+
+def _mark_running(run_id: str) -> Callable[[SubtaskRecord], None]:
+    def mutate(record: SubtaskRecord) -> None:
+        record.status = STATUS_RUNNING
+        record.active_run_id = run_id
+        record.started_at = time.time()
+    return mutate
+
+
+def _require(record: SubtaskRecord | None, message: str) -> SubtaskRecord:
+    if record is None:
+        raise PersistenceError(message)
+    return record
+
+
+def _best_effort_fail(
+    store: SubtaskStore,
+    subtask_id: str,
+    kind: str,
+    message: str,
+    session: Session | None = None,
+) -> None:
+    """落 failed(kind=…)。写盘本身再失败则静默：错误已由调用方回执给父侧，
+    不能为「记录失败现场」再制造一次崩溃。"""
+    def mutate(record: SubtaskRecord) -> None:
+        record.status = STATUS_FAILED
+        record.active_run_id = ""
+        record.finished_at = time.time()
+        record.error = {"kind": kind, "message": message[:500]}
+        if session is not None:
+            record.rounds_used = _rounds_used(session)
+    with suppress(PersistenceError, OSError):
+        store.transition(
+            subtask_id, expect_status=(STATUS_QUEUED, STATUS_RUNNING), mutate=mutate,
+        )
+
+
+def _run_durable_subtask(
+    origin: SubtaskOrigin,
+    *,
+    agent: Agent,
+    session: Session,
+    task_text: str,
+    tools: list[str],
+    max_rounds: int,
+    read_only: bool,
+    llm: LLM,
+    confirm: Callable[[str, dict], bool] | None,
+    on_event: Callable[[str, dict], None] | None,
+    should_cancel: Callable[[], bool] | None,
+) -> tuple[RunResult, str]:
+    """durable 执行段：先落现场、再跑模型；任何关键写盘失败都不静默降级。
+
+    现场 = record.json（queued→running）+ session.json（system + user）+
+    checkpoint-attempt-1.jsonl。三者任一失败都返回 FAILED + durable_unavailable，
+    且零模型调用（初始化段）或立即中止（执行中）。
+    """
+    store = origin.store
+    task_id, run_id, session_id = current_attribution()
+    subtask_id = new_subtask_id()
+    record = SubtaskRecord(
+        subtask_id=subtask_id,
+        batch_id=origin.batch_id,
+        parent_task_id=task_id,
+        parent_session_id=session_id,
+        origin_run_id=run_id,
+        parent_tool_call_id=origin.parent_tool_call_id,
+        ordinal=origin.ordinal,
+        task_text=task_text,
+        tools=tools,
+        max_rounds=max_rounds,
+        read_only=read_only,
+    )
+    # 用户输入在首次模型调用前就进底片（恢复不重复任务书）；因此后面走
+    # run_turn(user_text=None) 的续跑语义，不再追加第二条 user 消息。
+    session.messages.append(Message(role="user", content=task_text))
+    try:
+        store.create(record, session)
+        _require(
+            store.transition(
+                subtask_id, expect_status=STATUS_QUEUED, expect_attempt=1,
+                mutate=_mark_running(run_id),
+            ),
+            "子任务现场刚创建即不匹配（queued/attempt=1）",
+        )
+        writer = StrictCheckpointWriter(
+            store.ledger_path(subtask_id, 1),
+            lambda: _save_sub_session(store, subtask_id, session),
+        )
+        writer.begin(run_id or "run")
+    except PersistenceError as exc:
+        _best_effort_fail(store, subtask_id, "persistence", str(exc), session)
+        return RunResult.FAILED, _durable_unavailable(exc)
+
+    sub_emit = _sub_emitter(on_event, task_text)
+
+    def _bridge(type_: str, data: dict) -> None:
+        # 顺序不可交换：先落真值源（严格），再审计，最后才外发给父流。
+        writer.on_event(type_, data)
+        store.append_event(
+            subtask_id, type_, {**data, "task": task_text[:_SUB_TASK_LEN]},
+        )
+        if sub_emit is not None:
+            sub_emit(type_, data)
+
+    try:
+        result, reply = run_turn(
+            session, None, agent=agent, llm=llm,
+            on_confirm=confirm, on_event=_bridge, should_cancel=should_cancel,
+            purpose="subagent",
+        )
+    except PersistenceError as exc:
+        _best_effort_fail(store, subtask_id, "persistence", str(exc), session)
+        with suppress(PersistenceError):
+            _save_sub_session(store, subtask_id, session)
+        return RunResult.FAILED, _durable_unavailable(exc)
+    except Exception as exc:   # 旧路径同样由外层 _one 兜底成聚合失败
+        _best_effort_fail(store, subtask_id, "exception", str(exc), session)
+        raise
+
+    conclusion = _conclusion_of(result, reply)
+    try:
+        _save_sub_session(store, subtask_id, session)
+        status = {
+            RunResult.COMPLETED: STATUS_COMPLETED,
+            RunResult.CANCELLED: STATUS_CANCELLED,
+            RunResult.FAILED: STATUS_FAILED,
+        }[result]
+        kind = "cancel" if result is RunResult.CANCELLED else (
+            "model" if result is RunResult.FAILED else ""
+        )
+
+        def finish(rec: SubtaskRecord) -> None:
+            rec.status = status
+            rec.active_run_id = ""
+            rec.finished_at = time.time()
+            rec.rounds_used = _rounds_used(session)
+            if result is RunResult.COMPLETED:
+                rec.result_summary = conclusion
+            else:
+                rec.error = {"kind": kind, "message": conclusion[:500]}
+
+        _require(
+            store.transition(
+                subtask_id, expect_status=STATUS_RUNNING, expect_attempt=1, mutate=finish,
+            ),
+            "子任务终态迁移失败：记录不在 running/attempt=1",
+        )
+    except PersistenceError as exc:
+        _best_effort_fail(store, subtask_id, "persistence", str(exc), session)
+        return RunResult.FAILED, _durable_unavailable(exc)
+    return result, conclusion
+
+
 def _bound_sandbox(
     ctx: ToolContext, registry: ToolRegistry,
 ) -> tuple[ToolRegistry, Path, str | None, Path | None, str]:
@@ -270,6 +467,7 @@ def spawn_subagent(
     worktree: bool = False,
     ctx: ToolContext | None = None,
     read_only: bool = False,
+    origin: SubtaskOrigin | None = None,
 ) -> tuple[RunResult, str]:
     """构造子 agent + 临时会话跑一轮，回传结构化 (status, conclusion)。
 
@@ -293,6 +491,10 @@ def spawn_subagent(
 
     read_only（B7/B8，内部参数不进模型可见 schema）：True = 可用集再减
     _WRITE_TOOLS——fan-out 条目全走 True（只读默认，程序侧纪律）。
+
+    origin（R5 PR1，内部参数不进模型可见 schema）：非 None = durable 现场。
+    只有 fan-out 在「Task 轮 + 主循环工具执行点」时构造并传入；普通
+    spawn_subagent / spawn_step / chat / CLI 恒 None，行为与旧版逐字节一致。
     """
     if not task.strip():
         return RunResult.FAILED, "错误：task 不能为空——说清楚要子任务做什么"
@@ -341,20 +543,36 @@ def spawn_subagent(
     sub_session = Session()
     sub_session.messages.append(Message(role="system", content=sub_agent.system_prompt))
 
-    result, reply = run_turn(
-        sub_session,
-        task.strip(),
-        agent=sub_agent,
-        llm=llm,
-        on_confirm=confirm,   # 确认缝透传：子 agent 高危工具照常请求裁决
-        # 事件缝透传（059）：过程事件改名进 sub.* 后写进父流；on_text 不透传
-        # （子 agent 的流式正文不是给人看的成品，只回传结论这条边界不动）
-        on_event=_sub_emitter(on_event, task),
-        should_cancel=should_cancel,   # 082 ①：取消缝透传——子任务同主循环一样
-        # 在协作式取消检查点上响应取消，不再只等主循环边界
-        purpose="subagent",   # R1：子 Agent 的调用单独归因（fan-out 同源）
-    )
-    conclusion = _conclusion_of(result, reply)
+    if origin is not None:
+        # durable fan-out（R5 PR1）：任务输入由 durable 段写进底片，故不传 user_text
+        result, conclusion = _run_durable_subtask(
+            origin,
+            agent=sub_agent,
+            session=sub_session,
+            task_text=task.strip(),
+            tools=sorted(wanted),
+            max_rounds=rounds,
+            read_only=read_only,
+            llm=llm,
+            confirm=confirm,
+            on_event=on_event,
+            should_cancel=should_cancel,
+        )
+    else:
+        result, reply = run_turn(
+            sub_session,
+            task.strip(),
+            agent=sub_agent,
+            llm=llm,
+            on_confirm=confirm,   # 确认缝透传：子 agent 高危工具照常请求裁决
+            # 事件缝透传（059）：过程事件改名进 sub.* 后写进父流；on_text 不透传
+            # （子 agent 的流式正文不是给人看的成品，只回传结论这条边界不动）
+            on_event=_sub_emitter(on_event, task),
+            should_cancel=should_cancel,   # 082 ①：取消缝透传——子任务同主循环一样
+            # 在协作式取消检查点上响应取消，不再只等主循环边界
+            purpose="subagent",   # R1：子 Agent 的调用单独归因（fan-out 同源）
+        )
+        conclusion = _conclusion_of(result, reply)
 
     # S6a worktree 收尾（裁决细节在 _worktree_finalization）
     if wt_dir is not None:
@@ -422,6 +640,11 @@ def fan_out_subagents(
     刻意不做 worktree 模式：fan-out 定位是检索/整理/验证类杂活的并行位；
     改文件的活走 spawn_subagent(worktree=True) 或任务沙箱，改动合并要过
     确认缝——N 个并行弹窗抢单槽位确认是自找的竞态。
+
+    R5 PR1 durable（Task 轮 + 工具执行点才启用）：每个可运行条目在首次模型
+    调用前落 record/session/attempt 账本到 tasks/subtasks/<id>/；写盘失败
+    以 durable_unavailable 回执，不静默降级。拦截条目不建记录，聚合格式与
+    顺序不变。恢复/reconcile 不在本 PR（PR2）。
     """
     entries = _fanout_entries(tasks, tools)
     if not entries:
@@ -431,8 +654,19 @@ def fan_out_subagents(
 
     attr = current_attribution()   # 提交前抓父链归因（contextvar 不随线程池传播）
     guard = current_budget_guard()   # 提交前抓预算闸（P1 双注入）：不转录=线程边界丢闸默认放行
+    parent_tool_call = current_tool_call_id()   # R5：父 tool_call id（executor 注入）
 
-    def _one(task: str, entry_tools: list[str] | None) -> tuple[RunResult, str]:
+    # durable 只在「Task 轮 + 主循环工具执行点」启用（Spec §2.1）：chat/CLI/
+    # 评测没有完整父锚点，保持旧的内存路径（零文件、零行为差异）。
+    durable = bool(attr[0] and parent_tool_call)
+    batch_id = uuid.uuid4().hex if durable else ""
+    store = SubtaskStore() if durable else None
+
+    def _one(task: str, entry_tools: list[str] | None, ordinal: int) -> tuple[RunResult, str]:
+        origin = (
+            SubtaskOrigin(batch_id, ordinal, parent_tool_call, store)
+            if durable and store is not None else None
+        )
         try:
             # 线程边界转录归因 + 预算闸（Spec 4 2.1/P1 双注入）：子 Agent 的
             # 模型调用仍记在所属任务当前 Run 名下，且照常过父任务预算闸
@@ -440,16 +674,21 @@ def fan_out_subagents(
                 return spawn_subagent(
                     task, llm=llm, registry=registry, tools=entry_tools,
                     max_rounds=max_rounds, confirm=confirm, on_event=on_event,
-                    should_cancel=should_cancel, read_only=True,
+                    should_cancel=should_cancel, read_only=True, origin=origin,
                 )
         except Exception as exc:   # spawn 自身兜底之外的意外（与 _run_parallel 同款防线）
             return RunResult.FAILED, f"错误：子任务执行异常（{exc}）"
 
     # B8 派发前拦截：显式点名写工具的条目零执行（不静默裁剪），回执进聚合行
     blocked = [bool(ts and set(ts) & _WRITE_TOOLS) for _, ts in entries]
-    runnable = [e for e, b in zip(entries, blocked, strict=True) if not b]
+    # ordinal 取原始 entries 的 1-based 位置（含被拦截条目）：聚合与恢复定位稳定
+    runnable = [
+        (i, task, ts)
+        for i, ((task, ts), b) in enumerate(zip(entries, blocked, strict=True), start=1)
+        if not b
+    ]
     with ThreadPoolExecutor(max_workers=max(1, len(runnable))) as ex:
-        futs = [ex.submit(_one, task, entry_tools) for task, entry_tools in runnable]
+        futs = [ex.submit(_one, task, ts, ordinal) for ordinal, task, ts in runnable]
         done = [f.result() for f in futs]
 
     ok = sum(1 for status, _ in done if status is RunResult.COMPLETED)

@@ -41,6 +41,7 @@ from pathlib import Path
 
 from facta.core.types import Message
 from facta.memory.store import Session
+from facta.orchestrator.subtask import PersistenceError
 from facta.paths import CHECKPOINT_DIR
 from facta.tools.registry import ToolRegistry
 
@@ -170,6 +171,38 @@ class CheckpointWriter:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
         except OSError:
             pass
+
+
+class StrictCheckpointWriter(CheckpointWriter):
+    """durable 子任务账本：写失败即抛 PersistenceError，不静默降级。
+
+    旧 CheckpointWriter 的宽容语义服务旧主循环（写不进去顶多少一次恢复
+    精度）；durable 路径承诺「现场可恢复」，写失败还继续跑就是制造假现场。
+    记录格式与 begin/append 行为逐字节沿用父类，只在失败分支分叉。
+    """
+
+    def begin(self, run_id: str) -> None:
+        self._ledger.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(
+            {"type": "run", "run_id": run_id, "ts": _now()}, ensure_ascii=False
+        ) + "\n"
+        try:
+            with open(self._ledger, "w", encoding="utf-8") as f:
+                f.write(line)
+        except OSError as exc:
+            raise PersistenceError(
+                f"子任务账本初始化失败（{self._ledger}）：{exc}"
+            ) from exc
+
+    def _append(self, record: dict) -> None:
+        record["ts"] = _now()
+        try:
+            with open(self._ledger, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError as exc:
+            raise PersistenceError(
+                f"子任务账本写入失败（{self._ledger}）：{exc}"
+            ) from exc
 
 
 def _recovery_note(call_id: str, name: str, ledger: Ledger, registry: ToolRegistry) -> str:
