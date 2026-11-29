@@ -421,6 +421,11 @@ def test_api_create_with_contract_and_human_confirm(tmp_path):
     assert view["status"] == TASK_WAITING_STEER
     assert view["outcome_evidence"] == "unverified:incomplete"
     assert view["risk_level"] == "V1"
+    # 前端验收展示的数据契约：契约原文 + 逐条判定行的键位齐全（只读呈现，不重算）
+    assert view["acceptance"]["items"][0]["id"] == "AC3"
+    row = view["acceptance_results"][0]
+    for key in ("criterion_id", "status", "source", "detail", "candidate", "at"):
+        assert key in row
 
     r = client.post(
         f"/api/tasks/{tid}/acceptance/AC3/confirm",

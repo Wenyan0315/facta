@@ -143,7 +143,7 @@ source ∈ executed | restored | human | legacy
 
 - 契约的修改/删除端点（version/`acceptance_history` 字段预留；不可改=最严版本纪律）；
 - `artifact` 证据登记面、V3 动作接入、Verifier 子 Agent、`reasoning_effort` 类旋钮；
-- 前端验收卡片（`to_dict` 字段已就位，UI 归后续 UX 批次）；
+- 前端验收卡片：~~推迟到 UX 批次~~ **2026-11-29 已补**（`frontend/src/tasks/AcceptancePanel.jsx`，视觉核验归 R5 PR4b）；
 - 为验收新增任何 LLM 调用。
 
 ## 9. 验收对照（评审原文 → 本批）
@@ -154,7 +154,7 @@ source ∈ executed | restored | human | legacy
 | 全步骤 done、AC1 未运行不得 done | T3 |
 | 测试通过后修改候选，旧证据失效；同参新检查真实重跑 | T5 |
 | 重启恢复同一操作 ID 可回填，不跨操作/跨候选复用 | T11 + 既有 `_restore_verifications` 契约 |
-| 旧任务无契约行为不变，UI 明示未设置验收 | T8 + to_dict |
+| 旧任务无契约行为不变，UI 明示未设置验收 | T8 + to_dict + AcceptancePanel（未设置/存量分档） |
 | 计划叙事一致但文件不存在：V2 不得通过 | T12 |
 | 真实测试失败、judge 高分：最终仍失败 | T9（验收门与叙事回验解耦） |
 | V2 Verifier 超时/不可解析：证据不足，不写通过 | T10 |

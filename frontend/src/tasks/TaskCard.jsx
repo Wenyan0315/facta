@@ -15,6 +15,7 @@ import {
   steerRun,
 } from "./api.js";
 import ApprovalPanel from "./ApprovalPanel.jsx";
+import AcceptancePanel, { acceptanceChip } from "./AcceptancePanel.jsx";
 import ConfirmCard from "./ConfirmCard.jsx";
 import RunDetail from "./RunDetail.jsx";
 import SubtaskPanel from "./SubtaskPanel.jsx";
@@ -230,6 +231,9 @@ export default function TaskCard({ task, runs, onChanged }) {
     (settleR?.status === "merged" && settleR?.cleared === false) ||
     /清理失败/.test(`${task.disposition?.status ?? ""}${task.disposition?.detail ?? ""}`);
 
+  // 验收结论（R2/R3）：与运行/检查/合入并列展示，互不冒充
+  const acc = acceptanceChip(task);
+
   // 绑定信息（S1-6）：旧任务字段全空 → 「未绑定（旧任务）」；exec_mode 缺失按旧字段派生兜底
   const bound =
     task.repo_root || task.target_branch || task.baseline || task.worktree_branch || task.worktree;
@@ -321,6 +325,9 @@ export default function TaskCard({ task, runs, onChanged }) {
         <span class="tp-chip" data-testid="tri-merge">
           合入状态 <span class={`task-badge ${MERGE_CLS[mergeStatus] || "pending"}`}>{mergeLabel}</span>
           {cleanupFailed ? <span class="task-badge failed">清理失败</span> : null}
+        </span>
+        <span class="tp-chip" data-testid="tri-acceptance">
+          验收结果 <span class={`task-badge ${acc.cls}`}>{acc.label}</span>
         </span>
         {verifs.length ? (
           <button class="tp-btn tp-btn-mini" disabled={busy} onClick={() => setChecksOpen(!checksOpen)}>
@@ -470,6 +477,8 @@ export default function TaskCard({ task, runs, onChanged }) {
               ) : null}
             </div>
           ) : null}
+          {/* R2/R3：验收契约与逐条判定（无契约如实「未设置」，不冒充通过） */}
+          <AcceptancePanel task={task} />
           {/* R5 PR4a：Durable 子任务卡片（状态/attempt/所属 Run/错误/可用操作） */}
           <SubtaskPanel taskId={task.task_id} updatedAt={task.updated_at} onChanged={onChanged} />
           {/* P1 审批面板：审批项列表 + 按项裁决（新端点优先）；旧布尔弹窗保留在其后 */}
