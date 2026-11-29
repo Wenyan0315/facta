@@ -1,0 +1,119 @@
+facta-navigation {
+  display: block;
+  min-width: 0;
+}
+
+facta-navigation a {
+  text-decoration: none;
+}
+
+.facta-nav__brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: fit-content;
+  padding-block: 5px 13px;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.facta-nav__brand span {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: 8px;
+  background: #192334;
+  color: #fff;
+  font-size: 14px;
+}
+
+.facta-nav__links {
+  display: grid;
+  gap: 3px;
+}
+
+.facta-nav__links a,
+.facta-nav__links summary {
+  display: block;
+  padding: 7px 10px;
+  border-radius: 7px;
+  color: var(--text);
+  line-height: 1.35;
+  font-size: 13px;
+}
+
+.facta-nav__links summary {
+  display: list-item;
+  list-style-position: inside;
+  cursor: pointer;
+}
+
+.facta-nav__links :is(a, summary):hover {
+  background: var(--bg);
+}
+
+.facta-nav__links a[aria-current="page"] {
+  background: var(--user);
+  font-weight: 650;
+}
+
+.facta-nav__links .facta-nav__delegate {
+  margin-bottom: 5px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 650;
+}
+
+.facta-nav__links .facta-nav__delegate:hover {
+  background: #245bc5;
+}
+
+.facta-nav__group {
+  padding-left: 13px;
+}
+
+#sidebar:has(> facta-navigation) {
+  flex-shrink: 0;
+}
+
+@media (max-width: 700px) {
+  body:has(#sidebar > facta-navigation) {
+    flex-direction: column;
+    height: 100dvh;
+  }
+
+  body #sidebar:has(> facta-navigation),
+  .tasks-page #sidebar.task-sidebar:has(> facta-navigation) {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+    padding: 9px 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  body:has(#sidebar > facta-navigation) #chat {
+    min-height: 0;
+  }
+
+  .facta-nav__brand {
+    padding-block: 0 5px;
+  }
+
+  .facta-nav__links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .facta-nav__group {
+    padding-left: 3px;
+  }
+
+  #sidebar:has(> facta-navigation) > #session-list {
+    flex: initial;
+    max-height: 5rem;
+  }
+}

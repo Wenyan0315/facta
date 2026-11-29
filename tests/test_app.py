@@ -76,6 +76,56 @@ def _make_client(reply: str = "你好！") -> TestClient:
     return TestClient(create_app(_make_ctx(reply)))
 
 
+def test_web_project_registration_uses_task_git_root(tmp_path, wt_git_repo, monkeypatch):
+    monkeypatch.setattr("facta.projects.PROJECTS_DIR", tmp_path / "projects")
+    client = _make_client()
+    subdir = wt_git_repo / "docs"
+    subdir.mkdir(exist_ok=True)
+    outside_git = tmp_path / "plain"
+    outside_git.mkdir()
+
+    refused = client.post("/api/projects", json={
+        "name": "invalid",
+        "repo_root": str(outside_git),
+        "require_git_workspace": True,
+    })
+    assert refused.status_code == 400
+    assert client.get("/api/projects").json()["projects"] == []
+
+    registered = client.post("/api/projects", json={
+        "name": "文档项目",
+        "repo_root": str(subdir),
+        "require_git_workspace": True,
+    })
+    assert registered.status_code == 201
+    project = registered.json()["project"]
+    assert Path(project["repo_root"]) == wt_git_repo.resolve()
+    assert client.get("/api/projects").json()["projects"] == [project]
+
+    # Existing API consumers can still register a directory for memory only.
+    assert client.post("/api/projects", json={
+        "name": "legacy",
+        "repo_root": str(outside_git),
+    }).status_code == 201
+
+
+def test_task_can_link_source_conversation_without_reusing_it():
+    client = _make_client()
+    origin = client.post("/api/sessions").json()["id"]
+    created = client.post("/api/tasks", json={
+        "goal": "整理说明",
+        "source_session_id": origin,
+        "context": "仅供执行的附带材料",
+    })
+    assert created.status_code == 202
+    task = created.json()
+    assert task["session_id"] != origin
+    view = client.get(f"/api/tasks/{task['task_id']}").json()
+    assert view["source_session_id"] == origin
+    assert view["goal"] == "整理说明"
+    assert "context" not in view
+
+
 def _read_events(client, run_id: str) -> list[dict]:
     events = []
     with client.stream("GET", f"/api/runs/{run_id}/events") as resp:
@@ -247,17 +297,17 @@ def test_tasks_page_serves_html():
 
 
 def test_graph_page_serves_html():
-    # 知识图谱面板（S7b）：第三入口真页面，含「知识图谱」标题
+    # 图谱沿用原路由，在工作台作为资料的关系视图。
     resp = _make_client().get("/graph")
     assert resp.status_code == 200
-    assert "知识图谱" in resp.text
+    assert "关系视图" in resp.text
 
 
 def test_notes_page_serves_html():
-    # 知识语料面板（042）：第四入口真页面，含「知识语料」标题
+    # 知识语料沿用原路由，在工作台由「资料」进入。
     resp = _make_client().get("/notes")
     assert resp.status_code == 200
-    assert "知识语料" in resp.text
+    assert "<title>资料 · Facta</title>" in resp.text
 
 
 # ---------- 会话收官（settle_session：补标题 → 增量固化 → 落盘） ----------

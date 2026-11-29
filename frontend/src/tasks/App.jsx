@@ -1,17 +1,10 @@
-// 任务中心：Task 是一等视图，Run 与工程字段在详情中按需下钻。
-// 首屏只承担三件事：委派目标、判断哪些任务需要处理、进入协作与交付详情。
 import { useEffect, useState } from "preact/hooks";
 import {
-  fetchIdeContext,
   fetchProjects,
   fetchRuns,
-  fetchSkills,
-  fetchStatus,
   fetchSubtaskSummaries,
   fetchTasks,
 } from "./api.js";
-import NewTaskForm from "./NewTaskForm.jsx";
-import ProjectsPanel from "./ProjectsPanel.jsx";
 import TaskCard from "./TaskCard.jsx";
 
 const FALLBACK_MS = 60000;
@@ -22,24 +15,29 @@ const EMPTY_SUMMARY = {
 const FILTERS = [
   ["all", "全部"],
   ["active", "进行中"],
-  ["attention", "待处理"],
-  ["done", "已完成"],
+  ["attention", "待你处理"],
+  ["done", "执行结束"],
 ];
 const isActive = (task) => ["queued", "running"].includes(task.status);
 const needsAttention = (task) =>
   ["waiting-approval", "waiting-steer", "blocked", "failed"].includes(task.status);
 
 export default function App() {
+  const params = new URLSearchParams(window.location.search);
+  const detailId = params.get("task");
+  const projectName = params.get("project") || "";
+  const listHref = projectName ? "/tasks?" + new URLSearchParams({ project: projectName }) : "/tasks";
+  const composeHref = "/?" + new URLSearchParams({
+    compose: "task",
+    ...(projectName && { project: projectName }),
+  });
   const [tasks, setTasks] = useState(null);
   const [runs, setRuns] = useState([]);
   const [summaries, setSummaries] = useState(null);
-  const [skills, setSkills] = useState([]);
-  const [projects, setProjects] = useState([]);
-  const [ideContext, setIdeContext] = useState(null);
-  const [version, setVersion] = useState("");
+  const [project, setProject] = useState(null);
+  const [projectError, setProjectError] = useState("");
   const [error, setError] = useState(null);
-  const [composerOpen, setComposerOpen] = useState(false);
-  const [filter, setFilter] = useState("all");
+  const [filter, setFilter] = useState(null);
 
   const refreshSummaries = async () => {
     try {
@@ -65,15 +63,19 @@ export default function App() {
     }
   };
 
-  const refreshSide = async () => {
-    const [sk, pj, ide, st] = await Promise.allSettled([
-      fetchSkills(), fetchProjects(), fetchIdeContext(), fetchStatus(),
-    ]);
-    if (sk.status === "fulfilled") setSkills(sk.value);
-    if (pj.status === "fulfilled") setProjects(pj.value);
-    if (ide.status === "fulfilled") setIdeContext(ide.value);
-    if (st.status === "fulfilled") setVersion(st.value.version || "");
-  };
+  useEffect(() => {
+    if (!projectName) return;
+    let alive = true;
+    fetchProjects().then((projects) => {
+      if (!alive) return;
+      const entry = projects.find((item) => item.name === projectName);
+      if (entry) setProject(entry);
+      else setProjectError("找不到该项目。");
+    }).catch(() => {
+      if (alive) setProjectError("暂时无法读取项目设置。");
+    });
+    return () => { alive = false; };
+  }, [projectName]);
 
   useEffect(() => {
     let alive = true;
@@ -94,7 +96,6 @@ export default function App() {
     };
 
     refreshList();
-    refreshSide();
     const events = new EventSource("/api/tasks/events");
     events.addEventListener("snapshot", onEnvelope((data) => {
       setTasks(data.tasks || []);
@@ -108,14 +109,10 @@ export default function App() {
     }));
     events.addEventListener("run.updated", onEnvelope((data) =>
       setRuns((previous) => replace(previous, data, "run_id"))));
-    events.addEventListener("ide.updated", () => refreshSide());
     events.onopen = () => { if (alive) refreshList(); };
 
     const timer = setInterval(() => {
-      if (alive) {
-        refreshList();
-        refreshSide();
-      }
+      if (alive) refreshList();
     }, FALLBACK_MS);
     return () => {
       alive = false;
@@ -124,7 +121,15 @@ export default function App() {
     };
   }, []);
 
-  if (tasks === null) {
+  if (tasks === null && error) {
+    return (
+      <div class="tc-error" role="alert">
+        读取任务失败。 <button class="tp-btn" onClick={refreshList}>重试</button>
+      </div>
+    );
+  }
+
+  if (tasks === null || (projectName && !project && !projectError && !detailId)) {
     return (
       <div class="tc-loading" role="status">
         <span class="tc-loading__mark" aria-hidden="true" />
@@ -133,16 +138,44 @@ export default function App() {
     );
   }
 
+  const scopeTasks = projectName
+    ? tasks.filter((task) => project && task.repo_root === project.repo_root)
+    : tasks;
+  const renderTask = (task, detail = false) => (
+    <TaskCard
+      key={task.task_id}
+      task={task}
+      detail={detail}
+      projectName={projectName}
+      runs={runs}
+      subtaskSummary={summaries === null ? null : (summaries[task.task_id] || EMPTY_SUMMARY)}
+      onChanged={refreshList}
+    />
+  );
+
+  if (detailId) {
+    const task = tasks.find((item) => item.task_id === detailId);
+    return (
+      <div class="tp-page task-center">
+        <a class="tc-back" href={listHref}>返回任务列表</a>
+        {task ? renderTask(task, true) : (
+          <div class="tc-error" role="alert">找不到该任务。</div>
+        )}
+      </div>
+    );
+  }
+
   const counts = {
-    all: tasks.length,
-    active: tasks.filter(isActive).length,
-    attention: tasks.filter(needsAttention).length,
-    done: tasks.filter((task) => task.status === "done").length,
+    all: scopeTasks.length,
+    active: scopeTasks.filter(isActive).length,
+    attention: scopeTasks.filter(needsAttention).length,
+    done: scopeTasks.filter((task) => task.status === "done").length,
   };
-  const visibleTasks = tasks.filter((task) => {
-    if (filter === "active") return isActive(task);
-    if (filter === "attention") return needsAttention(task);
-    if (filter === "done") return task.status === "done";
+  const selectedFilter = filter ?? (counts.attention ? "attention" : "all");
+  const visibleTasks = scopeTasks.filter((task) => {
+    if (selectedFilter === "active") return isActive(task);
+    if (selectedFilter === "attention") return needsAttention(task);
+    if (selectedFilter === "done") return task.status === "done";
     return true;
   });
 
@@ -150,33 +183,19 @@ export default function App() {
     <div class="tp-page task-center">
       <header class="tc-hero">
         <div>
-          <span class="tc-eyebrow">FACTA 工作台</span>
-          <h1>任务中心</h1>
-          <p>委派一个目标，看清 Agent 如何分工，并验收最终结果。</p>
+          <h1>任务</h1>
+          {projectName ? (
+            <div class="tc-scope">
+              <span>项目 {projectName}</span>
+              <a href="/tasks">查看所有项目的任务</a>
+            </div>
+          ) : null}
         </div>
-        <button
-          class="tp-btn tp-btn-primary tc-new-task"
-          aria-expanded={composerOpen || tasks.length === 0}
-          onClick={() => setComposerOpen((value) => !value)}
-        >
+        <a class="tp-btn tp-btn-primary tc-new-task" href={projectError ? "/?compose=task" : composeHref}>
           <span aria-hidden="true">＋</span>
-          {composerOpen && tasks.length ? "收起委派" : "委派新任务"}
-        </button>
+          委派任务
+        </a>
       </header>
-
-      {composerOpen || tasks.length === 0 ? (
-        <NewTaskForm
-          skills={skills}
-          projects={projects}
-          ideContext={ideContext}
-          onCreated={() => {
-            setComposerOpen(false);
-            refreshList();
-            refreshSide();
-          }}
-          onIdeCleared={() => refreshSide()}
-        />
-      ) : null}
 
       <section class="tc-overview" aria-label="任务状态总览">
         <div class="tc-overview__lead">
@@ -185,25 +204,26 @@ export default function App() {
         </div>
         <div class="tc-overview__metrics">
           <span><i class="is-active" aria-hidden="true" />{counts.active} 进行中</span>
-          <span class={counts.attention ? "is-attention" : ""}><i aria-hidden="true" />{counts.attention} 待处理</span>
-          <span><i class="is-done" aria-hidden="true" />{counts.done} 已完成</span>
+          <span class={counts.attention ? "is-attention" : ""}><i aria-hidden="true" />{counts.attention} 待你处理</span>
+          <span><i class="is-done" aria-hidden="true" />{counts.done} 执行结束</span>
         </div>
       </section>
 
-      {error ? <div class="tp-err tc-error" role="alert">刷新失败：{error}</div> : null}
+      {error ? <div class="tp-err tc-error" role="alert">刷新失败。{error}</div> : null}
+      {projectError ? <div class="tp-err tc-error" role="alert">{projectError}</div> : null}
 
       <section class="tc-tasks" aria-labelledby="task-list-title">
         <div class="tc-list-head">
           <div>
             <h2 id="task-list-title">我的任务</h2>
-            <span>{visibleTasks.length} / {tasks.length}</span>
+            <span>{visibleTasks.length} / {counts.all}</span>
           </div>
           <div class="tc-filters" aria-label="筛选任务">
             {FILTERS.map(([value, label]) => (
               <button
                 key={value}
-                class={filter === value ? "is-active" : ""}
-                aria-pressed={filter === value}
+                class={selectedFilter === value ? "is-active" : ""}
+                aria-pressed={selectedFilter === value}
                 onClick={() => setFilter(value)}
               >
                 {label}
@@ -213,10 +233,12 @@ export default function App() {
           </div>
         </div>
 
-        {tasks.length === 0 ? (
+        {scopeTasks.length === 0 ? (
           <div class="tc-first-task">
-            <strong>从第一个目标开始</strong>
-            <p>在上方描述你想要的结果。创建后，这里会显示主 Agent 的进度、分工与交付。</p>
+            <strong>{projectName ? "该项目暂无任务" : "还没有任务"}</strong>
+            {!projectError ? (
+              <p><a href={composeHref + "&preset=review"}>从只读方案评审开始</a></p>
+            ) : null}
           </div>
         ) : visibleTasks.length === 0 ? (
           <div class="tc-filter-empty">
@@ -225,25 +247,10 @@ export default function App() {
           </div>
         ) : (
           <div class="tc-task-list">
-            {visibleTasks.map((task) => (
-              <TaskCard
-                key={task.task_id}
-                task={task}
-                runs={runs}
-                subtaskSummary={summaries === null ? null : (summaries[task.task_id] || EMPTY_SUMMARY)}
-                onChanged={refreshList}
-              />
-            ))}
+            {visibleTasks.map((task) => renderTask(task))}
           </div>
         )}
       </section>
-
-      <ProjectsPanel projects={projects} onChanged={refreshSide} />
-
-      <div class="tp-footer muted" data-testid="footer-version">
-        <span>Facta {version || "?"} · 本地任务工作台</span>
-        <a href="/">返回对话</a>
-      </div>
     </div>
   );
 }

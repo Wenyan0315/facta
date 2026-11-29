@@ -137,6 +137,7 @@ class Task:
     # {kind: resume|retry, subtask_id, expected_attempt, operation_id}；
     # 机器指令不走 next_text（模型不改写、不重复执行）；消费后清空。
     recovery_request: dict | None = None
+    source_session_id: str = ""  # 委派前的对话，仅用于回链，不供执行加载。
 
 
 def usage_delta(before: Any, after: Any) -> dict[str, float]:
@@ -173,6 +174,7 @@ def to_dict(task: Task) -> dict:
         "task_id": task.task_id,
         "goal": task.goal,
         "session_id": task.session_id,
+        **({"source_session_id": task.source_session_id} if task.source_session_id else {}),
         "repo_root": task.repo_root,
         "status": task.status,
         "run_ids": run_ids,
@@ -308,6 +310,7 @@ class TaskStore:
         authorization: str = "readonly",
         next_text: str = "",
         acceptance: dict | None = None,
+        source_session_id: str = "",
     ) -> Task:
         now = time.time()
         task = Task(
@@ -324,6 +327,7 @@ class TaskStore:
             authorization=authorization,
             next_text=next_text,
             acceptance=acceptance,
+            source_session_id=source_session_id,
         )
         self._tasks[task.task_id] = task
         self.save(task)   # 创建即落盘（状态迁移的第一次）

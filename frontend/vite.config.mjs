@@ -22,6 +22,7 @@ export default defineConfig({
         mcp: resolve(import.meta.dirname, "mcp.html"),
         review: resolve(import.meta.dirname, "review.html"),
         brief: resolve(import.meta.dirname, "brief.html"),
+        projects: resolve(import.meta.dirname, "projects.html"),
       },
       output: {
         entryFileNames: "assets/[name].js",
@@ -35,6 +36,8 @@ export default defineConfig({
       "/api": "http://127.0.0.1:8000",
       // 共享资源（style.css / vendor/）仍由 FastAPI 伺服，dev 时转发
       "/style.css": "http://127.0.0.1:8000",
+      "/navigation.css": "http://127.0.0.1:8000",
+      "/navigation.js": "http://127.0.0.1:8000",
       "/vendor": "http://127.0.0.1:8000",
     },
   },

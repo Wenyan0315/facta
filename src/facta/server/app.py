@@ -382,6 +382,8 @@ class CreateTaskRequest(BaseModel):
     # R2 验收契约（可选，创建时显式给定、首版不可修改）：判据清单，
     # 形状见 orchestrator/acceptance.py 的 normalize_contract；违者 422 拒建。
     acceptance: list | None = None
+    source_session_id: str | None = None  # 仅用于回看原对话；执行仍使用 session_id。
+    context: str = ""  # 附带材料只进入执行输入，不进入任务列表的目标字段。
 
 
 class SteerRequest(BaseModel):
@@ -401,6 +403,8 @@ class AcceptanceConfirmRequest(BaseModel):
 
     status: str
     detail: str = ""
+    expected_run_id: str | None = None
+    expected_candidate: str | None = None
 
 
 class SubtaskRecoveryRequest(BaseModel):
@@ -476,6 +480,7 @@ class CreateProjectRequest(BaseModel):
     repo_root: str
     memory_mode: str = "centralized"   # "centralized"（data/projects/<name>/learned）| "in-repo"（<repo>/.facta/learned）
     confirm_repo_write: bool = False   # 就地式要往工作仓写目录，须显式确认（114 拍板）
+    require_git_workspace: bool = False  # Web 工作台与任务绑定使用同一个 Git 根
 
 
 class UpdateProjectRequest(BaseModel):
@@ -1975,7 +1980,7 @@ def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task)
                 tasks.save(task)
                 return
 
-            run = _create_run_with_backoff(store, task, text)
+            run = _create_run_with_backoff(store, task, text if task.run_ids else task.goal)
             if run is None:   # 取消/熔断打断了退避 → 回顶部走终态判定
                 continue
             if isinstance(run, str):   # 退避耗尽（全局槽位一直满）
@@ -2158,6 +2163,15 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             raise HTTPException(400, "非法会话 id") from None
         if not exists:
             raise HTTPException(404, "会话不存在")
+
+    def _existing_task_source(sid: str | None) -> str:
+        if sid:
+            try:
+                if ctx.store.path(sid).is_file():
+                    return sid
+            except ValueError:
+                pass  # 无效或已删除的来源不会阻塞委派。
+        return ""
 
     def _require_writable(sid: str) -> None:
         """写会话前的准入检查：该会话有 in-flight Run 时拒绝。
@@ -2601,6 +2615,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         else:
             _require_session(sid)
             _require_writable(sid)
+        kickoff = "\n\n".join(part for part in (goal, body.context.strip(), KICKOFF_HINT) if part)
         task = task_store.create(
             goal,
             session_id=sid,
@@ -2609,8 +2624,9 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             baseline=baseline,
             skill=body.skill or "",
             authorization=authorization,
-            next_text=f"{goal}\n\n{KICKOFF_HINT}",
+            next_text=kickoff,
             acceptance=contract,
+            source_session_id=_existing_task_source(body.source_session_id),
         )
         _maybe_start_queued(ctx, store, task_store)   # 触发点①：入队即试调度
         return {"task_id": task.task_id, "session_id": sid}
@@ -2736,19 +2752,34 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     def confirm_acceptance(task_id: str, criterion_id: str, body: AcceptanceConfirmRequest):
         """人工验收确认（R2 §5）：human 判据专属，未确认不得自动通过。
 
-        确认后重算验收门：任务在 waiting-steer 且门转 pass（计划层此前已判
-        完）→ 直接落 done/verified；其余状态不因确认自动迁移。
+        只为已经进入验收阶段的等待任务更新总体结论。用户可使全部判据通过，
+        或记录失败并保持任务可继续，供修改产物后重新核验。
         """
         task = _require_task(task_id)
+        if body.expected_run_id is not None and (
+            task.status != TASK_WAITING_STEER
+            or body.expected_run_id != (task.run_ids[-1] if task.run_ids else "")
+            or body.expected_candidate != (task.candidate or "")
+        ):
+            raise HTTPException(409, "交付状态或版本已变化，请重新核对后再验收")
         row, err = record_human_confirm(task, criterion_id, body.status, body.detail)
         if err:
             raise HTTPException(422, err)
         workspace = Path(task.worktree) if task.worktree else None
         task.acceptance_results = evaluate_acceptance(task, workspace=workspace)
-        verdict, _ = acceptance_gate(task.acceptance_results, required_ids=required_ids(task))
-        if verdict == GATE_PASS and task.status == TASK_WAITING_STEER:
-            task.outcome_evidence = "verified"
-            task.status = TASK_DONE
+        verdict, detail = acceptance_gate(task.acceptance_results, required_ids=required_ids(task))
+        if task.status == TASK_WAITING_STEER and task.outcome_evidence in (
+            "unverified:incomplete", "unverified:failed"
+        ):
+            if verdict == GATE_PASS:
+                task.outcome_evidence = "verified"
+                task.status = TASK_DONE
+                task.blocked_reason = ""
+            else:
+                task.outcome_evidence = (
+                    "unverified:failed" if verdict == GATE_FAIL else "unverified:incomplete"
+                )
+                task.blocked_reason = detail
         task_store.save(task)
         return {
             "row": row,
@@ -3267,6 +3298,10 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     def tasks():
         return FileResponse(static_dir / "fw" / "tasks.html")
 
+    @app.get("/projects")
+    def projects_page():
+        return FileResponse(static_dir / "fw" / "projects.html")
+
     # 记忆面板页面（FW 新栈第二入口，025）：与 /tasks 同款伺服
     @app.get("/memory")
     def memory_page():
@@ -3286,6 +3321,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     # M2 验收靠 API（钉子②「归属是否隔离」）；项目设置 Web 页归 M4 宿主层（115 前端节同款理由）
 
     manifest = ProjectsManifest()
+    project_lock = threading.Lock()
 
     @app.get("/api/projects")
     def list_projects():
@@ -3296,25 +3332,33 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         """登记项目并建 learned 目录。拒登记本仓（repo_root==WORKSPACE_ROOT → 400）：
         本仓恒走全局记忆，双读入口会漂移（评审问题 6 裁定）。
         """
-        if manifest.get(body.name) is not None:
-            raise HTTPException(409, f"项目已登记：{body.name}")
-        try:
-            entry = manifest.register(body.name, body.repo_root, body.memory_mode, body.confirm_repo_write)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+        project_root = body.repo_root
+        if body.require_git_workspace:
+            binding, error = resolve_binding(project_root, "")
+            if binding is None:
+                raise HTTPException(400, error or "请选择 Git 仓库目录")
+            project_root = str(binding.repo_root)
+        with project_lock:
+            if manifest.get(body.name) is not None:
+                raise HTTPException(409, f"项目已登记：{body.name}")
+            try:
+                entry = manifest.register(body.name, project_root, body.memory_mode, body.confirm_repo_write)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
         return {"project": entry}
 
     @app.put("/api/projects/{name}")
     def update_project(name: str, body: UpdateProjectRequest):
         """切换 memory_mode；migrate=true 复制三桶到新址（复制不删源，045/064）。"""
-        if manifest.get(name) is None:
-            raise HTTPException(404, f"项目未登记：{name}")
-        try:
-            entry = manifest.update(
-                name, body.memory_mode, migrate=body.migrate, confirm_repo_write=body.confirm_repo_write
-            )
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+        with project_lock:
+            if manifest.get(name) is None:
+                raise HTTPException(404, f"项目未登记：{name}")
+            try:
+                entry = manifest.update(
+                    name, body.memory_mode, migrate=body.migrate, confirm_repo_write=body.confirm_repo_write
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
         return {"project": entry}
 
     # MCP 配置面板页面（FW 第五入口，106）：与四入口同款伺服

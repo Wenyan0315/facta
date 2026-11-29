@@ -10,6 +10,7 @@
 // - 「证据不足 / 未运行」与「失败」分开显示，不折叠成同一种红；
 // - 面板里的状态只陈述后端判定，不根据运行状态推断验收结论。
 import { useState } from "preact/hooks";
+import { confirmTaskAcceptance } from "./api.js";
 
 const STATUS_ZH = {
   passed: "通过",
@@ -46,24 +47,49 @@ export function acceptanceChip(task) {
   return { label: "待判定", cls: "pending" };
 }
 
-export default function AcceptancePanel({ task }) {
+export function awaitingAcceptance(task) {
+  return task.status === "waiting-steer" && (
+    task.outcome_evidence === "unverified:incomplete" || task.outcome_evidence === "unverified:failed"
+  );
+}
+
+export default function AcceptancePanel({ task, onChanged }) {
   const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const contract = task.acceptance;
   const results = Array.isArray(task.acceptance_results) ? task.acceptance_results : [];
   const items = contract?.items || [];
   const byId = new Map(results.map((r) => [r.criterion_id, r]));
   const chip = acceptanceChip(task);
   const pending = chip.label === "未完成";
+  const awaiting = awaitingAcceptance(task);
+  const showRows = open || awaiting;
+
+  async function decide(criterion, status) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await confirmTaskAcceptance(task, criterion, status);
+      await onChanged?.();
+    } catch (failure) {
+      setError(failure.message);
+      if (failure.status === 409) await onChanged?.();
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <div class="tp-billing" data-testid="acceptance-panel">
       <div class="tp-meta" style="align-items:center">
-        <span class="detail-muted">验收（R2/R3 · 纯确定性判定，零 LLM）</span>
+        <span class="detail-muted">交付验收</span>
         <span class={`task-badge ${chip.cls}`} data-testid="acceptance-verdict">
           {chip.label}
         </span>
         <span class="tp-chip">风险 {task.risk_level || "—"}</span>
-        {items.length ? (
+        {items.length && !awaiting ? (
           <button
             class="tp-btn tp-btn-mini"
             onClick={() => setOpen(!open)}
@@ -77,7 +103,7 @@ export default function AcceptancePanel({ task }) {
       {/* 无契约：如实说「未设置」，不拿运行完成冒充验收通过 */}
       {!contract ? (
         <p class="muted detail-muted" data-testid="acceptance-none">
-          本任务没有验收契约；存量任务不追溯判定，不显示为「验收通过」。
+          本任务未设置验收要求。
         </p>
       ) : null}
       {/* 有契约但尚未判定（在飞）：只陈述「待判定」，不预判结果 */}
@@ -88,14 +114,16 @@ export default function AcceptancePanel({ task }) {
       ) : null}
       {pending ? (
         <div class="tp-hint" data-testid="acceptance-incomplete">
-          结果已生成，但验收未完成（证据不足/未运行）；补齐后才会标完成。
+          结果已生成，核对下方判据和已有证据后可完成验收。
         </div>
       ) : null}
 
-      {open
+      {error ? <p class="tp-err" role="alert">{error}</p> : null}
+      {showRows
         ? items.map((item) => {
             const row = byId.get(item.id) || {};
             const status = row.status;
+            const canDecide = awaiting && item.evidence?.kind === "human" && status && status !== "passed";
             return (
               <div
                 class="tp-billing-row"
@@ -115,6 +143,14 @@ export default function AcceptancePanel({ task }) {
                   {row.detail || "尚未判定"}
                   {row.source && row.source !== "legacy" ? `（${row.source}）` : ""}
                 </span>
+                {canDecide ? (
+                  <div class="tp-actions task-acceptance-actions">
+                    <button class="tp-btn tp-btn-primary" type="button" disabled={busy}
+                      onClick={() => decide(item.id, "passed")}>确认通过</button>
+                    <button class="tp-btn" type="button" disabled={busy || status === "failed"}
+                      onClick={() => decide(item.id, "failed")}>标记未通过</button>
+                  </div>
+                ) : null}
               </div>
             );
           })

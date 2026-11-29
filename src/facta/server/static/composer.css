@@ -1,0 +1,41 @@
+#composer [hidden] { display: none; }
+#chat { min-width: 0; }
+#sidebar .sidebar-head #new-session { background: var(--bg); color: var(--text); border: 1px solid var(--border); }
+#composer { max-height: min(72dvh, 660px); overflow-y: auto; }
+#composer-input-group { display: grid; gap: 4px; min-width: 0; }
+.composer-top, .composer-modes { display: flex; align-items: center; }
+.composer-top { justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.composer-modes { padding: 3px; gap: 2px; background: var(--bg); border-radius: 8px; }
+#composer .composer-modes button { background: transparent; color: var(--text); padding: 4px 11px; min-height: 32px; }
+#composer .composer-modes button[aria-pressed="true"] { color: var(--accent); background: var(--panel); font-weight: 600; box-shadow: 0 0 0 1px var(--border); }
+#composer .composer-input-label { position: absolute; height: 1px; width: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#composer.is-task .composer-input-label { position: static; width: auto; height: auto; clip-path: none; font-size: 13px; font-weight: 600; }
+#composer.is-task #cancel { display: none; }
+#composer #convert-task, #composer #remove-task-source { padding: 4px 8px; color: var(--accent); background: transparent; }
+#composer textarea { display: block; min-height: 52px; width: 100%; }
+#composer #send:disabled { opacity: .56; cursor: default; }
+.task-fields { display: grid; gap: 9px; min-inline-size: 0; border: 0; padding: 0; margin: 0; }
+.task-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.task-fields label { display: grid; gap: 4px; font-size: 13px; font-weight: 500; }
+.task-field-label { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; }
+.task-fields :is(input[type="text"], select) { min-width: 0; width: 100%; padding: 6px 8px; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; font: inherit; }
+#task-advanced summary, .composer-source summary { cursor: pointer; font-size: 13px; }
+#task-advanced[open] { display: grid; gap: 7px; }
+#task-advanced .task-field-grid { margin-bottom: 4px; }
+.task-fields .task-checkbox { display: flex; gap: 5px; align-items: center; }
+.composer-source { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; overflow-wrap: anywhere; }
+.composer-source details { flex: 0 0 100%; }
+#task-material-text { margin-top: 4px; max-height: 6rem; overflow-y: auto; white-space: pre-wrap; }
+.composer-secondary { color: #596271; margin: 0; font-size: 12px; }
+.chat-task-context { padding: 12px 24px 0; font-size: 13px; }
+.chat-task-context a { color: var(--accent); }
+#task-error { color: var(--danger); margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+#ide-ctx label { display: flex; gap: 4px; align-items: center; }
+.message-task-action { display: block; margin-left: auto; padding: 2px 0; color: var(--accent); background: transparent; border: 0; font: inherit; font-size: 12px; cursor: pointer; }
+.bubble:not(:hover):not(:focus-within) > .message-task-action { opacity: .72; }
+.chat-link-error { color: var(--danger); text-align: center; margin: auto; padding: 12px; }
+@media (max-width: 600px) {
+  #composer { padding-inline: 12px; }
+  .task-field-grid { grid-template-columns: 1fr; }
+  #composer :is(textarea, input, select) { font-size: 16px; }
+}

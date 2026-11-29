@@ -5,22 +5,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Facta</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/navigation.css">
+  <link rel="stylesheet" href="/composer.css">
 </head>
 <body>
   <aside id="sidebar">
+    <facta-navigation data-area="chat"></facta-navigation>
     <div class="sidebar-head">
       <button id="new-session" title="新会话">＋ 新会话</button>
-      <a href="/tasks" class="nav-link">任务视图</a>
-      <a href="/memory" class="nav-link">记忆面板</a>
-      <a href="/graph" class="nav-link">知识图谱</a>
-      <a href="/notes" class="nav-link">知识语料</a>
-      <a href="/mcp" class="nav-link">MCP 配置</a>
-      <a href="/review" class="nav-link">方案评审</a>
       <div id="env-badge" class="muted"></div>
     </div>
     <ul id="session-list"><li class="muted">加载中…</li></ul>
     <div id="todo-panel">
-      <div class="todo-head">待办</div>
+      <div class="todo-head">个人清单</div>
       <ul id="todo-list"></ul>
       <form id="todo-form">
         <input id="todo-input" type="text" placeholder="添加待办…" autocomplete="off">
@@ -29,14 +26,76 @@
   </aside>
 
   <main id="chat">
+    <div id="chat-task-context" class="chat-task-context" hidden>
+      <a id="back-to-task" href="/tasks">返回任务详情</a>
+    </div>
     <div id="messages"></div>
     <form id="composer">
-      <textarea id="input" rows="2" placeholder="发消息给 agent…（Enter 发送，Shift+Enter 换行）"></textarea>
+      <div class="composer-top">
+        <div class="composer-modes" role="group" aria-label="提交方式">
+          <button type="button" id="compose-chat" aria-pressed="true">对话</button>
+          <button type="button" id="compose-task" aria-pressed="false">委派</button>
+        </div>
+        <button type="button" id="convert-task" hidden>转为任务</button>
+      </div>
+      <div id="composer-input-group">
+        <label class="composer-input-label" for="input" id="composer-input-label">消息</label>
+        <textarea id="input" rows="2" placeholder="发消息给 Agent…（Enter 发送，Shift+Enter 换行）"></textarea>
+      </div>
+      <fieldset id="task-fields" class="task-fields" aria-label="委派设置" hidden disabled>
+        <div id="task-source" class="composer-source" hidden>
+          <span id="task-source-label">已关联原对话</span>
+          <button type="button" id="remove-task-source">移除</button>
+          <details id="task-material" hidden>
+            <summary>查看附带的消息</summary>
+            <div id="task-material-text"></div>
+          </details>
+        </div>
+        <div class="task-field-grid">
+          <label for="task-project">项目
+            <select id="task-project">
+              <option value="">选择执行位置</option>
+              <option value="default">Facta 默认工作区</option>
+              <option value="custom">填写仓库路径…</option>
+            </select>
+          </label>
+          <label for="task-preset">模板或技能
+            <select id="task-preset">
+              <option value="">通用任务</option>
+            </select>
+          </label>
+        </div>
+        <label id="task-path-row" for="task-path" hidden>仓库路径
+          <input id="task-path" type="text" autocomplete="off" placeholder="/path/to/repository">
+        </label>
+        <label id="task-subject-row" for="task-subject" hidden>
+          <span id="task-subject-label"></span>
+          <input id="task-subject" type="text" autocomplete="off">
+        </label>
+        <label for="task-acceptance"><span class="task-field-label">验收要求 <span class="composer-secondary">选填，由你确认</span></span>
+          <input id="task-acceptance" type="text" autocomplete="off" placeholder="例如：每条结论附出处">
+        </label>
+        <details id="task-advanced">
+          <summary>其他设置</summary>
+          <div class="task-field-grid">
+            <label id="task-branch-row" for="task-branch" hidden>目标分支
+              <input id="task-branch" type="text" autocomplete="off" placeholder="默认使用仓库当前分支">
+            </label>
+            <label id="task-limit-row" class="task-checkbox" hidden>
+              <input id="task-limit" type="checkbox">
+              将此技能限制为只读
+            </label>
+          </div>
+          <a class="composer-secondary" href="/projects">管理项目</a>
+        </details>
+        <p id="task-scope" class="composer-secondary" aria-live="polite"></p>
+        <p id="task-error" role="alert" hidden></p>
+      </fieldset>
       <!-- IDE 上下文 chip（ADR 107）：显示「这一轮会带上哪份 IDE 现场」，空槽即隐藏 -->
       <div id="ide-ctx" class="hidden"></div>
       <div class="composer-actions">
         <button type="button" id="cancel" class="hidden">取消</button>
-        <button type="submit" id="send">发送</button>
+        <button type="submit" id="send">发送消息</button>
       </div>
     </form>
   </main>
@@ -58,6 +117,8 @@
   </div>
 
   <script src="/vendor/marked.min.js"></script>
+  <script src="/navigation.js"></script>
+  <script src="/composer.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

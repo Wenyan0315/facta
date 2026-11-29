@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -207,6 +208,7 @@ from facta.orchestrator.agent import Agent
 from facta.orchestrator.assemble import AppContext
 from facta.server.app import create_app
 from facta.skills import (
+    AUTH_READONLY,
     AUTH_WRITE,
     SKILL_TOOLS,
     SKILL_WRITE_TOOLS,
@@ -219,12 +221,25 @@ from facta.tools.registry import ToolRegistry
 
 root = Path(sys.argv[1])
 
+review = sys.argv[3] == "review"
 _spec = SkillSpec(
-    name="demo", system_prompt="浏览器冒烟技能", authorization=AUTH_WRITE,
-    tools=frozenset(SKILL_TOOLS | SKILL_WRITE_TOOLS), max_tool_rounds=5, skip_settle=True,
+    name="review" if review else "demo", system_prompt="浏览器冒烟技能",
+    authorization=AUTH_READONLY if review else AUTH_WRITE,
+    tools=frozenset(SKILL_TOOLS if review else SKILL_TOOLS | SKILL_WRITE_TOOLS),
+    max_tool_rounds=5, skip_settle=True,
 )
 _mother = ToolContext(notes_dir=root / "notes", workspace_root=root)
 _audit = AuditLog(root / "audit")
+replies = [
+    Message(role="assistant", content="初次评审：建议补充验收。"),
+    Message(role="assistant", content="修订评审：已附 README.md:1 为依据。"),
+] if review else [
+    Message(role="assistant", content="", tool_calls=[
+        {"id": "c1", "name": "write_file",
+         "arguments": json.dumps({"path": "hello.txt", "content": "hi"})},
+    ]),
+    Message(role="assistant", content="写完了"),
+]
 
 
 def build_skill(session, skill, repo_root, authorization):
@@ -237,13 +252,7 @@ ctx = AppContext(
     provider="mock",           # 非生产 provider ⇒ 不触发 093 批准弹窗（面板链路才走得下去）
     ledger=None,
     embedder=None,
-    llm=ScriptedLLM([
-        Message(role="assistant", content="", tool_calls=[
-            {"id": "c1", "name": "write_file",
-             "arguments": json.dumps({"path": "hello.txt", "content": "hi"})},
-        ]),
-        Message(role="assistant", content="写完了"),
-    ]),
+    llm=ScriptedLLM(replies),
     internal_llm=ScriptedLLM([]),
     kb=None,
     store=SessionStore(root / "sessions"),
@@ -259,8 +268,8 @@ uvicorn.run(create_app(ctx), host="127.0.0.1", port=int(sys.argv[2]), log_level=
 
 
 @pytest.fixture(scope="module")
-def task_server(tmp_path_factory):
-    """带 write 档技能的服务 + 一个目标仓目录（委派的写落这里，不碰真仓）。
+def task_server(tmp_path_factory, request):
+    """带脚本技能的服务和目标 Git 仓库，写操作只在隔离目录。
 
     P0 绑定校验波及（B1）：repo_root 现在必须是 Git 仓——fixture 地基补
     git init + 首提交（语义不弱化：委派目标仓仍是同一个自定义目录）。
@@ -276,7 +285,7 @@ def task_server(tmp_path_factory):
     )
     port = _free_port()
     proc = subprocess.Popen(
-        [sys.executable, "-c", _BOOT_TASKS, str(root), str(port)],
+        [sys.executable, "-c", _BOOT_TASKS, str(root), str(port), getattr(request, "param", "write")],
         env={
             **os.environ,
             "FACTA_DATA_DIR": str(root),
@@ -324,36 +333,98 @@ def _wait_task_status(page, status: str, tries: int = 10) -> None:
 
 
 def test_delegate_task_confirm_approve_done(task_server, browser):
-    """ADR 118 验收钉子①：委派 → 待确认卡 → 批准 → done，全链路在真浏览器里走完。
-
-    覆盖：§2 委派表单（goal + 技能下拉 + 自定义 repo_root）、§3 面板内嵌确认卡
-    （write-auth kind 文案 + 批准键）、以及「任务生命周期在 UI 上可点」本身
-    （此前委派只能 curl）。
-    """
+    """统一委派走真实持久审批，刷新后只有一组裁决动作。"""
     base, repo = task_server
     page = browser.new_page()
     page.goto(f"{base}/tasks")
-    page.wait_for_selector('[data-testid="new-task-form"]')
+    page.locator(".tc-new-task").click()
+    page.fill("#input", "写一个 hello.txt")
+    page.locator("#task-preset").select_option("demo")
+    page.locator("#task-project").select_option("custom")
+    page.fill("#task-path", str(repo))
+    page.click("#send")
+    page.wait_for_url("**/tasks?task=*")
 
-    # 表单：goal + 选技能 + 自定义目标仓（不写进 Facta 自己的仓）
-    page.fill('[data-testid="new-task-form"] textarea.tp-goal', "写一个 hello.txt")
-    page.locator('label:has-text("技能") select').select_option("demo")
-    page.locator('label:has-text("项目") select').select_option("__custom__")
-    page.fill('input[placeholder="/absolute/path/to/repo"]', str(repo))
-    page.click('[data-testid="new-task-form"] button[type="submit"]')
-
-    # write 档首写停 ⇒ 派生态 waiting-approval + 红徽章（117 观察 3/4 的呈现）
     _wait_task_status(page, "waiting-approval")
     assert page.query_selector('[data-testid="pending-badge"]') is not None
+    page.reload()
+    page.wait_for_selector('[data-testid="approval-approve"]')
+    assert page.locator('[data-testid="approval-approve"]').count() == 1
+    assert page.locator('[data-testid="confirm-card"]').count() == 0
+    assert "后续" in page.locator('[data-kind="write-auth"]').inner_text()
 
-    # 展开才订阅 per-Run SSE（订阅数 = 展开数），断线重放语义把挂起的确认弹回来
-    page.click('[data-testid="task-card"] .task-head')
-    page.wait_for_selector('[data-testid="confirm-card"]')
-    note = page.locator('[data-testid="confirm-card"] .tp-kind-note')
-    assert note.get_attribute("data-kind") == "write-auth"
-    assert "本任务写授权" in note.inner_text()
-
-    page.click('[data-testid="confirm-approve"]')
+    page.click('[data-testid="approval-approve"]')
     _wait_task_status(page, "done")
-    assert (repo / "hello.txt").exists()   # 批准真放行了写，不只是状态翻牌
+    assert (repo / "hello.txt").exists()
+    page.close()
+
+
+def test_shared_composer_preserves_draft_and_only_sends_chat(server, browser):
+    page = browser.new_page()
+    page.goto(server)
+    page.fill("#input", "同一个输入框里的草稿")
+    page.click("#compose-task")
+    assert page.locator("#input").input_value() == "同一个输入框里的草稿"
+    assert page.locator("#send").inner_text() == "启动任务"
+    page.locator("#input").press("Enter")
+    assert page.locator("#input").input_value() == "同一个输入框里的草稿\n"
+    assert page.request.get(f"{server}/api/tasks").json() == []
+    page.click("#compose-chat")
+    assert page.locator("#input").input_value().strip() == "同一个输入框里的草稿"
+    assert page.locator("#send").inner_text() == "发送消息"
+    with page.expect_response(lambda res: res.url.endswith("/api/runs") and res.request.method == "POST"):
+        page.locator("#input").press("Enter")
+    page.get_by_text("你好！", exact=False).wait_for()
+    assert page.request.get(f"{server}/api/tasks").json() == []
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review"], indirect=True)
+def test_review_workbench_project_template_and_human_acceptance(task_server, browser):
+    base, repo = task_server
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    page.goto(f"{base}/projects")
+    page.get_by_label("项目名称").fill("演示项目")
+    page.get_by_label("本地 Git 仓库目录").fill(str(repo))
+    page.get_by_role("button", name="登记项目", exact=True).click()
+    page.get_by_text("演示项目", exact=True).wait_for()
+    page.locator('[data-testid="projects-panel"]').get_by_role("link", name="委派任务").click()
+    page.wait_for_function("document.getElementById('task-project').value === 'registered:演示项目'")
+    page.locator("#task-preset").select_option("review")
+    page.get_by_label("待评审方案").fill("README 说明计划")
+    page.locator("#input").fill("这段材料独立存放")
+    assert "只读" in page.locator("#task-scope").inner_text()
+    page.locator("#send").click()
+    page.wait_for_url("**/tasks?task=*")
+    task_id = parse_qs(urlsplit(page.url).query)["task"][0]
+    detail_path = f"{base}/api/tasks/{task_id}"
+    _wait_task_status(page, "waiting-steer")
+    task = page.request.get(detail_path).json()
+    assert task["repo_root"] == str(repo.resolve())
+    assert task["skill"] == "review" and task["authorization"] == "readonly"
+    assert "这段材料独立存放" not in task["goal"]
+    messages = page.request.get(f"{base}/api/sessions/{task['session_id']}/messages").json()
+    assert "这段材料独立存放" in messages[0]["content"]
+    assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
+
+    page.get_by_role("button", name="标记未通过", exact=True).click()
+    page.wait_for_selector('[data-testid="acceptance-row"][data-status="failed"]')
+    assert page.request.get(detail_path).json()["outcome_evidence"] == "unverified:failed"
+    page.get_by_test_id("task-instruction").fill("请补充来源")
+    with page.expect_response(lambda res: res.url.endswith(f"/{task_id}/resume") and res.request.method == "POST"):
+        page.get_by_role("button", name="补充说明并继续").click()
+    page.get_by_text("修订评审：已附 README.md:1 为依据。", exact=True).first.wait_for()
+    stale = page.request.post(f"{detail_path}/acceptance/delivery/confirm", data={
+        "status": "passed",
+        "expected_run_id": task["run_ids"][-1],
+        "expected_candidate": "",
+    })
+    assert stale.status == 409
+    page.get_by_role("button", name="确认通过", exact=True).click()
+    _wait_task_status(page, "done")
+    assert page.request.get(detail_path).json()["outcome_evidence"] == "verified"
+
+    page.get_by_role("link", name="查看执行对话").click()
+    page.get_by_role("link", name="返回任务详情").click()
+    assert parse_qs(urlsplit(page.url).query)["task"] == [task_id]
     page.close()

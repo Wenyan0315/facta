@@ -6,13 +6,16 @@ const cancelEl = document.getElementById("cancel");
 const sessionListEl = document.getElementById("session-list");
 const newSessionBtn = document.getElementById("new-session");
 const ideCtxEl = document.getElementById("ide-ctx");
+const taskComposer = createTaskComposer({ input: inputEl, getSessionId: () => currentSessionId, resizeInput });
 
 let ideCtx = null;            // 服务端 IDE 信箱现值（null = 空槽）；「所见即所送」的唯一凭据
+let ideReadVersion = 0;
 
 let currentSessionId = null;  // 「当前会话」是前端概念（S8a）：后端不再有 active 特例
 let currentRunId = null;      // 可见会话的 in-flight Run；切走即脱钩，Run 在后端照跑
 let currentSource = null;     // 当前 EventSource
 let sessionBusy = false;      // 会话切换 in-flight：防双击造成回放交错
+let sendingChat = false;
 let sessionMetas = [];        // 最近一次 /api/sessions 结果（running 标记要查它）
 let pendingText = "";         // 当前 assistant 回合累积的流式文本
 let currentTextEl = null;     // 当前正在累积文本的元素（工具卡片后会重置）
@@ -72,11 +75,22 @@ function newTextEl(turn) {
 }
 
 function addUser(text) {
+  messagesEl.querySelector(".empty-hint")?.remove();
   const el = document.createElement("div");
   el.className = "bubble user";
   el.textContent = text;
+  addTaskMaterialAction(el, text);
   messagesEl.appendChild(el);
   scrollBottom();
+}
+
+function addTaskMaterialAction(bubble, text) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "message-task-action";
+  button.textContent = "用作任务材料";
+  button.addEventListener("click", () => taskComposer.convertFromChat(text));
+  bubble.appendChild(button);
 }
 
 function addAssistantTurn() {
@@ -167,6 +181,7 @@ function detachStream() {
   cancelEl.disabled = false;
   cancelEl.textContent = "取消";
   cancelEl.classList.add("hidden");
+  updateChatAvailability();
 }
 
 function onDone() {
@@ -245,7 +260,10 @@ function setupEventSource(runId, turn) {
 
   source.addEventListener("run.completed", () => {
     // 终态渲染 markdown：流式中纯文本，收尾一次性成稿
-    if (currentTextEl && pendingText) renderMarkdown(currentTextEl, pendingText);
+    if (currentTextEl && pendingText) {
+      renderMarkdown(currentTextEl, pendingText);
+      addTaskMaterialAction(currentTextEl, pendingText);
+    }
     clearSettling();
     onDone();
   });
@@ -262,52 +280,59 @@ function setupEventSource(runId, turn) {
   source.onerror = () => { clearSettling(); onDone(); };   // EventSource 网络层错误（与业务 error 事件区分）
 }
 
+function updateChatAvailability() {
+  taskComposer.setChatBusy(Boolean(sendingChat || sessionBusy || currentRunId));
+}
+
+function showSendError(message) {
+  const error = document.createElement("div");
+  error.className = "tool-card";
+  error.setAttribute("role", "alert");
+  error.textContent = message;
+  messagesEl.appendChild(error);
+  scrollBottom();
+}
+
 async function send() {
-  const text = inputEl.value.trim();
-  // currentRunId 只是「可见会话」的在跑标记 ⇒ 同会话串行（后端准入同口径），
-  // 别的会话在后台跑不挡这里——那正是 S8a 要的「长任务期间另开一段聊」
-  if (!text || currentRunId) return;
-  inputEl.value = "";
-  inputEl.style.height = "";   // 高度复位到默认两行（auto-grow 的内联样式清掉）
-
-  addUser(text);
-  const turn = addAssistantTurn();
-  cancelEl.classList.remove("hidden");
-
-  // 省略 session_id = 后端新开一段对话，真实 id 从响应里认
+  const draft = inputEl.value;
+  const text = draft.trim();
+  // 可见会话的 Run 串行，切换到其他会话或委派可以独立工作。
+  if (!text || sendingChat || sessionBusy || currentRunId) return;
+  const context = ideCtx;
   const payload = currentSessionId ? { text, session_id: currentSessionId } : { text };
-  // 「所见即所送」（ADR 107）：只有 chip 真的显示过，这一轮才认领信箱。
-  // 判据是本地 ideCtx 而不是再 GET 一次——用户点过「×」之后哪怕信箱又被
-  // 投了新件，也不能偷偷带上。
-  payload.ide_context = ideCtx !== null;
-  let resp;
+  payload.ide_context = context !== null;
+  sendingChat = true;
+  updateChatAvailability();
   try {
-    resp = await fetch("/api/runs", {
+    const resp = await fetch("/api/runs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
+    if (!resp.ok) {
+      const body = await resp.json().catch(() => null);
+      showSendError(typeof body?.detail === "string" ? body.detail : "消息发送失败，请重试。");
+      return;
+    }
+    const data = await resp.json();
+    currentRunId = data.run_id;
+    currentSessionId = data.session_id;
+    rememberSessionUrl(currentSessionId);
+    if (!taskComposer.isTask() && inputEl.value === draft) {
+      inputEl.value = "";
+      resizeInput();
+    }
+    if (context && context === ideCtx) setIdeCtx(null);
+    addUser(text);
+    cancelEl.classList.remove("hidden");
+    setupEventSource(data.run_id, addAssistantTurn());
+    loadSessions();
   } catch (_) {
-    onDone();
-    addToolCard(turn, "network", "");
-    turn.querySelector(".tool-result").textContent = "无法连接后端";
-    return;
+    showSendError("未收到发送结果。草稿已保留，请查看对话后决定是否重试。");
+  } finally {
+    sendingChat = false;
+    updateChatAvailability();
   }
-
-  if (!resp.ok) {
-    onDone();
-    currentTextEl.textContent = "[服务返回错误] " + (await resp.text());
-    return;
-  }
-
-  const data = await resp.json();
-  currentRunId = data.run_id;
-  currentSessionId = data.session_id;
-  // 认领成功 ⇒ 信箱已空，chip 必须跟着消失（只在真认领过时清：发送期间
-  // focus 又拉到的新件属于下一轮，不能被这次清掉）
-  if (payload.ide_context) setIdeCtx(null);
-  setupEventSource(data.run_id, turn);
-  loadSessions();   // 新会话入清单 / 清单标题跟上
 }
 
 // ---- 会话列表 / 切回 / 新会话 / 历史加载 ----
@@ -378,6 +403,9 @@ async function loadSessions() {
           if (s.id === currentSessionId) {   // 删的是眼前这段：视图回空态
             detachStream();
             currentSessionId = null;
+            rememberSessionUrl(null);
+            loadTaskBacklink(null);
+            taskComposer.render();
             emptyHint("开始新的对话吧");
           }
           loadSessions();
@@ -437,13 +465,17 @@ function emptyHint(text) {
 async function loadMessages(sid) {
   // 历史回放：指定会话的 user/assistant 轮（system/tool 轮后端已过滤）
   try {
-    const msgs = await (await fetch(`/api/sessions/${encodeURIComponent(sid)}/messages`)).json();
+    const response = await fetch(`/api/sessions/${encodeURIComponent(sid)}/messages`);
+    if (!response.ok) throw new Error("会话不可用");
+    const msgs = await response.json();
     messagesEl.innerHTML = "";
     for (const m of msgs) {
       if (m.role === "user") addUser(m.content);
       else {
         const turn = addAssistantTurn();
-        renderMarkdown(turn.querySelector(".bubble"), m.content);
+        const bubble = turn.querySelector(".bubble");
+        renderMarkdown(bubble, m.content);
+        addTaskMaterialAction(bubble, m.content);
       }
     }
     if (msgs.length === 0) emptyHint("开始新的对话吧");
@@ -453,20 +485,48 @@ async function loadMessages(sid) {
   }
 }
 
+function rememberSessionUrl(sid) {
+  const url = new URL(window.location.href);
+  if (url.searchParams.get("session") !== sid) url.searchParams.delete("task");
+  if (sid) url.searchParams.set("session", sid);
+  else url.searchParams.delete("session");
+  window.history.replaceState(null, "", url);
+}
+
+async function loadTaskBacklink(sid) {
+  const context = document.getElementById("chat-task-context");
+  context.hidden = true;
+  const taskId = new URLSearchParams(window.location.search).get("task");
+  if (!taskId || !sid) return;
+  try {
+    const response = await fetch("/api/tasks/" + encodeURIComponent(taskId));
+    if (!response.ok) return;
+    const task = await response.json();
+    if (task.session_id === sid && currentSessionId === sid) {
+      document.getElementById("back-to-task").href = "/tasks?task=" + encodeURIComponent(taskId);
+      context.hidden = false;
+    }
+  } catch (_) { /* 任务不可用时保留普通会话。 */ }
+}
+
 // 切换会话（S8a）：纯前端换视图，后端没有 switch 端点了——「当前会话」不再
 // 是服务端状态，切走的那段若在跑就让它后台跑完（这就是多会话并发的意义）。
 async function selectSession(sid) {
   if (sid === currentSessionId) return;
-  if (sessionBusy) return;    // 防双击：回放是慢操作，连点会交错
+  if (sessionBusy || sendingChat) return;
   sessionBusy = true;
+  updateChatAvailability();
   try {
     detachStream();             // 旧流脱钩（Run 不受影响），新会话从零开始渲染
     currentSessionId = sid;
+    rememberSessionUrl(sid);
+    loadTaskBacklink(sid);
     await loadMessages(sid);
     await loadSessions();       // 高亮跟上，running 标记也刷新一次
     await attachIfRunning(sid);
   } finally {
     sessionBusy = false;
+    updateChatAvailability();
   }
 }
 
@@ -488,8 +548,9 @@ async function attachIfRunning(sid) {
 }
 
 async function newSession() {
-  if (sessionBusy) return;
+  if (sessionBusy || sendingChat) return;
   sessionBusy = true;
+  updateChatAvailability();
   try {
     // 不再需要「有任务在跑就不许新开」的守卫：旧会话的 Run 后台照跑
     const resp = await fetch("/api/sessions", { method: "POST" });
@@ -497,32 +558,36 @@ async function newSession() {
     const id = (await resp.json()).id;
     detachStream();
     currentSessionId = id;
+    rememberSessionUrl(id);
+    loadTaskBacklink(id);
+    taskComposer.open("chat");
     emptyHint("开始新的对话吧");
     await loadSessions();       // 空会话也进清单（刚点的新建不该凭空消失）
   } finally {
     sessionBusy = false;
+    updateChatAvailability();
   }
 }
 
 // ---- 键盘习惯 ----
-// Enter 发送 / Shift+Enter 换行 / isComposing 护住输入法组合中的 Enter（中文场景）
-// Esc 取消当前任务
+// 对话 Enter 发送；委派保留换行，通过显式按钮启动。
 inputEl.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+  if (!taskComposer.isTask() && e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault();
     send();
   }
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && currentRunId) cancelEl.click();
+  if (e.key === "Escape" && !taskComposer.isTask() && currentRunId) cancelEl.click();
 });
 
 // 多行自适应（2026-09-17 体验轮）：随内容长高，封顶后内部滚动。
 // 先 height:auto 再读 scrollHeight——不归零会取到旧高度的较大值，只增不减
-inputEl.addEventListener("input", () => {
+function resizeInput() {
   inputEl.style.height = "auto";
   inputEl.style.height = Math.min(inputEl.scrollHeight, 160) + "px";
-});
+}
+inputEl.addEventListener("input", resizeInput);
 
 // ---- 待办（014：任务=个人待办；与 agent 工具共用同一 store） ----
 
@@ -621,7 +686,22 @@ onDone = function () { _origOnDone(); loadTodos(); };
 
 document.getElementById("composer").addEventListener("submit", (e) => {
   e.preventDefault();
-  send();
+  if (taskComposer.isTask()) {
+    if (e.submitter?.id === "send") taskComposer.startTask();
+  } else send();
+});
+
+document.addEventListener("click", (e) => {
+  const link = e.target.closest("a[data-facta-delegate]");
+  if (!link || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const url = new URL(link.href);
+  if (url.origin !== window.location.origin || url.pathname !== "/") return;
+  e.preventDefault();
+  taskComposer.open("task", {
+    project: url.searchParams.get("project") || "",
+    preset: url.searchParams.get("preset") || "",
+  });
+  inputEl.focus();
 });
 
 cancelEl.addEventListener("click", async () => {
@@ -651,15 +731,24 @@ async function loadEnvBadge() {
 // 拉取时机 = focus（用户从 IDE 切回来那一刻）。不轮询——全站零轮询是既有
 // 口径；也不用 SSE 推——它严格 per-Run，结构性承载不了「发送前」的全局通知。
 async function loadIdeContext() {
+  const read = ++ideReadVersion;
   try {
-    setIdeCtx(await (await fetch("/api/ide/context")).json());
+    const response = await fetch("/api/ide/context");
+    if (!response.ok) return;
+    const context = await response.json();
+    if (read === ideReadVersion) setIdeCtx(context);
   } catch (_) { /* 信箱端点缺席或服务没起来：chip 保持现状，不挡聊天 */ }
 }
 
 function setIdeCtx(ctx) {
+  if (ctx && ideCtx?.path === ctx.path && ideCtx?.selection === ctx.selection) return;
   ideCtx = ctx;
   ideCtxEl.innerHTML = "";
-  if (!ctx) { ideCtxEl.classList.add("hidden"); return; }
+  if (!ctx) {
+    ideCtxEl.classList.add("hidden");
+    taskComposer.updateIde(null, null);
+    return;
+  }
   const label = document.createElement("span");
   label.textContent = `📎 正在看 ${ctx.path}` + (ctx.lines ? `（选中 ${ctx.lines} 行）` : "");
   const drop = document.createElement("button");
@@ -667,11 +756,17 @@ function setIdeCtx(ctx) {
   drop.textContent = "×";
   drop.title = "丢弃这份 IDE 上下文（这一轮就不带了）";
   drop.addEventListener("click", dropIdeContext);
-  ideCtxEl.append(label, drop);
+  const attach = document.createElement("input");
+  attach.type = "checkbox";
+  const attachLabel = document.createElement("label");
+  attachLabel.append(attach, "附到任务");
+  ideCtxEl.append(label, attachLabel, drop);
   ideCtxEl.classList.remove("hidden");
+  taskComposer.updateIde(ctx, attach);
 }
 
 async function dropIdeContext() {
+  ideReadVersion++;
   setIdeCtx(null);   // 先清 UI：chip 一消失，下一轮就不认领信箱了
   try {
     await fetch("/api/ide/context", { method: "DELETE" });
@@ -684,9 +779,24 @@ window.addEventListener("focus", loadIdeContext);
 // 启动：默认落在最近改动的会话（清单已按最后修改时刻降序）——后端不再有
 // active 概念，「打开看到哪一段」纯粹是前端的选择。
 (async function init() {
+  const query = new URLSearchParams(window.location.search);
+  const requested = query.get("session");
+  const startsTask = query.get("compose") === "task";
+  taskComposer.open(startsTask ? "task" : "chat", {
+    project: query.get("project") || "",
+    preset: query.get("preset") || "",
+  });
+  sessionBusy = true;
+  updateChatAvailability();
   const sessions = await loadSessions();
-  if (sessions.length) await selectSession(sessions[0].id);
-  else emptyHint("开始新的对话吧");
+  sessionBusy = false;
+  if (requested && sessions.some((session) => session.id === requested)) await selectSession(requested);
+  else if (requested) {
+    emptyHint("这段对话已不可用。请选择左侧的会话，或新建对话。");
+    messagesEl.querySelector(".empty-hint")?.classList.add("chat-link-error");
+  } else if (!startsTask && sessions.length) await selectSession(sessions[0].id);
+  else emptyHint(startsTask ? "描述要交付的结果，启动后在任务中心跟进。" : "开始新的对话吧");
+  updateChatAvailability();
   loadTodos();
   loadEnvBadge();
 })();

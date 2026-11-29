@@ -3,25 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>任务中心 · Facta</title>
+  <title>任务 · Facta</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/navigation.css">
+  <script defer src="/navigation.js"></script>
 </head>
 <body class="tasks-page">
   <aside id="sidebar" class="task-sidebar">
-    <div class="task-sidebar__brand">
-      <span class="task-sidebar__logo" aria-hidden="true">F</span>
-      <div><strong>Facta</strong><span>个人 Agent 工作台</span></div>
-    </div>
-    <button id="new-session" onclick="location.href='/'"><span aria-hidden="true">←</span> 返回对话</button>
-    <div class="task-sidebar__guide">
-      <span>任务如何推进</span>
-      <ol>
-        <li><i>1</i><div><strong>描述目标</strong><small>选择项目与执行方式</small></div></li>
-        <li><i>2</i><div><strong>查看协作</strong><small>理解分工、进度与待办</small></div></li>
-        <li><i>3</i><div><strong>验收交付</strong><small>检查结果、改动与记录</small></div></li>
-      </ol>
-    </div>
-    <div class="task-sidebar__foot">任务与执行记录保存在本地，技术详情可在任务内展开。</div>
+    <facta-navigation data-area="tasks"></facta-navigation>
   </aside>
 
   <main id="chat">

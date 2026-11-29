@@ -4,6 +4,7 @@
 > 更新规则：架构有变更（新增层/模块）时，同步更新本文件并提升版本号；架构决策（v0.37 起）写进 docs/decisions/ 并在本文件索引表加行
 > 产品定位（v0.50 起，见 [021](decisions/021-direction-decisions.md)）：个人执行助手——执行主轴 + 长期记忆 + 通用外延
 > 产品验证（[098](decisions/098-product-prototype-priorities.md)/[110](decisions/110-product-validation-and-engineering-showcase.md)，V01 已实现并真机验证见 [111](decisions/111-v01-review-prototype.md)；2.0 路线图见 [114](decisions/114-facta-2-roadmap.md)）：方案评审 → Brief 与历史决定复用 → 源码联动讲解；外部需求验证与工程作品展示并重，1–2 个自用任务后尽早外部试用，五例自用不再是前置。
+> Web 工作台的共享输入、任务导航和对话归属见 [产品决策](product-unified-delegation.md) 与 [统一委派开发 Spec](spec-unified-delegation.md)。
 
 ## 对外架构图
 

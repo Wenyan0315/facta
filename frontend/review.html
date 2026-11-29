@@ -5,19 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>方案评审 · Facta</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/navigation.css">
+  <script defer src="/navigation.js"></script>
 </head>
 <body>
-  <aside id="sidebar">
-    <div class="sidebar-head">
-      <button id="new-session" onclick="location.href='/'">← 返回对话</button>
-      <span class="muted" style="font-size:12px;">开工前方案评审——结合被评审仓库实际，指出有依据的遗漏、偏离和不必要的工作</span>
-    </div>
-    <ul id="session-list"><li class="muted">方案评审</li></ul>
-  </aside>
+  <aside id="sidebar"><facta-navigation></facta-navigation></aside>
 
   <main id="chat">
     <div id="messages">
       <h2 class="tasks-title">方案评审</h2>
+      <p class="muted"><a href="/?compose=task&amp;preset=review">委派后台评审</a>，可在任务中查看进度和验收结果。</p>
       <div id="review-root"></div>
     </div>
   </main>

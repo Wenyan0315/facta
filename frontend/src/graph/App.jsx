@@ -271,7 +271,7 @@ export default function App() {
     <div class="graph-panel">
       <div class="graph-toolbar">
         <div class="graph-stats">
-          <strong>知识图谱</strong>
+          <strong>关系视图</strong>
           <span class="muted">{stats.nodes} 概念 · {stats.edges} 关系</span>
         </div>
         <input

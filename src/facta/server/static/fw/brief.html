@@ -5,21 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>开工 Brief · Facta</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/navigation.css">
+  <script defer src="/navigation.js"></script>
   <script type="module" crossorigin src="/fw/assets/brief.js"></script>
   <link rel="modulepreload" crossorigin href="/fw/assets/hooks.module.js">
 </head>
 <body>
-  <aside id="sidebar">
-    <div class="sidebar-head">
-      <button id="new-session" onclick="location.href='/'">← 返回对话</button>
-      <span class="muted" style="font-size:12px;">任务意图 → 结构化开工 Brief（六节草稿，采纳与否由你定）</span>
-    </div>
-    <ul id="session-list"><li class="muted">开工 Brief</li></ul>
-  </aside>
+  <aside id="sidebar"><facta-navigation></facta-navigation></aside>
 
   <main id="chat">
     <div id="messages">
       <h2 class="tasks-title">开工 Brief</h2>
+      <p class="muted"><a href="/?compose=task&amp;preset=brief">委派后台 Brief</a>，可在任务中查看进度和验收结果。</p>
       <div id="brief-root"></div>
     </div>
   </main>
