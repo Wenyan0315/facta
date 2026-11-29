@@ -45,6 +45,7 @@ P0 绑定继承 + fan-out 只读（Spec 1 §2.4/§2.5）：worktree 模式下子
 
 from __future__ import annotations
 
+import json
 import re
 import time
 import uuid
@@ -65,18 +66,25 @@ from facta.core.telemetry import (
 from facta.core.types import Message
 from facta.memory.store import Session, save_session
 from facta.orchestrator.agent import Agent
-from facta.orchestrator.checkpoint import StrictCheckpointWriter
+from facta.orchestrator.checkpoint import (
+    StrictCheckpointWriter,
+    heal,
+    read_ledger,
+)
 from facta.orchestrator.loop import RunResult, run_turn
 from facta.orchestrator.subtask import (
     STATUS_CANCELLED,
     STATUS_COMPLETED,
     STATUS_FAILED,
+    STATUS_INTERRUPTED,
     STATUS_QUEUED,
     STATUS_RUNNING,
     PersistenceError,
     SubtaskRecord,
     SubtaskStore,
+    load_subtask_session,
     new_subtask_id,
+    records_for_tool_call,
 )
 from facta.tools.context import ToolContext, WorkspaceBinding
 from facta.tools.plan import format_view
@@ -118,6 +126,9 @@ _WRITE_TOOLS = frozenset({"write_file", "run_command"})
 _FANOUT_WRITE_BLOCK = (
     "已拦截：fan-out 不允许写工具，请改用 spawn_subagent(worktree=True) 或任务沙箱"
 )
+
+# 聚合行标签（正常 fan-out 与 PR2 恢复回填共用同一词表）
+_FANOUT_LABELS = {RunResult.COMPLETED: "完成", RunResult.CANCELLED: "取消", RunResult.FAILED: "失败"}
 
 DEFAULT_ROUNDS = 3
 MAX_ROUNDS = 10
@@ -258,9 +269,9 @@ class SubtaskOrigin:
     store: SubtaskStore
 
 
-def _durable_unavailable(exc: BaseException) -> str:
+def _durable_unavailable(detail: str) -> str:
     """durable 承诺破裂时的父侧固定回执（零静默降级）。"""
-    return f"错误：durable_unavailable：子任务现场无法可靠落盘（{exc}）"
+    return f"错误：durable_unavailable：子任务现场无法可靠落盘（{detail}）"
 
 
 def _save_sub_session(store: SubtaskStore, subtask_id: str, session: Session) -> None:
@@ -280,6 +291,60 @@ def _mark_running(run_id: str) -> Callable[[SubtaskRecord], None]:
         record.active_run_id = run_id
         record.started_at = time.time()
     return mutate
+
+
+def _mark_resumed(run_id: str) -> Callable[[SubtaskRecord], None]:
+    """恢复续跑的 running 迁移：不动 started_at——同一 attempt 的时钟不归零。"""
+    def mutate(record: SubtaskRecord) -> None:
+        record.status = STATUS_RUNNING
+        record.active_run_id = run_id
+    return mutate
+
+
+def _finalize_subtask(
+    store: SubtaskStore,
+    subtask_id: str,
+    session: Session,
+    result: RunResult,
+    conclusion: str,
+    attempt: int = 1,
+) -> str | None:
+    """终态落盘（PR1 正常执行与 PR2 恢复续跑共用）：None=成功，str=失败原因。
+
+    子 Session 保存在最前——结果正文在底片里，记录只是摘要快照。
+    """
+    try:
+        _save_sub_session(store, subtask_id, session)
+        status = {
+            RunResult.COMPLETED: STATUS_COMPLETED,
+            RunResult.CANCELLED: STATUS_CANCELLED,
+            RunResult.FAILED: STATUS_FAILED,
+        }[result]
+        kind = "cancel" if result is RunResult.CANCELLED else (
+            "model" if result is RunResult.FAILED else ""
+        )
+
+        def finish(rec: SubtaskRecord) -> None:
+            rec.status = status
+            rec.active_run_id = ""
+            rec.finished_at = time.time()
+            rec.rounds_used = _rounds_used(session)
+            if result is RunResult.COMPLETED:
+                rec.result_summary = conclusion
+            else:
+                rec.error = {"kind": kind, "message": conclusion[:500]}
+
+        _require(
+            store.transition(
+                subtask_id, expect_status=STATUS_RUNNING, expect_attempt=attempt,
+                mutate=finish,
+            ),
+            f"子任务终态迁移失败：记录不在 running/attempt={attempt}",
+        )
+    except PersistenceError as exc:
+        _best_effort_fail(store, subtask_id, "persistence", str(exc), session)
+        return str(exc)
+    return None
 
 
 def _require(record: SubtaskRecord | None, message: str) -> SubtaskRecord:
@@ -365,7 +430,7 @@ def _run_durable_subtask(
         writer.begin(run_id or "run")
     except PersistenceError as exc:
         _best_effort_fail(store, subtask_id, "persistence", str(exc), session)
-        return RunResult.FAILED, _durable_unavailable(exc)
+        return RunResult.FAILED, _durable_unavailable(str(exc))
 
     sub_emit = _sub_emitter(on_event, task_text)
 
@@ -388,43 +453,253 @@ def _run_durable_subtask(
         _best_effort_fail(store, subtask_id, "persistence", str(exc), session)
         with suppress(PersistenceError):
             _save_sub_session(store, subtask_id, session)
-        return RunResult.FAILED, _durable_unavailable(exc)
+        return RunResult.FAILED, _durable_unavailable(str(exc))
     except Exception as exc:   # 旧路径同样由外层 _one 兜底成聚合失败
         _best_effort_fail(store, subtask_id, "exception", str(exc), session)
         raise
 
     conclusion = _conclusion_of(result, reply)
+    err = _finalize_subtask(store, subtask_id, session, result, conclusion)
+    if err is not None:
+        return RunResult.FAILED, _durable_unavailable(err)
+    return result, conclusion
+
+
+# ---- R5 PR2：Durable Fanout Recovery（p1-spec-durable-recovery §3）----
+
+def _resume_interrupted_subtask(
+    store: SubtaskStore,
+    rec: SubtaskRecord,
+    *,
+    run_id: str,
+    llm: LLM,
+    registry: ToolRegistry,
+    confirm: Callable[[str, dict], bool] | None,
+    on_event: Callable[[str, dict], None] | None,
+    should_cancel: Callable[[], bool] | None,
+) -> tuple[RunResult | None, str]:
+    """interrupted 原 attempt 续跑（Spec §3.3）：heal → resume 段 → 续跑 → 终态。
+
+    返回 (None, 原因) = 记录被并发变更（CAS 失败，调用方按 mismatch 等人）。
+    轮数预算 = max(1, record.max_rounds - rounds_used)——同一 attempt 的总
+    预算不因重启归零（底片即游标）。
+    """
+    if store.transition(
+        rec.subtask_id, expect_status=STATUS_INTERRUPTED, expect_attempt=rec.attempt,
+        mutate=_mark_resumed(run_id),
+    ) is None:
+        return None, "恢复被抢先：记录已不在 interrupted"
+
+    sub_session = load_subtask_session(store, rec.subtask_id)
+    sub_agent = Agent(
+        name="sub",
+        system_prompt=TASK_TEMPLATE.format(task=rec.task_text),
+        registry=registry,
+        allowed_tools=frozenset(rec.tools),
+        max_tool_rounds=max(1, rec.max_rounds - _rounds_used(sub_session)),
+    )
+    ledger_file = store.ledger_path(rec.subtask_id, rec.attempt)
+    writer = StrictCheckpointWriter(
+        ledger_file, lambda: _save_sub_session(store, rec.subtask_id, sub_session),
+    )
     try:
-        _save_sub_session(store, subtask_id, session)
-        status = {
-            RunResult.COMPLETED: STATUS_COMPLETED,
-            RunResult.CANCELLED: STATUS_CANCELLED,
-            RunResult.FAILED: STATUS_FAILED,
-        }[result]
-        kind = "cancel" if result is RunResult.CANCELLED else (
-            "model" if result is RunResult.FAILED else ""
+        healed = heal(sub_session, read_ledger(ledger_file), sub_agent.registry)
+        if healed:
+            store.append_event(rec.subtask_id, "recovered", {"count": healed})
+        writer.resume(run_id)   # append-only 新 Run 段：旧现场一行不丢
+    except PersistenceError as exc:
+        _best_effort_fail(store, rec.subtask_id, "persistence", str(exc), sub_session)
+        return RunResult.FAILED, _durable_unavailable(str(exc))
+
+    sub_emit = _sub_emitter(on_event, rec.task_text)
+
+    def _bridge(type_: str, data: dict) -> None:
+        writer.on_event(type_, data)
+        store.append_event(
+            rec.subtask_id, type_, {**data, "task": rec.task_text[:_SUB_TASK_LEN]},
         )
+        if sub_emit is not None:
+            sub_emit(type_, data)
 
-        def finish(rec: SubtaskRecord) -> None:
-            rec.status = status
-            rec.active_run_id = ""
-            rec.finished_at = time.time()
-            rec.rounds_used = _rounds_used(session)
-            if result is RunResult.COMPLETED:
-                rec.result_summary = conclusion
-            else:
-                rec.error = {"kind": kind, "message": conclusion[:500]}
-
-        _require(
-            store.transition(
-                subtask_id, expect_status=STATUS_RUNNING, expect_attempt=1, mutate=finish,
-            ),
-            "子任务终态迁移失败：记录不在 running/attempt=1",
+    try:
+        result, reply = run_turn(
+            sub_session, None, agent=sub_agent, llm=llm,
+            on_confirm=confirm, on_event=_bridge, should_cancel=should_cancel,
+            purpose="subagent",
         )
     except PersistenceError as exc:
-        _best_effort_fail(store, subtask_id, "persistence", str(exc), session)
-        return RunResult.FAILED, _durable_unavailable(exc)
+        _best_effort_fail(store, rec.subtask_id, "persistence", str(exc), sub_session)
+        with suppress(PersistenceError):
+            _save_sub_session(store, rec.subtask_id, sub_session)
+        return RunResult.FAILED, _durable_unavailable(str(exc))
+
+    conclusion = _conclusion_of(result, reply)
+    err = _finalize_subtask(store, rec.subtask_id, sub_session, result, conclusion,
+                           attempt=rec.attempt)
+    if err is not None:
+        return RunResult.FAILED, _durable_unavailable(err)
     return result, conclusion
+
+
+def _rebuild_barrier(
+    args: dict, records: list[SubtaskRecord],
+) -> tuple[list[tuple[str, list[str] | None]], list[bool], dict[int, SubtaskRecord], str]:
+    """从 tool_call 参数重建 batch 并与记录对位（Spec §3.2）；err 非空=对不上。
+
+    Batch 不建第二真值源：条目/拦截用同一 `_fanout_entries` 归一化与
+    `_WRITE_TOOLS` 判定从 arguments 重建，record 只负责结果与对位。
+    """
+    if not isinstance(args.get("tasks"), list):
+        return [], [], {}, "参数缺 tasks 清单，无法重建 batch"
+    entries = _fanout_entries(args["tasks"], args.get("tools"))
+    if not entries:
+        return [], [], {}, "条目清单为空，无法重建 batch"
+    blocked = [bool(ts and set(ts) & _WRITE_TOOLS) for _, ts in entries]
+    expected = {i for i, b in enumerate(blocked, start=1) if not b}
+    by_ordinal = {r.ordinal: r for r in records}
+    if len(by_ordinal) != len(records):
+        return [], [], {}, "记录 ordinal 重复"
+    if set(by_ordinal) != expected:
+        return [], [], {}, (
+            f"条目与记录对不上（期望 runnable ordinal {sorted(expected)}，"
+            f"实有 {sorted(by_ordinal)}）"
+        )
+    if len({r.batch_id for r in records}) != 1:
+        return [], [], {}, "记录 batch_id 不一致"
+    return entries, blocked, by_ordinal, ""
+
+
+def _entry_outcome(
+    store: SubtaskStore,
+    rec: SubtaskRecord,
+    task_text: str,
+    *,
+    run_id: str,
+    llm: LLM,
+    registry: ToolRegistry,
+    confirm: Callable[[str, dict], bool] | None,
+    on_event: Callable[[str, dict], None] | None,
+    should_cancel: Callable[[], bool] | None,
+) -> tuple[tuple[str, str, str], bool] | str:
+    """单条目恢复结果 = (聚合行, 是否完成)；str = 现场异常/恢复被抢先。"""
+    if rec.status == STATUS_COMPLETED:
+        return (task_text, "完成", rec.result_summary or "（子任务完成，但未产出文本结论）"), True
+    if rec.status in (STATUS_FAILED, STATUS_CANCELLED):
+        # failed 不自动 retry（PR3 才有新 attempt）：按原结果进聚合
+        label = "取消" if rec.status == STATUS_CANCELLED else "失败"
+        return (task_text, label, (rec.error or {}).get("message") or "（无存档结论）"), False
+    if rec.status != STATUS_INTERRUPTED:
+        return f"子任务 {rec.subtask_id} 状态异常（{rec.status}）"
+    result, conclusion = _resume_interrupted_subtask(
+        store, rec, run_id=run_id, llm=llm, registry=registry,
+        confirm=confirm, on_event=on_event, should_cancel=should_cancel,
+    )
+    if result is None:
+        return f"子任务 {rec.subtask_id} {conclusion}"
+    return (task_text, _FANOUT_LABELS[result], conclusion), result is RunResult.COMPLETED
+
+
+def _recover_one_barrier(
+    store: SubtaskStore,
+    session: Session,
+    agent: Agent,
+    llm: LLM,
+    run_id: str,
+    tc: dict,
+    records: list[SubtaskRecord],
+    confirm: Callable[[str, dict], bool] | None,
+    on_event: Callable[[str, dict], None] | None,
+    should_cancel: Callable[[], bool] | None,
+    save: Callable[[], None] | None,
+) -> str | None:
+    """接管单个未完结 barrier（Spec §3.2–3.5）；错误串=对不上（不猜 batch）。"""
+    tc_id = str(tc.get("id"))
+    raw = tc.get("arguments")
+    try:
+        args = (
+            json.loads(raw) if isinstance(raw, str) and raw.strip()
+            else (raw if isinstance(raw, dict) else {})
+        )
+    except json.JSONDecodeError as exc:
+        return f"tool_call {tc_id} 参数不可解析（{exc}）"
+    if not isinstance(args, dict):
+        return f"tool_call {tc_id} 参数形状不对"
+    entries, blocked, by_ordinal, err = _rebuild_barrier(args, records)
+    if err:
+        return f"tool_call {tc_id} {err}"
+
+    rows: list[tuple[str, str, str]] = []
+    n_ok = 0
+    for i, ((task_text, _), is_blocked) in enumerate(zip(entries, blocked, strict=True), start=1):
+        if is_blocked:
+            rows.append((task_text, "拦截", _FANOUT_WRITE_BLOCK))
+            continue
+        outcome = _entry_outcome(
+            store, by_ordinal[i], task_text,
+            run_id=run_id, llm=llm, registry=agent.registry,
+            confirm=confirm, on_event=on_event, should_cancel=should_cancel,
+        )
+        if isinstance(outcome, str):
+            return f"tool_call {tc_id} {outcome}"
+        row, ok = outcome
+        rows.append(row)
+        n_ok += 1 if ok else 0
+
+    # 全终态 → 确定性聚合回填原 tool_call（原历史不篡改：只补未回答的那条）
+    session.messages.append(Message(
+        role="tool", tool_call_id=tc_id, content=format_fanout_aggregate(rows, n_ok),
+    ))
+    if save is not None:
+        save()
+    return None
+
+
+def recover_fanout_barrier(
+    *,
+    session: Session,
+    agent: Agent,
+    llm: LLM,
+    run_id: str,
+    confirm: Callable[[str, dict], bool] | None = None,
+    on_event: Callable[[str, dict], None] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+    save: Callable[[], None] | None = None,
+    store: SubtaskStore | None = None,
+) -> str | None:
+    """R5 PR2 Durable Fanout Recovery Adapter（p1-spec-durable-recovery §3）。
+
+    接管父 Session 尾部未回答的 durable fan-out tool_call：completed 兄弟
+    只读、failed/cancelled 按原结果聚合、interrupted 原 attempt 续跑，全部
+    终态后把确定性聚合结果回填原 tool_call。
+
+    返回 None = 无事可做或接管完成；错误串 = 现场对不上（调用方落
+    blocked_reason + stuck 事件等人，不猜 batch、不整批重放）。
+    非 durable 的未回答 fan-out（无记录）不干预——交回普通 heal（兼容铁律）。
+    """
+    answered = {
+        m.tool_call_id for m in session.messages
+        if m.role == "tool" and m.tool_call_id
+    }
+    pending = [
+        tc
+        for m in session.messages if m.role == "assistant"
+        for tc in (m.tool_calls or [])
+        if tc.get("name") == "fan_out_subagents" and tc.get("id") and tc["id"] not in answered
+    ]
+    if not pending:
+        return None
+    store = store or SubtaskStore()
+    for tc in pending:
+        records = records_for_tool_call(store, str(tc.get("id")))
+        if not records:
+            continue   # 非 durable fan-out：普通 heal 语义不变
+        err = _recover_one_barrier(
+            store, session, agent, llm, run_id, tc, records,
+            confirm, on_event, should_cancel, save,
+        )
+        if err is not None:
+            return err
+    return None
 
 
 def _bound_sandbox(
@@ -612,6 +887,19 @@ def _fanout_entries(
     return entries
 
 
+def format_fanout_aggregate(rows: list[tuple[str, str, str]], n_ok: int) -> str:
+    """确定性聚合文本的单真值源：fan_out 正常路径与恢复回填共用。
+
+    rows = [(任务书, 标签, 结论)] 按原始 ordinal 排列（含拦截条目）；
+    格式与线五② 逐字节一致——恢复产出的聚合与原始产出对得上。
+    """
+    n = len(rows)
+    lines = [f"〔fan-out 聚合：{n} 件，{n_ok} 完成、{n - n_ok} 未完成〕"]
+    for i, (task, label, conclusion) in enumerate(rows, start=1):
+        lines.append(f"[{i}/{n}] {label}｜{task[:60]}\n{conclusion}")
+    return "\n".join(lines)
+
+
 def fan_out_subagents(
     tasks: list,
     *,
@@ -692,16 +980,15 @@ def fan_out_subagents(
         done = [f.result() for f in futs]
 
     ok = sum(1 for status, _ in done if status is RunResult.COMPLETED)
-    lines = [f"〔fan-out 聚合：{len(entries)} 件，{ok} 完成、{len(entries) - ok} 未完成〕"]
-    labels = {RunResult.COMPLETED: "完成", RunResult.CANCELLED: "取消", RunResult.FAILED: "失败"}
     results = iter(done)
-    for i, ((task, _), is_blocked) in enumerate(zip(entries, blocked, strict=True), start=1):
+    rows: list[tuple[str, str, str]] = []
+    for (task, _), is_blocked in zip(entries, blocked, strict=True):
         if is_blocked:
-            lines.append(f"[{i}/{len(entries)}] 拦截｜{task[:60]}\n{_FANOUT_WRITE_BLOCK}")
+            rows.append((task, "拦截", _FANOUT_WRITE_BLOCK))
             continue
         status, conclusion = next(results)
-        lines.append(f"[{i}/{len(entries)}] {labels[status]}｜{task[:60]}\n{conclusion}")
-    return "\n".join(lines)
+        rows.append((task, _FANOUT_LABELS[status], conclusion))
+    return format_fanout_aggregate(rows, ok)
 
 
 def register_spawn_tools(registry: ToolRegistry, ctx: ToolContext) -> None:
