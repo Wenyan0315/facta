@@ -51,6 +51,16 @@ from facta.memory.learned import (
     visible_text,
 )
 from facta.memory.store import Session, derive_title
+from facta.orchestrator.acceptance import (
+    GATE_FAIL,
+    GATE_PASS,
+    acceptance_continue_message,
+    acceptance_gate,
+    evaluate_acceptance,
+    normalize_contract,
+    record_human_confirm,
+    required_ids,
+)
 from facta.orchestrator.agent import Agent
 from facta.orchestrator.assemble import AppContext, settle_session
 from facta.orchestrator.checkpoint import CheckpointWriter, Ledger, heal, ledger_path, read_ledger
@@ -357,6 +367,9 @@ class CreateTaskRequest(BaseModel):
     target_branch: str | None = None
     skill: str | None = None
     authorization: str | None = None
+    # R2 验收契约（可选，创建时显式给定、首版不可修改）：判据清单，
+    # 形状见 orchestrator/acceptance.py 的 normalize_contract；违者 422 拒建。
+    acceptance: list | None = None
 
 
 class SteerRequest(BaseModel):
@@ -369,6 +382,13 @@ class ResumeRequest(BaseModel):
     """任务恢复的请求体（ADR 115）：text 可省——省略即续跑注入消息代打。"""
 
     text: str = ""
+
+
+class AcceptanceConfirmRequest(BaseModel):
+    """人工验收确认的请求体（R2，human 判据专用）：只认 passed/failed。"""
+
+    status: str
+    detail: str = ""
 
 
 class WorktreeActionRequest(BaseModel):
@@ -1046,13 +1066,44 @@ def _create_run_with_backoff(store: RunStore, task: Task, title: str) -> Run | s
     return run   # 最后一次的被拒原因（str）
 
 
-def _task_verdict(task: Task, run: Run, session: Session | None) -> str | None:
+def _acceptance_verdict(task: Task, workspace: Path | None) -> str | None:
+    """R2/R3 验收门（p1-spec-acceptance-verifier）：返回续跑消息，None=终态已置。
+
+    「流程走完」≠「结果达成」：必需项全 passed 才 done。硬失败且预算/续跑
+    有余量 → 续跑修正（复用既有保险丝防无限反思）；证据不足/未运行 →
+    waiting-steer（「结果已生成，但验收未完成」）。纯确定性，零 LLM。
+    """
+    task.acceptance_results = evaluate_acceptance(task, workspace=workspace)
+    verdict, detail = acceptance_gate(
+        task.acceptance_results, required_ids=required_ids(task),
+    )
+    if verdict == GATE_PASS:
+        task.outcome_evidence = "verified"
+        task.status = TASK_DONE
+    elif verdict == GATE_FAIL and fuse_expired(task) is None:
+        task.continuations += 1
+        task.outcome_evidence = "unverified:failed"
+        return acceptance_continue_message(task.acceptance_results)
+    else:
+        # 失败且无余量 → blocked（resume 可继续）；证据不足/未运行 → waiting-steer
+        task.status = TASK_BLOCKED if verdict == GATE_FAIL else TASK_WAITING_STEER
+        task.blocked_reason = detail
+        task.outcome_evidence = (
+            "unverified:failed" if verdict == GATE_FAIL else "unverified:incomplete"
+        )
+    return None
+
+
+def _task_verdict(
+    task: Task, run: Run, session: Session | None, workspace: Path | None = None,
+) -> str | None:
     """轮后判定（先人后机）：返回下一轮 user_text；None = 任务已落终态（status 已置）。
 
     顺序：用户取消 > 保险丝 > 失败 > 等改向 > 续跑 > 收尾段 steer 兜底 > done。
     收尾段（_close_out）的 steer 不经过内核检查点①——这里先 take_steer()，
     有内容就拿它起新 Run 而不是直接 done（评审问题 7）。
-    抽成独立函数：_task_worker 的 branch 预算（PLR0912）。
+    workspace（R2/R3）：验收 file 证据的检查根（任务沙箱/工作区），None 回落
+    主工作区。抽成独立函数：_task_worker 的 branch 预算（PLR0912）。
     """
     if task.cancel_requested:
         task.status = TASK_CANCELLED
@@ -1081,7 +1132,15 @@ def _task_verdict(task: Task, run: Run, session: Session | None) -> str | None:
             task.status = TASK_WAITING_STEER
             return None
         # done 自数判据（评审问题 4）：全 done/skipped 才 done
-        task.status = TASK_DONE if (session is None or _is_task_done(session)) else TASK_FAILED
+        if session is not None and not _is_task_done(session):
+            task.status = TASK_FAILED
+            return None
+        # R2/R3 验收门（详见 _acceptance_verdict）：有契约时 done 只在必需项
+        # 全过时成立；无契约维持现状，仅如实标注 legacy_unverified
+        if task.acceptance is not None:
+            return _acceptance_verdict(task, workspace)
+        task.outcome_evidence = "legacy_unverified"
+        task.status = TASK_DONE
     return None
 
 
@@ -1849,7 +1908,7 @@ def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task)
                 billing_add(task, run.run_id, run.usage, run.usage_approx)
             tasks.save(task)   # Run 边界落盘：run_ids/billing 逐轮进快照
 
-            next_text = _task_verdict(task, run, session)
+            next_text = _task_verdict(task, run, session, workspace=wt)
             tasks.save(task)   # 状态迁移落盘（续跑时也把 continuations+1 先落稳）
             if next_text is not None:
                 text = next_text
@@ -2429,6 +2488,10 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
                     f"不可放宽：技能 {body.skill!r} 声明档位为 {declared}，请求只能收严（write→readonly）",
                 )
             authorization = body.authorization
+        # R2：验收契约创建即固定（显式给定 = 用户拍板），校验失败拒建不降级
+        contract, contract_err = normalize_contract(body.acceptance)
+        if contract_err:
+            raise HTTPException(422, contract_err)
         sid = body.session_id
         if sid is None:
             sid = ctx.store.create(Session())
@@ -2444,6 +2507,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             skill=body.skill or "",
             authorization=authorization,
             next_text=f"{goal}\n\n{KICKOFF_HINT}",
+            acceptance=contract,
         )
         _maybe_start_queued(ctx, store, task_store)   # 触发点①：入队即试调度
         return {"task_id": task.task_id, "session_id": sid}
@@ -2558,6 +2622,30 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         task_store.save(task)
         _maybe_start_queued(ctx, store, task_store)
         return _task_view(task)
+
+    @app.post("/api/tasks/{task_id}/acceptance/{criterion_id}/confirm")
+    def confirm_acceptance(task_id: str, criterion_id: str, body: AcceptanceConfirmRequest):
+        """人工验收确认（R2 §5）：human 判据专属，未确认不得自动通过。
+
+        确认后重算验收门：任务在 waiting-steer 且门转 pass（计划层此前已判
+        完）→ 直接落 done/verified；其余状态不因确认自动迁移。
+        """
+        task = _require_task(task_id)
+        row, err = record_human_confirm(task, criterion_id, body.status, body.detail)
+        if err:
+            raise HTTPException(422, err)
+        workspace = Path(task.worktree) if task.worktree else None
+        task.acceptance_results = evaluate_acceptance(task, workspace=workspace)
+        verdict, _ = acceptance_gate(task.acceptance_results, required_ids=required_ids(task))
+        if verdict == GATE_PASS and task.status == TASK_WAITING_STEER:
+            task.outcome_evidence = "verified"
+            task.status = TASK_DONE
+        task_store.save(task)
+        return {
+            "row": row,
+            "status": task.status,
+            "acceptance_results": task.acceptance_results,
+        }
 
     @app.get("/api/tasks/{task_id}/worktree")
     def get_task_worktree(task_id: str):

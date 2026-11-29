@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from facta.memory.plan import StepStatus
+from facta.orchestrator.acceptance import risk_level
 from facta.paths import TASKS_DIR
 from facta.tools.context import WorkspaceBinding
 
@@ -127,6 +128,11 @@ class Task:
     merge_status: str = "none"     # none/merged/conflicted/discarded
     merge_commit: str = ""
     disposition: dict | None = None  # {id, action, candidate, status, detail, at}，幂等依据
+    # ---- R2/R3 验收契约（p1-spec-acceptance-verifier）----
+    acceptance: dict | None = None   # {"version": 1, "items": [...]}；None=无契约（兼容）
+    acceptance_history: list[dict] = field(default_factory=list)  # 版本历史（预留，首版不可修改）
+    acceptance_results: list[dict] = field(default_factory=list)  # 判定记录（Spec §2 形状）
+    outcome_evidence: str = ""       # verified / unverified:* / legacy_unverified（裁决时落）
 
 
 def usage_delta(before: Any, after: Any) -> dict[str, float]:
@@ -195,6 +201,15 @@ def to_dict(task: Task) -> dict:
         "merge_status": task.merge_status,
         "merge_commit": task.merge_commit,
         "disposition": task.disposition,
+        # R2/R3：验收面（契约 + 判定结果 + 风险档 + 结果责任标注）。
+        # 存量任务 outcome_evidence 为空：done 态补报 legacy_unverified，
+        # 不回写不倒填（旧任务=未设置验收条件，如实展示）。
+        "acceptance": task.acceptance,
+        "acceptance_results": task.acceptance_results,
+        "risk_level": risk_level(task),
+        "outcome_evidence": task.outcome_evidence or (
+            "legacy_unverified" if task.status == TASK_DONE else ""
+        ),
     }
 
 
@@ -288,6 +303,7 @@ class TaskStore:
         skill: str = "",
         authorization: str = "readonly",
         next_text: str = "",
+        acceptance: dict | None = None,
     ) -> Task:
         now = time.time()
         task = Task(
@@ -303,6 +319,7 @@ class TaskStore:
             skill=skill,
             authorization=authorization,
             next_text=next_text,
+            acceptance=acceptance,
         )
         self._tasks[task.task_id] = task
         self.save(task)   # 创建即落盘（状态迁移的第一次）
