@@ -289,8 +289,11 @@ def test_b4_sandbox_lands_in_bound_repo(git_repo, wt_git_repo):
     assert _git(wt_git_repo, "rev-parse", "HEAD") == facta_head
     assert _git(wt_git_repo, "branch", "--list") == facta_branches
 
-    # 收口合入落点 = 绑定 target_branch（默认仓头分支）
-    resp = client.post(f"/api/tasks/{tid}/worktree", json={"action": "merge"})
+    # 收口合入落点 = 绑定 target_branch（默认仓头分支）；P0-2：merge 先 GET 预览拿 candidate
+    preview = client.get(f"/api/tasks/{tid}/worktree").json()
+    resp = client.post(
+        f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": preview["candidate"]}
+    )
     assert resp.json()["status"] == "merged"
     assert (git_repo / "feat.py").exists()
     assert "feat" in _git(git_repo, "log", "--oneline", "main")
@@ -318,7 +321,12 @@ def test_b5_two_repos_parallel_no_cross(git_repo, tmp_path, monkeypatch):
             branch = view["worktree_branch"]
             own = branch in _git(repo, "branch", "--list", "agent/*")
             cross = branch in _git(other, "branch", "--list", "agent/*")
-            resp = client.post(f"/api/tasks/{tid}/worktree", json={"action": "merge"})
+            # P0-2：merge 必带 candidate——先 GET 预览拿候选
+            preview = client.get(f"/api/tasks/{tid}/worktree").json()
+            resp = client.post(
+                f"/api/tasks/{tid}/worktree",
+                json={"action": "merge", "candidate": preview["candidate"]},
+            )
             results[key] = (status, own, cross, resp.json(), filename)
         except Exception as exc:  # noqa: BLE001 —— 线程里的断言失败要带出来
             results[key] = exc
@@ -411,8 +419,11 @@ def test_b9_recovery_options_reattach(git_repo):
     assert (wt2 / "feat.py").exists()                  # 原产物找回来了
     assert _git(wt2, "rev-parse", "--abbrev-ref", "HEAD") == branch
 
-    # 恢复后可正常收口合入，落绑定 target_branch
-    r2 = client.post(f"/api/tasks/{tid}/worktree", json={"action": "merge"})
+    # 恢复后可正常收口合入，落绑定 target_branch（P0-2：merge 先 GET 预览拿 candidate）
+    preview = client.get(f"/api/tasks/{tid}/worktree").json()
+    r2 = client.post(
+        f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": preview["candidate"]}
+    )
     assert r2.json()["status"] == "merged" and r2.json()["cleared"] is True
     assert (git_repo / "feat.py").exists()
 
@@ -574,9 +585,13 @@ def test_b13_metadata_conflict_preserved(git_repo, tmp_path):
     cleanup_stale_worktrees(keep=keep)
     assert wt.exists() and not stale.exists()
 
-    # 显式裁决 discard 才零残留：目录 + 两个分支全清
+    # P0-1：discard 不再「实际检出分支一并删」——归属冲突零删除，返回 conflict
+    # 并保留现场（独立分支、记录分支、worktree 内容全保留），重放同一结果
     r2 = client.post(f"/api/tasks/{task.task_id}/worktree", json={"action": "discard"})
-    assert r2.json()["status"] == "discarded" and r2.json()["cleared"] is True
-    assert not wt.exists()
-    assert _git(git_repo, "branch", "--list", "agent/*") == ""
-    assert _git(git_repo, "branch", "--list", "other-branch") == ""
+    assert r2.json()["status"] == "conflict" and r2.json()["cleared"] is False
+    assert "记录分支 agent/b13face / 实际检出分支 other-branch" in r2.json()["detail"]
+    assert wt.exists()
+    assert _git(git_repo, "branch", "--list", "agent/*") != ""
+    assert _git(git_repo, "branch", "--list", "other-branch") != ""
+    r3 = client.post(f"/api/tasks/{task.task_id}/worktree", json={"action": "discard"})
+    assert r3.json()["status"] == "conflict" and r3.json()["detail"] == r2.json()["detail"]

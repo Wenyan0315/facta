@@ -34,8 +34,9 @@ from facta.memory.store import Session, SessionStore
 from facta.memory.todos import TodoStore
 from facta.orchestrator.agent import Agent
 from facta.orchestrator.assemble import AppContext, ensure_persona
-from facta.orchestrator.task import TASK_DONE, TASK_FAILED
+from facta.orchestrator.task import TASK_DONE, TASK_FAILED, TaskStore
 from facta.paths import WORKSPACE_ROOT
+from facta.server import app as app_mod
 from facta.server.app import create_app
 from facta.tools.registry import ToolRegistry
 from facta.tools.worktree import (
@@ -419,12 +420,16 @@ def _make_repo(path: Path, base: str = "base.py") -> Path:
 def test_m8_repeat_merge_applies_once(repo):
     client, tid, status = _start_task(_write_llm(), repo)
     assert status == TASK_DONE
-    d1 = client.post(f"/api/tasks/{tid}/worktree", json={"action": "merge"}).json()
+    # P0-2 迁移：merge 必带 candidate（确认版本入口）——先 GET 预览拿候选
+    d1 = client.post(
+        f"/api/tasks/{tid}/worktree",
+        json={"action": "merge", "candidate": client.get(f"/api/tasks/{tid}/worktree").json()["candidate"]},
+    ).json()
     assert d1["status"] == "merged" and d1["cleared"] is True
     count = _out(repo, "rev-list", "--count", "HEAD")
     assert (repo / "feat.py").exists()
 
-    # 重复点击/重发：返回原处置结果，不重复执行
+    # 重复点击/重发：返回原处置结果，不重复执行（幂等重放不要求 candidate）
     d2 = client.post(f"/api/tasks/{tid}/worktree", json={"action": "merge"}).json()
     assert d2["status"] == "merged" and d2["result"] == d1["result"]
     assert d2["detail"] == d1["detail"] and d2["cleared"] is True
@@ -449,11 +454,15 @@ def test_m9_candidate_changed_preview_stale(repo):
     d = client.get(f"/api/tasks/{tid}/worktree").json()
     assert d["verifications"] and d["verifications"][-1]["result"] == "passed"
 
-    # 预览① 请求带过期候选 → 409 要求重新核验
+    # 预览① 请求带过期候选 → 409（P0-2 判据升级：指纹级含目标移动）
     r = client.post(
         f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": "stale-stale"}
     )
-    assert r.status_code == 409 and "重新核验" in r.json()["detail"]
+    assert r.status_code == 409
+    assert "候选内容或目标已变化" in r.json()["detail"] and "重新生成预览" in r.json()["detail"]
+    # 缺省 candidate 同样 409：确认版本入口，不做隐式放行（spec 分歧 2）
+    r0 = client.post(f"/api/tasks/{tid}/worktree", json={"action": "merge"})
+    assert r0.status_code == 409 and "请先获取预览并确认版本" in r0.json()["detail"]
     # 预览② 验证后改动发生变化（最近验证候选 ≠ 当前候选）→ 同样 409
     r2 = client.post(
         f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": d["candidate"]}
@@ -494,6 +503,7 @@ def test_m11_cleanup_failure_separate_retry(repo, monkeypatch):
 
     client, tid, status = _start_task(_write_llm(), repo)
     assert status == TASK_DONE
+    preview = client.get(f"/api/tasks/{tid}/worktree").json()   # P0-2：merge 先 GET 预览拿 candidate
     orig = wt_mod._git
 
     def flaky(*args, **kwargs):
@@ -502,7 +512,9 @@ def test_m11_cleanup_failure_separate_retry(repo, monkeypatch):
         return orig(*args, **kwargs)
 
     monkeypatch.setattr(wt_mod, "_git", flaky)
-    d1 = client.post(f"/api/tasks/{tid}/worktree", json={"action": "merge"}).json()
+    d1 = client.post(
+        f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": preview["candidate"]}
+    ).json()
     assert d1["status"] == "merged" and d1["cleared"] is False
     assert "清理失败" in d1["detail"]
     assert client.get(f"/api/tasks/{tid}").json()["merge_status"] == "merged"
@@ -520,7 +532,10 @@ def test_m11_cleanup_failure_separate_retry(repo, monkeypatch):
 def test_m12_disposition_replay_only_applies_once(repo):
     client, tid, status = _start_task(_write_llm(), repo)
     assert status == TASK_DONE
-    d1 = client.post(f"/api/tasks/{tid}/worktree", json={"action": "merge"}).json()
+    d1 = client.post(
+        f"/api/tasks/{tid}/worktree",
+        json={"action": "merge", "candidate": client.get(f"/api/tasks/{tid}/worktree").json()["candidate"]},
+    ).json()
     assert d1["status"] == "merged"
     count = _out(repo, "rev-list", "--count", "HEAD")
     disp_id = client.get(f"/api/tasks/{tid}").json()["disposition"]["id"]
@@ -634,7 +649,12 @@ def test_e2_two_repos_parallel_full_chain(tmp_path, monkeypatch):
             ).json()["task_id"]
             status = _wait_task(client, tid)
             branch = client.get(f"/api/tasks/{tid}").json()["worktree_branch"]
-            resp = client.post(f"/api/tasks/{tid}/worktree", json={"action": "merge"})
+            # P0-2：merge 必带 candidate——先 GET 预览拿候选
+            preview = client.get(f"/api/tasks/{tid}/worktree").json()
+            resp = client.post(
+                f"/api/tasks/{tid}/worktree",
+                json={"action": "merge", "candidate": preview["candidate"]},
+            )
             results[key] = (status, branch, resp.json(), mine, repo, other)
         except Exception as exc:  # noqa: BLE001 —— 线程里的失败要带出来
             results[key] = exc
@@ -660,7 +680,10 @@ def test_e2_two_repos_parallel_full_chain(tmp_path, monkeypatch):
 def test_e3_restart_replays_disposition(repo):
     client, tid, status = _start_task(_write_llm(), repo)
     assert status == TASK_DONE
-    d1 = client.post(f"/api/tasks/{tid}/worktree", json={"action": "merge"}).json()
+    d1 = client.post(
+        f"/api/tasks/{tid}/worktree",
+        json={"action": "merge", "candidate": client.get(f"/api/tasks/{tid}/worktree").json()["candidate"]},
+    ).json()
     assert d1["status"] == "merged"
     count = _out(repo, "rev-list", "--count", "HEAD")
 
@@ -674,4 +697,174 @@ def test_e3_restart_replays_disposition(repo):
     view = client2.get(f"/api/tasks/{tid}").json()
     assert view["disposition"]["id"] == client.get(f"/api/tasks/{tid}").json()["disposition"]["id"]
     assert view["merge_status"] == "merged" and view["merge_commit"]
+
+
+# ---------- R1-R6：P0 复审修复回归（P0-1 分支归属 / P0-2 候选指纹绑定）----------
+
+
+def test_r1_discard_conflict_preserves_independent_branch(repo):
+    # R1（P0-1）：worktree 切独立分支并提交 → 丢弃返回 conflict；独立分支引用、
+    # 提交、worktree 内容全保留；记录分支也保留（任何情况下不得删除非记录分支）
+    client, tid, status = _start_task(_write_llm(), repo)
+    assert status == TASK_DONE
+    view = client.get(f"/api/tasks/{tid}").json()
+    recorded, wt = view["worktree_branch"], Path(view["worktree"])
+    _out(wt, "checkout", "-q", "-b", "indep")
+    (wt / "indep.py").write_text("keep\n", encoding="utf-8")
+    _commit_in(wt, "indep: 独立分支提交")
+
+    d = client.post(f"/api/tasks/{tid}/worktree", json={"action": "discard"}).json()
+    assert d["status"] == "conflict" and d["cleared"] is False
+    assert f"记录分支 {recorded} / 实际检出分支 indep" in d["detail"]   # detail 列记录/实际分支
+    # 零删除：独立分支引用、提交、worktree 内容、记录分支全保留
+    assert "indep" in _out(repo, "branch", "--list")
+    assert recorded in _out(repo, "branch", "--list")
+    assert "indep: 独立分支提交" in _out(wt, "log", "--oneline")
+    assert (wt / "indep.py").read_text(encoding="utf-8") == "keep\n"
+    # 幂等一致：重复丢弃返回同一 conflict
+    d2 = client.post(f"/api/tasks/{tid}/worktree", json={"action": "discard"}).json()
+    assert d2["status"] == d["status"] and d2["detail"] == d["detail"] and d2["cleared"] is False
+
+
+def test_r2_discard_owned_zero_residue_idempotent(repo):
+    # R2（P0-1）：归属明确的丢弃正常零残留；重复丢弃返回一致结果（幂等）
+    client, tid, status = _start_task(_write_llm(), repo)
+    assert status == TASK_DONE
+    view = client.get(f"/api/tasks/{tid}").json()
+    branch, wt = view["worktree_branch"], Path(view["worktree"])
+
+    d = client.post(f"/api/tasks/{tid}/worktree", json={"action": "discard"}).json()
+    assert d["status"] == "discarded" and d["cleared"] is True
+    assert not wt.exists()                                  # 目录零残留
+    assert _out(repo, "branch", "--list", branch) == ""     # 记录分支零残留
+    d2 = client.post(f"/api/tasks/{tid}/worktree", json={"action": "discard"}).json()
+    assert d2["status"] == "discarded" and d2["detail"] == d["detail"] and d2["cleared"] is True
+
+
+def test_r3_cleanup_conflict_keeps_scene(repo, monkeypatch):
+    # R3（P0-1）：自动清理/清理重试在归属冲突时不清、不删、如实报
+    from facta.tools import worktree as wt_mod
+
+    # 场景一：自动清理（worker 收口同款入口）——归属冲突 → 不清不删 + 如实报
+    client, tid, status = _start_task(_write_llm(), repo)
+    assert status == TASK_DONE
+    view = client.get(f"/api/tasks/{tid}").json()
+    recorded, wt = view["worktree_branch"], Path(view["worktree"])
+    _out(wt, "checkout", "-q", "-b", "indep")
+    (wt / "indep.py").write_text("keep\n", encoding="utf-8")
+    _commit_in(wt, "indep: 独立分支提交")
+
+    tasks = TaskStore()
+    app_mod._task_sandbox_closeout(tasks, tasks.get(tid), wt)
+    task = tasks.get(tid)
+    assert "现场保留待人工裁决" in task.blocked_reason       # 如实报
+    assert task.worktree == str(wt) and wt.exists()          # 不清不删
+    assert recorded in _out(repo, "branch", "--list") and "indep" in _out(repo, "branch", "--list")
+
+    # 场景二：merged 后清理重试路径同规——冲突不清不删、如实报
+    client2, tid2, status2 = _start_task(_write_llm("throw.py"), repo)
+    assert status2 == TASK_DONE
+    preview = client2.get(f"/api/tasks/{tid2}/worktree").json()
+    orig = wt_mod._git
+    box = {"fail_remove": True}
+
+    def flaky(*args, **kwargs):
+        if box["fail_remove"] and args[:2] == ("worktree", "remove"):
+            return 1, "simulated cleanup failure"
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(wt_mod, "_git", flaky)
+    d1 = client2.post(
+        f"/api/tasks/{tid2}/worktree", json={"action": "merge", "candidate": preview["candidate"]}
+    ).json()
+    box["fail_remove"] = False
+    assert d1["status"] == "merged" and d1["cleared"] is False   # 前提：清理未完成
+    view2 = client2.get(f"/api/tasks/{tid2}").json()
+    recorded2, wt2 = view2["worktree_branch"], Path(view2["worktree"])
+    _out(wt2, "checkout", "-q", "-b", "indep2")
+    (wt2 / "indep2.py").write_text("keep\n", encoding="utf-8")
+    _commit_in(wt2, "indep2: 独立分支提交")
+
+    d2 = client2.post(f"/api/tasks/{tid2}/worktree", json={"action": "merge"}).json()
+    assert d2["cleared"] is False and "现场保留待人工裁决" in d2["detail"]   # 清理重试如实报
+    assert wt2.exists() and "indep2" in _out(repo, "branch", "--list")      # 不清不删
+    assert recorded2 in _out(repo, "branch", "--list")
+    assert "indep2: 独立分支提交" in _out(wt2, "log", "--oneline")
+
+
+def test_r4_untracked_content_change_invalidates_candidate(repo):
+    # R4（P0-2）：同名未跟踪文件改内容 → 旧 candidate 的 merge 409；目标与候选
+    # 保持可用；重新获取预览并批准后，合入内容与新预览一致（内容级断言）
+    client, tid, status = _start_task(_write_llm("feat.py", "v1\n"), repo)
+    assert status == TASK_DONE
+    d1 = client.get(f"/api/tasks/{tid}/worktree").json()
+    assert "v1" in d1["segments"]["untracked"]
+    wt = Path(client.get(f"/api/tasks/{tid}").json()["worktree"])
+    (wt / "feat.py").write_text("v2\n", encoding="utf-8")   # 同名未跟踪文件改内容（旧指纹不感知）
+
+    r = client.post(
+        f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": d1["candidate"]}
+    )
+    assert r.status_code == 409 and "候选内容或目标已变化" in r.json()["detail"]
+    assert not (repo / "feat.py").exists()                          # 目标保持可用（未合入不动）
+    d2 = client.get(f"/api/tasks/{tid}/worktree").json()
+    assert d2["candidate"] and d2["candidate"] != d1["candidate"]   # 候选保持可用且指纹已换
+    assert "v2" in d2["segments"]["untracked"]                      # 新预览展示实际内容
+    r2 = client.post(
+        f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": d2["candidate"]}
+    )
+    assert r2.json()["status"] == "merged"
+    assert (repo / "feat.py").read_text(encoding="utf-8") == "v2\n"   # 合入内容与新预览一致
+
+
+def test_r5_staged_content_replace_invalidates_candidate(repo):
+    # R5（P0-2）：替换已暂存内容 → 旧 candidate 的 merge 409；重新预览批准后
+    # 合入内容与新预览一致（内容级断言）
+    client, tid, status = _start_task(_write_llm("base.py", "x = 2\n"), repo)
+    assert status == TASK_DONE
+    wt = Path(client.get(f"/api/tasks/{tid}").json()["worktree"])
+    _out(wt, "add", "base.py")                                  # 全部进已暂存段
+    d1 = client.get(f"/api/tasks/{tid}/worktree").json()
+    assert "x = 2" in d1["segments"]["staged"] and not d1["segments"]["unstaged"]
+    (wt / "base.py").write_text("x = 3\n", encoding="utf-8")
+    _out(wt, "add", "base.py")                                  # 替换已暂存内容（旧指纹不感知）
+
+    r = client.post(
+        f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": d1["candidate"]}
+    )
+    assert r.status_code == 409 and "候选内容或目标已变化" in r.json()["detail"]
+    assert (repo / "base.py").read_text(encoding="utf-8") == "x = 1\n"   # 目标保持可用
+    d2 = client.get(f"/api/tasks/{tid}/worktree").json()
+    assert d2["candidate"] != d1["candidate"] and "x = 3" in d2["segments"]["staged"]
+    r2 = client.post(
+        f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": d2["candidate"]}
+    )
+    assert r2.json()["status"] == "merged"
+    assert (repo / "base.py").read_text(encoding="utf-8") == "x = 3\n"   # 合入内容与新预览一致
+
+
+def test_r6_target_moved_invalidates_candidate(repo):
+    # R6（P0-2）：目标分支前进 → 旧 candidate 的 merge 409；目标与候选保持可用；
+    # 重新获取预览并批准后，合入内容与新预览一致（内容级断言）
+    client, tid, status = _start_task(_write_llm(), repo)
+    assert status == TASK_DONE
+    d1 = client.get(f"/api/tasks/{tid}/worktree").json()
+    (repo / "other.py").write_text("other\n", encoding="utf-8")
+    _commit_in(repo, "target: 目标前进")                        # 目标移动（旧指纹不感知目标版本）
+
+    r = client.post(
+        f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": d1["candidate"]}
+    )
+    assert r.status_code == 409 and "候选内容或目标已变化" in r.json()["detail"]
+    assert not (repo / "feat.py").exists()                       # 目标保持可用（未合入不动）
+    d2 = client.get(f"/api/tasks/{tid}/worktree").json()
+    assert d2["candidate"] != d1["candidate"]                    # 目标移动即换指纹
+    assert d2["target_moved"] is True
+    assert "print('feat')" in d2["segments"]["untracked"]        # 新预览展示实际内容
+    r2 = client.post(
+        f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": d2["candidate"]}
+    )
+    assert r2.json()["status"] == "merged"
+    assert (repo / "feat.py").read_text(encoding="utf-8") == "print('feat')\n"   # 合入内容与新预览一致
+    assert (repo / "other.py").read_text(encoding="utf-8") == "other\n"          # 目标前进产物不受影响
 

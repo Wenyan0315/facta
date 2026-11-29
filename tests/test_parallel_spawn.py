@@ -11,7 +11,14 @@ import json
 import threading
 import time
 
+from facta.core.gateway import GatewayConfig, RobustLLM
 from facta.core.llm import LLM
+from facta.core.telemetry import (
+    CallLedger,
+    UsageLedger,
+    attribution,
+    budget_scope,
+)
 from facta.core.types import Message
 from facta.memory.store import Session
 from facta.orchestrator.agent import Agent
@@ -256,3 +263,62 @@ def test_fanout_blocked_entry_does_not_stall_siblings():
     assert "3 件，2 完成、1 未完成" in out
     assert "完成[甲]" in out and "完成[乙]" in out
     assert elapsed < 0.5, f"耗时 {elapsed:.2f}s，兄弟条目疑似未并行（串行应 ≈0.6s）"
+
+
+# ---------- P1 预算闸双注入 R10-R11（Spec 四，落点本文件：回归点= fan-out 线程边界） ----------
+
+
+class CountingLLM(LLM):
+    """计数假模型：generate 每被调一次记一笔——「下游请求数」的观测真源。"""
+
+    name = "counting"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def generate(self, messages, tools=None) -> Message:
+        self.calls += 1
+        task = next((m.content for m in reversed(messages) if m.role == "user"), "?")
+        return Message(role="assistant", content=f"完成[{task}]")
+
+
+def _budgeted(inner: LLM, calls: CallLedger) -> RobustLLM:
+    """生产同构的调用链：预算闸只在网关（RobustLLM）发起前判——假模型直连测不出闸。"""
+    return RobustLLM(inner, UsageLedger(), GatewayConfig(retries=0, cache=False), call_ledger=calls)
+
+
+def test_r10_fanout_inherits_exhausted_budget():
+    # R10：父任务预算耗尽 → fan-out 子任务零下游调用，子任务结论如实含「预算」
+    # （修复前线程边界丢闸默认放行：子任务照打下游、结论装作正常完成）
+    inner = CountingLLM()
+    calls = CallLedger()
+    llm = _budgeted(inner, calls)
+
+    def guard() -> str | None:
+        return "预算耗尽（budget_exhausted）：已花费 0.1000 ≥ 预算 0.10"
+
+    with attribution("task-a", "run-1"), budget_scope(guard):
+        out = fan_out_subagents(["甲", "乙"], llm=llm, registry=ToolRegistry())
+
+    assert inner.calls == 0        # 下游 LLM.generate 调用数 0（发起前被拦）
+    assert calls.entries == []     # 被拦调用零记账（不发起不记账）
+    assert "预算" in out            # 子任务结论如实含「预算」
+
+
+def test_r11_fanout_budget_ok_attributes_billing():
+    # R11：额度充足 → 子任务正常执行，账单逐笔归到 (task_id, run_id)
+    inner = CountingLLM()
+    calls = CallLedger()
+    llm = _budgeted(inner, calls)
+
+    def guard() -> str | None:
+        return None   # 额度充足，放行
+
+    with attribution("task-a", "run-1"), budget_scope(guard):
+        out = fan_out_subagents(["甲", "乙"], llm=llm, registry=ToolRegistry())
+
+    assert inner.calls == 2                       # 两件子任务各一次下游调用
+    assert "完成[甲]" in out and "完成[乙]" in out  # 正常执行出结论
+    entries = calls.entries_for("task-a")
+    assert len(entries) == 2
+    assert all(e.run_id == "run-1" for e in entries)   # 归因不因线程边界丢失

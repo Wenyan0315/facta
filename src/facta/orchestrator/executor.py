@@ -9,6 +9,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
+from facta.core.telemetry import (
+    attribution,
+    budget_scope,
+    current_attribution,
+    current_budget_guard,
+)
 from facta.core.types import Message
 from facta.memory.compressor import trim_incomplete_round
 from facta.memory.plan import PlanBoard
@@ -88,19 +94,23 @@ def _run_parallel(
     emit 侧的序号原子性由 RunStore 的锁保证（共享收口点，一处修）。
 
     082 ①：should_cancel 一并下发——子 agent 的取消透传进子 run_turn。
+
+    P1 双注入（Spec 4）：提交侧（父线程）捕获归因与预算闸，worker 侧成对
+    注入——contextvar 不随线程池传播，只转归因不转预算闸 = 并行工具越过
+    父任务预算闸照打下游（复审 P1 根因）。
     """
-    with ThreadPoolExecutor(max_workers=len(tool_calls)) as ex:
-        futures = [
-            ex.submit(
-                agent.execute,
-                tc["name"],
-                tc["arguments"],
-                confirm=on_confirm,
-                on_event=on_event,
-                should_cancel=should_cancel,
+    attr = current_attribution()
+    guard = current_budget_guard()
+
+    def _one(tc: dict) -> str:
+        with attribution(*attr), budget_scope(guard):
+            return agent.execute(
+                tc["name"], tc["arguments"],
+                confirm=on_confirm, on_event=on_event, should_cancel=should_cancel,
             )
-            for tc in tool_calls
-        ]
+
+    with ThreadPoolExecutor(max_workers=len(tool_calls)) as ex:
+        futures = [ex.submit(_one, tc) for tc in tool_calls]
         results: list[str] = []
         for f in futures:
             try:

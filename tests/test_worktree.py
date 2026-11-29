@@ -327,7 +327,11 @@ def test_task_sandbox_isolation_and_explicit_merge(git_repo):
     changes = client.get(f"/api/tasks/{tid}/worktree").json()["changes"]
     assert "feat.py" in changes
 
-    resp = client.post(f"/api/tasks/{tid}/worktree", json={"action": "merge"})
+    # 显式 merge 收口（P0-2：merge 必带 candidate——先 GET 预览拿候选）
+    preview = client.get(f"/api/tasks/{tid}/worktree").json()
+    resp = client.post(
+        f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": preview["candidate"]}
+    )
     assert resp.status_code == 200 and resp.json()["cleared"]
     assert (git_repo / "feat.py").exists()          # 显式合并后才进主树
     assert client.get(f"/api/tasks/{tid}").json()["worktree"] == ""
