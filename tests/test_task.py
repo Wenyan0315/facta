@@ -7,6 +7,7 @@
 import time
 
 from facta.core.telemetry import UsageLedger
+from facta.core.types import Message
 from facta.memory.store import Session
 from facta.orchestrator.task import (
     PLAN_SKIPPED_LIMIT,
@@ -337,6 +338,29 @@ def test_gate_unlocks_after_resume_revises_plan(monkeypatch):
     )
     s.plan.update_step(1, "done", "补做完成")
     s.plan.update_step(2, "done", "补做完成")
+    assert _task_verdict(task, _run(), s) is None
+    assert task.status == TASK_DONE
+
+
+def _session_with_reply(text: str) -> Session:
+    s = Session()
+    s.messages.append(Message(role="user", content="目标"))
+    s.messages.append(Message(role="assistant", content=text))
+    return s
+
+
+def test_awaiting_user_confirmation_goes_waiting_steer():
+    """模型明说「说一声我就继续」时任务其实是待用户决定，不能落 done。"""
+    task = Task(task_id="t1", goal="g")
+    s = _session_with_reply("第一步已完成：输出 42。下一步写 NOTES.md，说一声我就继续。")
+    assert _task_verdict(task, _run(), s) is None
+    assert task.status == TASK_WAITING_STEER
+
+
+def test_polite_closing_without_confirmation_still_done():
+    # 普通客套结尾不是「等你确认」，照常 done，避免把完成态误判成待继续
+    task = Task(task_id="t1", goal="g")
+    s = _session_with_reply("已完成。如需更多帮助，请告诉我。")
     assert _task_verdict(task, _run(), s) is None
     assert task.status == TASK_DONE
 

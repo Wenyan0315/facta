@@ -1199,6 +1199,27 @@ def _acceptance_verdict(task: Task, workspace: Path | None) -> str | None:
     return None
 
 
+_AWAIT_USER_RE = re.compile(
+    r"说一声我就继续|需要我继续|是否继续|要我继续|请确认后继续|等你确认|确认后我就继续"
+)
+
+
+def _awaits_user_confirmation(session: Session | None) -> bool:
+    """末条非空 assistant 回答是否明确在等用户说继续。
+
+    无计划的委派按「一发即 done」处理；但模型若以「说一声我就继续」收尾，
+    任务实际处于待用户决定，落 done 会失去任务级继续入口（真实验收
+    5cc3a0e7… 实测）。只认显式短语，普通客套结尾不误判。
+    """
+    if session is None:
+        return False
+    for msg in reversed(session.messages):
+        content = (msg.content or "").strip()
+        if msg.role == "assistant" and content:
+            return bool(_AWAIT_USER_RE.search(content))
+    return False
+
+
 def _task_verdict(
     task: Task, run: Run, session: Session | None, workspace: Path | None = None,
 ) -> str | None:
@@ -1234,6 +1255,11 @@ def _task_verdict(
         # resume 后模型修订计划（skipped 改回 pending/done 或新建计划），再次
         # 判定过闸才落 done
         if session is not None and _is_task_done(session) and _plan_skipped_over_limit(session):
+            task.status = TASK_WAITING_STEER
+            return None
+        # 模型明确在等用户确认（「说一声我就继续」）→ 待继续，不落 done：
+        # 否则任务级继续入口消失，用户只能另起任务（真实验收 5cc3a0e7…）
+        if _awaits_user_confirmation(session):
             task.status = TASK_WAITING_STEER
             return None
         # done 自数判据（评审问题 4）：全 done/skipped 才 done
