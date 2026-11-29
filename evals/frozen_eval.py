@@ -94,7 +94,7 @@ from evals.baseline_agent import MAX_STEPS
 from evals.baseline_agent import run_scenario as run_baseline
 from facta.core.audit import AuditLog
 from facta.core.llm import get_llm
-from facta.core.telemetry import UsageLedger
+from facta.core.telemetry import CallLedger, UsageLedger
 from facta.core.types import Message
 from facta.evalkit import parse_judge_json
 from facta.memory.store import Session
@@ -210,13 +210,40 @@ def _run_child(state: ChildState) -> int:
     return 0
 
 
-def _ledger_fields(ledger: UsageLedger) -> dict:
+def _ledger_fields(ledger: UsageLedger, calls: CallLedger | None = None) -> dict:
+    """导出累计尺 + 明细账读数（R1）：缓存命中率 / 耗时 / 推理 token 留在
+    同一份结果 JSON 里，样本少时看原始值，不做显著性包装。
+
+    reasoning_tokens：有任一调用返回才给合计，全缺失给 None（不把缺失写成
+    0）；reasoning_missing_calls 是「有 usage 但供应商没返回细分」的笔数，
+    让人分得清「没消耗」与「没上报」。
+    """
+    prefix_total = ledger.prompt_cache_hit_tokens + ledger.prompt_cache_miss_tokens
+    reasoning_total = 0
+    reasoning_missing = 0
+    reasoning_seen = False
+    for entry in (calls.entries if calls is not None else []):
+        if entry.usage is None:
+            continue
+        value = entry.usage.get("reasoning_tokens")
+        if value is None:
+            reasoning_missing += 1
+        else:
+            reasoning_seen = True
+            reasoning_total += int(value)
     return {
         "llm_calls": ledger.llm_calls,
         "tokens_in": ledger.tokens_in,
         "tokens_out": ledger.tokens_out,
         "cost": round(ledger.llm_cost, 6),
         "embed_cost": round(ledger.embed_cost, 6),
+        "llm_seconds": round(ledger.llm_seconds, 3),
+        "prefix_hit_rate": (
+            round(ledger.prompt_cache_hit_tokens / prefix_total, 4)
+            if prefix_total else None
+        ),
+        "reasoning_tokens": reasoning_total if reasoning_seen else None,
+        "reasoning_missing_calls": reasoning_missing,
     }
 
 
@@ -288,7 +315,9 @@ def _full_arm(state: ChildState) -> dict:
 
     return {
         "status": status, "answer": answer, "answers": answers, "error": error,
-        "confirms": confirms, "tools": tools, **_ledger_fields(ctx.ledger),
+        "confirms": confirms, "tools": tools,
+        # 测试替身 ctx 可能没有明细账：拿不到就退化为只有累计尺读数
+        **_ledger_fields(ctx.ledger, getattr(ctx, "call_ledger", None)),
     }
 
 
@@ -304,8 +333,10 @@ def _bash_arm(state: ChildState) -> dict:
     工具调用历史不回放——基线臂本来也没有跨轮上下文，这已是它的形态上限。
     """
     ledger = UsageLedger()
+    calls = CallLedger()   # R1：基线臂同样导出推理 token/缓存读数
     # with_mock_fallback=False：基线臂挂了要大声抛，不静默降级成 mock 分数
-    llm = get_llm(state.provider, ledger=ledger, with_mock_fallback=False)
+    llm = get_llm(state.provider, ledger=ledger, with_mock_fallback=False,
+                  call_ledger=calls)
     prior: list[str] = []
     answers: list[str] = []
     commands: list[str] = []
@@ -334,7 +365,7 @@ def _bash_arm(state: ChildState) -> dict:
         # 会把「无法验证」当成「没做」——那是仪器缺陷，不是能力缺陷（实测踩过）
         "confirms": [],
         "tools": [f"bash: {c[:120]}" for c in commands],
-        **_ledger_fields(ledger),
+        **_ledger_fields(ledger, calls),
     }
 
 
@@ -792,6 +823,11 @@ def run_scenario(scenario: dict, provider: str, judge, skip_judge: bool, keep: b
                 "llm_calls": child.get("llm_calls"),
                 "tokens_in": child.get("tokens_in"), "tokens_out": child.get("tokens_out"),
                 "cost": child.get("cost"), "embed_cost": child.get("embed_cost"),
+                # R1：缓存命中率 / 模型耗时 / 推理 token 与缺失笔数同源导出
+                "llm_seconds": child.get("llm_seconds"),
+                "prefix_hit_rate": child.get("prefix_hit_rate"),
+                "reasoning_tokens": child.get("reasoning_tokens"),
+                "reasoning_missing_calls": child.get("reasoning_missing_calls"),
                 "answer": answer[:2000],
             })
             if dirty:
@@ -916,6 +952,9 @@ def main(argv: list[str] | None = None) -> int:
     total_cost = sum(float(r.get("cost") or 0) for r in results)
     total_secs = sum(float(r.get("seconds") or 0) for r in results)
     interventions = sum(int(r.get("confirms") or 0) for r in results)
+    total_llm_secs = sum(float(r.get("llm_seconds") or 0) for r in results)
+    # R1：单通过任务成本——passed=0 时无定义，给 None（不制造「0 元」假象）
+    cost_per_passed = round(total_cost / passed, 6) if passed else None
     quality = f"{sum(scored) / len(scored):.2f}/5（{len(scored)} 条有分）" if scored else "未评"
     arm = {"bash": "bash-only 基线", "nomem": "无记忆臂",
            "no_scope": "无范围闸臂"}.get(mode, "完整装配")
@@ -924,6 +963,8 @@ def main(argv: list[str] | None = None) -> int:
         f"（完成率 {passed / len(results):.0%}）；"
         f"质量均分 {quality}；"
         f"人工介入 {interventions} 次；耗时 {total_secs:.0f}s；被测成本 ¥{total_cost:.4f}"
+        f"；模型耗时 {total_llm_secs:.0f}s；单通过成本 "
+        f"{f'¥{cost_per_passed:.4f}' if cost_per_passed is not None else '未达（无通过）'}"
     )
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -936,6 +977,8 @@ def main(argv: list[str] | None = None) -> int:
         "passed": passed, "total": len(results),
         "quality_avg": round(sum(scored) / len(scored), 3) if scored else None,
         "cost": round(total_cost, 6), "seconds": round(total_secs, 1),
+        "llm_seconds": round(total_llm_secs, 1),
+        "cost_per_passed_task": cost_per_passed,
         "confirms": interventions, "results": results,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"结果落盘：{out}")

@@ -599,6 +599,9 @@ class _FakeCtx:
         self.ledger = type("L", (), {
             "llm_calls": 1, "tokens_in": 1, "tokens_out": 1,
             "llm_cost": 0.01, "embed_cost": 0.0,
+            # R1 导出读数：假账本也要满足 UsageLedger 的新字段契约
+            "llm_seconds": 1.0,
+            "prompt_cache_hit_tokens": 0, "prompt_cache_miss_tokens": 0,
         })()
 
     def save(self, sid: str, session) -> None:

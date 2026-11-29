@@ -14,10 +14,12 @@ LLM 与 embedding 共用一本账（全局一个实例），
 误差量级 = 并发度，可接受。真要精确账目得上进程外聚合，那是多进程演进的事。
 """
 
+from __future__ import annotations
+
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
-from dataclasses import dataclass
+from contextvars import ContextVar, Token
+from dataclasses import dataclass, field
 
 # ---- 逐笔归因与预算闸（Spec 4）：执行链在调用点注入，网关不感知任务 ----
 #
@@ -62,6 +64,40 @@ def extra_flags(*flags: str) -> Iterator[None]:
 
 def current_extra_flags() -> tuple[str, ...]:
     return _EXTRA_FLAGS.get()
+
+
+# R1 逐调用 trace：调用用途（main/summary/delivery_review/router/subagent/other）。
+# 与归因/标记同为执行上下文：调用方在合适边界设置，网关记账时读取——
+# 不给 LLM 接口加参数，所有既有实现与调用点零改动。默认 other 而非 main：
+# 标题生成、记忆整理等内部调用不该被误算成主循环。
+_PURPOSE: ContextVar[str] = ContextVar("facta_call_purpose", default="other")
+
+
+@contextmanager
+def call_purpose(purpose: str) -> Iterator[None]:
+    """在作用域内把模型调用用途标成 purpose（嵌套时内层覆盖外层）。"""
+    token = _PURPOSE.set(purpose)
+    try:
+        yield
+    finally:
+        _PURPOSE.reset(token)
+
+
+def set_call_purpose(purpose: str) -> Token[str]:
+    """逐函数设置用途并返回复位 token（`run_turn` 这种整段包裹的场景用）。
+
+    调用方必须在 finally 里 `reset_call_purpose(token)`——否则异常路径会把
+    用途泄漏给后续调用（contextvar 复用的经典坑）。
+    """
+    return _PURPOSE.set(purpose)
+
+
+def reset_call_purpose(token: Token[str]) -> None:
+    _PURPOSE.reset(token)
+
+
+def current_call_purpose() -> str:
+    return _PURPOSE.get()
 
 
 @contextmanager
@@ -178,6 +214,30 @@ class UsageLedger:
 
 
 @dataclass
+class Timing:
+    """单次下游尝试的时延（R1）。非流式只有 elapsed；TTFT/decode 仅真流式。"""
+
+    elapsed_ms: int | None = None
+    ttft_ms: int | None = None
+    decode_ms: int | None = None
+
+
+@dataclass
+class CallContext:
+    """请求构成的估算读数（R1）：只存计数，不存正文/参数原文。
+
+    components_chars 是字符数估算（分段定位成本热点），总 Prompt Token
+    仍以供应商 usage 为准；measurement 字段把这个边界写死在数据里。
+    """
+
+    message_count: int = 0
+    tool_count: int = 0
+    serialized_bytes: int = 0
+    components_chars: dict[str, int] = field(default_factory=dict)
+    measurement: str = "estimated_chars_and_serialized_bytes"
+
+
+@dataclass
 class CallEntry:
     """一笔下游模型尝试的明细记录；重试逐尝试成笔（retry 标记），缓存命中
     另记 0 成本留痕笔（attempts=0，不进 verify 恒等式）。
@@ -190,6 +250,11 @@ class CallEntry:
     调用——快照差窗口的双记由逐笔真值取代。flags：retry/cache_hit/fallback；
     cost_class：confirmed（返回用量且有价目）/ estimated（有用量无价目，成本
     待估不冒充）/ missing（usage=None 不虚构）。
+
+    R1 加法字段（全部有缺省，旧构造不受影响）：purpose/model 标明「谁发的、
+    哪个模型」；timing 是本次尝试时延（不含前序重试的退避）；context 是
+    请求构成的字符/字节估算；parent_call_id/step_ref/subtask_id 本期预留
+    （子任务稳定身份随 R5 Durable Subtask 引入，先建字段不填假值）。
     """
 
     call_id: str
@@ -203,6 +268,13 @@ class CallEntry:
     flags: tuple[str, ...] = ()
     cost_class: str = ""
     cost: float = 0.0
+    purpose: str = "other"
+    model: str = ""
+    parent_call_id: str | None = None
+    step_ref: str | None = None
+    subtask_id: str | None = None
+    timing: Timing | None = None
+    context: CallContext | None = None
 
 
 class CallLedger:
@@ -252,22 +324,37 @@ class CallLedger:
         flags: tuple[str, ...] = (),
         cost_class: str = "",
         cost: float = 0.0,
+        purpose: str | None = None,
+        model: str = "",
+        timing: Timing | None = None,
+        context: CallContext | None = None,
     ) -> str:
         """落一笔，返回 call_id。production 自增；测试传固定 call_id 制造篡改场景。
 
         task_id/run_id 缺省取当前归因上下文（attribution）——网关不感知任务，
-        归因由执行链在调用点注入（Spec 4 2.1）。
+        归因由执行链在调用点注入（Spec 4 2.1）。purpose 缺省取当前调用用途
+        上下文（call_purpose），同样由执行链注入（R1）。
+
+        usage 有值时做一层副本规范化：补 reasoning_tokens=None 与
+        source="provider"——供应商没返回细分字段就标缺失，绝不填 0 冒充
+        「没有消耗」；usage=None 保持 None（失败/无响应体不猜测）。
         """
         if call_id is None:
             self._seq += 1
             call_id = f"c{self._seq:04d}"
         ctx_task, ctx_run = current_attribution()
+        if usage is not None:
+            usage = dict(usage)
+            usage.setdefault("reasoning_tokens", None)
+            usage.setdefault("source", "provider")
         self._entries.append(CallEntry(
             call_id, operation, attempts, usage, outcome,
             task_id=ctx_task if task_id is None else task_id,
             run_id=ctx_run if run_id is None else run_id,
             provider=provider or operation,
             flags=flags, cost_class=cost_class, cost=cost,
+            purpose=current_call_purpose() if purpose is None else purpose,
+            model=model, timing=timing, context=context,
         ))
         return call_id
 

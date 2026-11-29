@@ -332,6 +332,13 @@ class OpenAICompatibleLLM(LLM):
                 "prompt_cache_miss_tokens": getattr(
                     resp.usage, "prompt_cache_miss_tokens", None
                 ),
+                # R1：推理 token 只读透传（部分供应商无此细分 → None，
+                # 不估成 0；累计口径与价目不变）
+                "reasoning_tokens": getattr(
+                    getattr(resp.usage, "completion_tokens_details", None),
+                    "reasoning_tokens",
+                    None,
+                ),
             }
 
         # 模型"点菜"了：把 OpenAI 的对象结构转成我们的简化 dict 结构
@@ -411,6 +418,12 @@ class OpenAICompatibleLLM(LLM):
             ),
             "prompt_cache_miss_tokens": getattr(
                 chunk.usage, "prompt_cache_miss_tokens", None
+            ),
+            # R1：同非流式，缺失为 None（不填 0）
+            "reasoning_tokens": getattr(
+                getattr(chunk.usage, "completion_tokens_details", None),
+                "reasoning_tokens",
+                None,
             ),
         }
 

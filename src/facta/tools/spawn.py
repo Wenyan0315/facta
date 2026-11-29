@@ -352,6 +352,7 @@ def spawn_subagent(
         on_event=_sub_emitter(on_event, task),
         should_cancel=should_cancel,   # 082 ①：取消缝透传——子任务同主循环一样
         # 在协作式取消检查点上响应取消，不再只等主循环边界
+        purpose="subagent",   # R1：子 Agent 的调用单独归因（fan-out 同源）
     )
     conclusion = _conclusion_of(result, reply)
 

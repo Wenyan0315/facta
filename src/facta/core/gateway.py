@@ -25,7 +25,9 @@ from dataclasses import dataclass, replace
 from facta.core.llm import LLM, LLMUnavailableError, StreamChunk, merge_stream_chunks
 from facta.core.telemetry import (
     BudgetExceededError,
+    CallContext,
     CallLedger,
+    Timing,
     UsageLedger,
     budget_guard,
     current_extra_flags,
@@ -118,11 +120,15 @@ class RobustLLM(LLM):
             if cached is not None:
                 self._ledger.record_cache_hit()
                 # C4 留痕：0 成本笔（attempts=0 不进 verify 恒等式）——
-                # 「缓存省了多少钱」靠它说话
+                # 「缓存省了多少钱」靠它说话。R1：零时延但记录请求构成；
+                # 伪流没有真实首 Token，TTFT 留 None（记 0 会被读成网络飞快）
                 self._call_ledger.record(
                     self.name, 0, getattr(cached, "usage", None), "ok",
                     flags=current_extra_flags() + ("cache_hit",),
                     cost_class="confirmed", cost=0.0,
+                    model=self._model_name(),
+                    timing=Timing(elapsed_ms=0),
+                    context=self._context_of(messages, tools),
                 )
                 return replace(cached)
 
@@ -135,12 +141,16 @@ class RobustLLM(LLM):
             raise BudgetExceededError(reason)
 
         start = time.perf_counter()
+        # R1：请求构成与模型名一次算好——重试的请求逐字节相同，逐尝试笔复用
+        context = self._context_of(messages, tools)
+        model = self._model_name()
         error: Exception | None = None
         attempts = 0
         hold = self._call_ledger.begin_inflight(self._last_cost)  # 在飞估算暂扣
         try:
             for attempt in range(self._cfg.retries + 1):
                 attempts += 1  # 观测真源：下游尝试每发生一次记 1（不取自 usage）
+                attempt_start = time.perf_counter()   # 明细按尝试计时（不含退避）
                 try:
                     reply = self._inner.generate(messages, tools)
                 except Exception as exc:
@@ -149,6 +159,10 @@ class RobustLLM(LLM):
                         self.name, 1, None, "error",
                         flags=self._attempt_flags(attempt),
                         cost_class="missing", cost=0.0,
+                        model=model, context=context,
+                        timing=Timing(
+                            elapsed_ms=self._ms(time.perf_counter() - attempt_start)
+                        ),
                     )
                     # 不可重试（如 401/400）或重试已耗尽 → 奔最终失败
                     if not self._should_retry(exc) or attempt == self._cfg.retries:
@@ -161,7 +175,11 @@ class RobustLLM(LLM):
                     usage = getattr(reply, "usage", None)
                     cost = self._cost_of(reply)
                     self._ledger.record_llm(usage, cost, elapsed)
-                    self._record_ok(attempt, usage, cost)
+                    self._record_ok(
+                        attempt, usage, cost,
+                        Timing(elapsed_ms=self._ms(time.perf_counter() - attempt_start)),
+                        model, context,
+                    )
                     self._on_success()
                     if key is not None:
                         self._store(key, reply)
@@ -204,6 +222,9 @@ class RobustLLM(LLM):
                     self.name, 0, getattr(cached, "usage", None), "ok",
                     flags=current_extra_flags() + ("cache_hit",),
                     cost_class="confirmed", cost=0.0,
+                    model=self._model_name(),
+                    timing=Timing(elapsed_ms=0),
+                    context=self._context_of(messages, tools),
                 )
                 yield StreamChunk(
                     content=cached.content or "",
@@ -220,21 +241,30 @@ class RobustLLM(LLM):
             raise BudgetExceededError(reason)
 
         start = time.perf_counter()
+        context = self._context_of(messages, tools)
+        model = self._model_name()
         error: Exception | None = None
         attempts = 0
         hold = self._call_ledger.begin_inflight(self._last_cost)
         try:
             for attempt in range(self._cfg.retries + 1):
                 attempts += 1  # 观测真源：下游尝试每发生一次记 1（不取自 usage）
+                attempt_start = time.perf_counter()
                 try:
                     stream = self._inner.generate_stream(messages, tools)
                     first = next(stream)   # 惰性：真正的网络请求发生在这一行
+                    first_at = time.perf_counter()   # R1：TTFT 计时锚点
                 except Exception as exc:
                     error = exc
+                    # 首块之前失败：TTFT 缺失（None），不能拿总耗时冒充
                     self._call_ledger.record(
                         self.name, 1, None, "error",
                         flags=self._attempt_flags(attempt),
                         cost_class="missing", cost=0.0,
+                        model=model, context=context,
+                        timing=Timing(
+                            elapsed_ms=self._ms(time.perf_counter() - attempt_start)
+                        ),
                     )
                     if not self._should_retry(exc) or attempt == self._cfg.retries:
                         break
@@ -242,7 +272,10 @@ class RobustLLM(LLM):
                     if self._cfg.backoff:
                         time.sleep(self._cfg.backoff * (2 ** attempt))  # 指数退避
                 else:   # 第一块到手 → 立即锁死该候选
-                    yield from self._pump_locked(first, stream, attempt, start)
+                    yield from self._pump_locked(
+                        first, stream, attempt, start, attempt_start, first_at,
+                        model, context,
+                    )
                     return
 
             # 开场失败（一直没拿到第一块）：与 generate 相同的最终失败路径
@@ -334,11 +367,23 @@ class RobustLLM(LLM):
         return (("retry",) if attempt > 0 else ()) + current_extra_flags()
 
     def _pump_locked(
-        self, first: StreamChunk, stream: Iterator[StreamChunk], attempt: int, start: float
+        self,
+        first: StreamChunk,
+        stream: Iterator[StreamChunk],
+        attempt: int,
+        start: float,
+        attempt_start: float,
+        first_at: float,
+        model: str,
+        context: CallContext,
     ) -> Iterator[StreamChunk]:
         """锁死候选后的转发段（generate_stream 的 PLR0912 预算收容）：
-        途中抓 usage（末班车）→ 流耗尽记成功账；中途失败记失败账原样上抛。"""
+        途中抓 usage（末班车）→ 流耗尽记成功账；中途失败记失败账原样上抛。
+
+        R1：ttft 在首块到手时已定格；中途失败也保留「首 Token 前/后」的
+        现场，decode 取「总耗时 - TTFT」且钳 0。"""
         usage: dict | None = None
+        ttft_ms = self._ms(first_at - attempt_start)
         try:
             if first.usage:
                 usage = first.usage
@@ -350,25 +395,103 @@ class RobustLLM(LLM):
         except Exception:
             # 中途失败：字已外流，重试=重复说话，降级也一样——只能上抛
             self._ledger.record_llm_failure()
+            elapsed_ms = self._ms(time.perf_counter() - attempt_start)
             self._call_ledger.record(
                 self.name, 1, None, "error",
                 flags=self._attempt_flags(attempt),
                 cost_class="missing", cost=0.0,
+                model=model, context=context,
+                timing=Timing(
+                    elapsed_ms=elapsed_ms,
+                    ttft_ms=ttft_ms,
+                    decode_ms=max(0, elapsed_ms - ttft_ms),
+                ),
             )
             self._on_failure()
             raise
         # 流耗尽 = 调用成功：usage 记账 + 熔断复位 + 计时
         cost = self._cost_of_usage(usage)
+        elapsed_ms = self._ms(time.perf_counter() - attempt_start)
         self._ledger.record_llm(usage, cost, time.perf_counter() - start)
-        self._record_ok(attempt, usage, cost)
+        self._record_ok(
+            attempt, usage, cost,
+            Timing(
+                elapsed_ms=elapsed_ms,
+                ttft_ms=ttft_ms,
+                decode_ms=max(0, elapsed_ms - ttft_ms),
+            ),
+            model, context,
+        )
         self._on_success()
 
-    def _record_ok(self, attempt: int, usage: dict | None, cost: float) -> None:
+    def _record_ok(
+        self,
+        attempt: int,
+        usage: dict | None,
+        cost: float,
+        timing: Timing,
+        model: str,
+        context: CallContext,
+    ) -> None:
         self._last_cost = cost
         self._call_ledger.record(
             self.name, 1, usage, "ok",
             flags=self._attempt_flags(attempt),
             cost_class=self._cost_class(usage), cost=cost,
+            model=model, timing=timing, context=context,
+        )
+
+    # ---- R1 观测读数：实际模型 / 请求构成 / 毫秒换算 ----
+
+    def _model_name(self) -> str:
+        """实际发起调用的模型：真模型取内层 _model；假模型退回展示名。
+
+        fallback 后每个候选各穿自己的 RobustLLM，故这里天然是「实际应答的
+        那个候选」——不会把首选模型写到备选的结果上。
+        """
+        return getattr(self._inner, "_model", "") or self.name
+
+    @staticmethod
+    def _ms(seconds: float) -> int:
+        return round(seconds * 1000)
+
+    @staticmethod
+    def _context_of(messages: list[Message], tools: list[dict] | None) -> CallContext:
+        """请求构成估算（R1）：只数计数与字符，不复制正文/参数/完整 Schema。
+
+        分段口径见 docs/p1-spec-call-trace.md §4.2：最后一条消息归
+        current_input（无论角色），其余按 system / tool / user-assistant 归段，
+        不重复计数。serialized_bytes 与缓存键同构（role/content/tool_calls/
+        tool_call_id），工具 Schema 只在 components_chars.tool_schema 计字符。
+        """
+        message_count = len(messages)
+        chars = {
+            "system_and_skill": 0,
+            "tool_schema": 0,
+            "history": 0,
+            "tool_results": 0,
+            "current_input": 0,
+        }
+        last = message_count - 1
+        for index, m in enumerate(messages):
+            size = len(m.content or "")
+            if index == last:
+                chars["current_input"] = size
+            elif m.role == "system":
+                chars["system_and_skill"] += size
+            elif m.role == "tool":
+                chars["tool_results"] += size
+            else:
+                chars["history"] += size
+        if tools:
+            chars["tool_schema"] = len(json.dumps(tools, ensure_ascii=False))
+        raw = [[m.role, m.content, m.tool_calls, m.tool_call_id] for m in messages]
+        serialized_bytes = len(json.dumps(raw, ensure_ascii=False).encode("utf-8"))
+        return CallContext(
+            message_count=message_count,
+            tool_count=len(tools) if tools else 0,
+            serialized_bytes=serialized_bytes,
+            components_chars=chars,
         )
 
     def _cost_class(self, usage: dict | None) -> str:

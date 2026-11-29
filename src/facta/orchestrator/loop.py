@@ -23,6 +23,7 @@ from dataclasses import replace
 from enum import Enum
 
 from facta.core.llm import LLM, LLMUnavailableError, merge_stream_chunks
+from facta.core.telemetry import reset_call_purpose, set_call_purpose
 from facta.core.types import Message
 from facta.memory.compressor import build_payload, maybe_compress, trim_incomplete_round
 from facta.memory.store import Session
@@ -370,6 +371,7 @@ def run_turn(
     should_cancel: Callable[[], bool] | None = None,
     on_confirm: Callable[[str, dict], bool] | None = None,
     steer_source: Callable[[], str | None] | None = None,
+    purpose: str = "main",
 ) -> tuple[RunResult, Message | None]:
     """跑一轮对话：用户消息入底片 → 投影 →（摘要）→ 工具循环 → 收尾。
 
@@ -411,6 +413,8 @@ def run_turn(
                     非空则以 user 消息进底片与投影（steer.applied 事件）、继续
                     本轮不 return（纠偏不杀 Run，与取消的本质区别）。
                     None = 无 steering（零行为差异）。
+        purpose      调用用途归因（R1，默认 main）：子 Agent 传 subagent，
+                    逐笔 CallEntry 据此分类；不改变任何执行行为。
 
     返回：
         (RunResult, Message | None)  终态 + 本轮最终 assistant 回答（仅 COMPLETED 时非 None）
@@ -449,6 +453,7 @@ def run_turn(
     # —— 2/3/4 都罩在 LLMUnavailableError 保护下（M7.5d F 契约）：
     #    模型全挂 → 优雅结束本轮而非崩溃；半截工具轮掐掉（防孤儿 tool
     #    落盘）；用户消息留在底片；错误经 on_event 外发、不进历史
+    purpose_token = set_call_purpose(purpose)   # R1：本段模型调用按 purpose 归因
     try:
         session.summary, session.summarized_upto = maybe_compress(
             summarizer, session.messages, session.summary, session.summarized_upto
@@ -538,3 +543,5 @@ def run_turn(
         if on_event:
             on_event("error", {"message": str(exc)})
         return RunResult.FAILED, None
+    finally:
+        reset_call_purpose(purpose_token)
