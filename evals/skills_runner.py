@@ -138,6 +138,7 @@ def load_cases(path: Path, spec: SkillSpec) -> list[dict]:
 def check_assertions(answer: str, case: dict) -> tuple[list[dict], bool]:
     """硬断言机械判分（Spec §2）：'re:…' 正则、否则子串；证据锚点同 ADR 117 §5。
 
+    '!' / '!re:' 前缀是负向断言（p2-spec-skill-pilot §4）：答案不得包含 / 不得匹配。
     返回 (逐条结果, 全部通过)。evidence_required 时答案须含可验证锚点
     （checkpoint id/文件路径/run_id/会话 id——判据与 spawn 同源，不造第二份）。
     """
@@ -145,7 +146,11 @@ def check_assertions(answer: str, case: dict) -> tuple[list[dict], bool]:
 
     checks: list[dict] = []
     for assertion in case["expected"]["hard_assertions"]:
-        if assertion.startswith("re:"):
+        if assertion.startswith("!re:"):
+            ok = not re.search(assertion[4:], answer)
+        elif assertion.startswith("!"):
+            ok = assertion[1:] not in answer
+        elif assertion.startswith("re:"):
             ok = bool(re.search(assertion[3:], answer))
         else:
             ok = assertion in answer
@@ -290,8 +295,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="结果落盘目录（缺省 evals/skills/<name>/results/）")
     args = parser.parse_args(argv)
 
-    from facta.tools.audit import AuditLog
-
+    from facta.core.audit import AuditLog
     from facta.core.llm import get_llm  # 延迟导入：测试路径不背 provider 依赖
     from facta.skills import build_skill_registry
     from facta.tools.context import ToolContext

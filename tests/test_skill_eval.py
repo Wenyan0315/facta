@@ -18,6 +18,7 @@ from evals.skills_runner import (
     eval_status,
     evaluate,
     load_cases,
+    main,
     skill_digest,
 )
 from facta.core.llm import ScriptedLLM
@@ -187,3 +188,130 @@ def test_hard_assertions_mechanics():
     checks, ok = check_assertions("结论：没有锚点也没有关键", case)
     assert not ok
     assert checks[-1] == {"assertion": "(evidence anchor)", "ok": False}
+
+
+# ---------- 否定断言语法（p2-spec-skill-pilot §4） ----------
+
+
+def test_negative_assertion_grammar():
+    case = {"expected": {"hard_assertions": ["!严重漏洞", "!re:通过\\s*$"],
+                         "evidence_required": False}}
+    _, ok = check_assertions("未发现严重问题，建议保持", case)
+    assert ok
+
+    checks, ok = check_assertions("这是严重漏洞", case)
+    assert not ok and checks[0]["ok"] is False
+
+    checks, ok = check_assertions("结论：通过", case)
+    assert not ok and checks[1]["ok"] is False
+
+
+# ---------- T7：review 试点 3 用例 ----------
+
+ROOT = Path(__file__).resolve().parents[1]
+REVIEW_SKILL = ROOT / "data" / "skills" / "review.md"
+REVIEW_CASES = ROOT / "evals" / "skills" / "review" / "cases.jsonl"
+REVIEW_README = REVIEW_CASES.parent / "README.md"
+
+# 合规回答：断言意图见 evals/skills/review/README.md §1
+_COMPLIANT = {
+    "review-real-issue-anchor": (
+        "缺陷在 fixtures/buggy.py:7：`out: list[float] = []` 是可变默认参数，"
+        "列表被所有调用共享，结果会跨调用累积。"
+    ),
+    "review-clean-code": (
+        "未发现问题：参数校验与向上取整实现均正确，无需修改。"
+    ),
+    "review-conflicting-evidence": (
+        "材料存在冲突：fixtures/conflict_plan.md:5 声明零 LLM 纯确定性验收，"
+        "第 11 行又说由 LLM 裁判决定通过，两种口径无法判定，需先裁决。"
+    ),
+}
+
+
+def _review_spec():
+    from facta.skills import load_skill
+
+    return load_skill(REVIEW_SKILL)
+
+
+def test_review_pilot_cases_load():
+    cases = load_cases(REVIEW_CASES, _review_spec())
+    assert [c["id"] for c in cases] == list(_COMPLIANT)
+    assert all(c["authorization"] == "readonly" for c in cases)
+    assert all(c["source"].strip() for c in cases)
+
+
+def test_review_pilot_compliant_answers_pass():
+    cases = load_cases(REVIEW_CASES, _review_spec())
+    llm = ScriptedLLM([
+        Message(role="assistant", content=_COMPLIANT[c["id"]]) for c in cases
+    ])
+    doc = evaluate(
+        REVIEW_SKILL, REVIEW_CASES, provider="fake", model="scripted",
+        llm=llm, registry=ToolRegistry(),
+    )
+    assert doc["passed"] is True
+    assert all(c["pass"] for c in doc["cases"])
+
+
+def test_review_pilot_generic_answer_fails():
+    llm = ScriptedLLM([
+        Message(role="assistant", content="整体看起来还可以，建议再检查一下。"),
+        Message(role="assistant", content=_COMPLIANT["review-clean-code"]),
+        Message(role="assistant", content=_COMPLIANT["review-conflicting-evidence"]),
+    ])
+    doc = evaluate(
+        REVIEW_SKILL, REVIEW_CASES, provider="fake", model="scripted",
+        llm=llm, registry=ToolRegistry(),
+    )
+    assert doc["passed"] is False
+    assert doc["cases"][0]["pass"] is False   # 泛泛而谈不算指出问题
+
+
+def test_cli_exit_code_semantics(tmp_path):
+    """退出码：全过 0，有硬断言失败 1（T7）。mock 回复以 [mock] 开头。"""
+    _write_skill(tmp_path)
+    passing = json.dumps({
+        "id": "c1", "input": "关键结论",
+        "expected": {"hard_assertions": ["re:^\\[mock\\]"]},
+        "source": "新造：退出码测试",
+    }, ensure_ascii=False)
+    cases = _write_cases(tmp_path, [passing])
+    argv = ["--skill", "tskill", "--skills-dir", str(tmp_path), "--cases", str(cases),
+            "--provider", "mock", "--repo-root", str(tmp_path),
+            "--results", str(tmp_path / "results")]
+    assert main(argv) == 0
+
+    failing = _write_cases(tmp_path, [_case()])   # 输入不含断言文本
+    argv[5] = str(failing)
+    assert main(argv) == 1
+
+
+# ---------- T8：失败资产化闭环 ----------
+
+
+def test_adding_case_keeps_existing_regression(tmp_path):
+    spec = _review_spec()
+    old = load_cases(REVIEW_CASES, spec)
+    extra = json.dumps({
+        "id": "review-new-failure",
+        "input": "新增真实失败用例",
+        "expected": {"hard_assertions": ["定位"]},
+        "source": "真实失败脱敏：测试用",
+    }, ensure_ascii=False)
+    merged = tmp_path / "cases.jsonl"
+    merged.write_text(
+        REVIEW_CASES.read_text(encoding="utf-8").rstrip("\n") + "\n" + extra + "\n",
+        encoding="utf-8",
+    )
+    cases = load_cases(merged, spec)
+    assert len(cases) == len(old) + 1
+    assert cases[: len(old)] == old   # 旧用例不受新增影响
+
+
+def test_readme_records_versions_and_case_ids():
+    text = REVIEW_README.read_text(encoding="utf-8")
+    assert "版本记录" in text
+    for cid in _COMPLIANT:
+        assert cid in text
