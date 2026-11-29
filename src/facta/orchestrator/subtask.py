@@ -119,6 +119,16 @@ class SubtaskStore:
     def session_path(self, subtask_id: str) -> Path:
         return self.dir(subtask_id) / "session.json"
 
+    def archived_session_path(self, subtask_id: str, attempt: int) -> Path:
+        """旧 attempt 的底片归档位（PR3 retry 不覆盖旧证据，Spec §1）。"""
+        return self.dir(subtask_id) / f"session-attempt-{attempt}.json"
+
+    def archive_session(self, subtask_id: str, attempt: int) -> None:
+        """retry 换新 Session 前把旧 attempt 底片留档；不存在则静默跳过。"""
+        src = self.session_path(subtask_id)
+        if src.is_file():
+            src.replace(self.archived_session_path(subtask_id, attempt))
+
     def ledger_path(self, subtask_id: str, attempt: int) -> Path:
         if attempt < 1:
             raise ValueError(f"非法 attempt：{attempt}")
@@ -289,4 +299,12 @@ def records_for_tool_call(store: SubtaskStore, parent_tool_call_id: str) -> list
     return [
         r for r in _iter_records(store)
         if r.parent_tool_call_id == parent_tool_call_id
+    ]
+
+
+def records_for_parent(store: SubtaskStore, parent_task_id: str) -> list[SubtaskRecord]:
+    """按父 Task 检索记录（PR3 清单面：真实状态/attempt/可用动作）。"""
+    return [
+        r for r in _iter_records(store)
+        if r.parent_task_id == parent_task_id
     ]
