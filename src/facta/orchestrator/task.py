@@ -103,6 +103,8 @@ class Task:
     continuations: int = 0
     started_at: float = 0.0   # 时长保险丝基线（resume 时重置）
     cost_base: float = 0.0    # 成本保险丝基线（resume 时重置为当时合计）
+    budget: float | None = None   # 任务预算上限（元）；None=不限（Spec 4 2.3，
+                              # 与 TASK_MAX_COST 独立生效，先到者熔断）
     created_at: float = 0.0
     updated_at: float = 0.0
     cancel_requested: bool = False
@@ -165,6 +167,7 @@ def to_dict(task: Task) -> dict:
         "status": task.status,
         "run_ids": run_ids,
         "artifacts": {"session_id": task.session_id, "run_ids": run_ids},   # 产物=引用，不新建存储
+        "budget": task.budget,
         "billing": {
             "totals": billing_totals(task),
             "approx_runs": list(task.billing.get("approx_runs", [])),
@@ -370,11 +373,13 @@ def should_continue(task: Task, run: Any, session: Any) -> bool:
     return plan is not None and not plan.is_complete()
 
 
-def fuse_expired(task: Task) -> str | None:
+def fuse_expired(task: Task, spend: float | None = None) -> str | None:
     """保险丝判据（§3）：到期返回原因，未到期 None。
 
     看守线程与轮间判定共用这一份（单一判据不漂移）。成本口径 = 任务启动/
     resume 以来的增量（cost_base 是基线，resume 重置——否则一恢复就再熔断）。
+    spend：任务逐笔支出（Σ 已落笔 + 在飞暂扣，调用方从 call_ledger 取）；
+    缺省回落账单合计（近似口径，逐笔真值优先——Spec 4 2.3）。
     """
     if task.continuations > TASK_MAX_CONTINUATIONS:
         # > 而非 >=：计数在「决定续跑」时 +1、实际起新 Run 前才查本判据——
@@ -387,6 +392,10 @@ def fuse_expired(task: Task) -> str | None:
         spent = billing_totals(task).get("llm_cost", 0.0) - task.cost_base
         if spent >= TASK_MAX_COST:
             return f"任务成本超上限（{TASK_MAX_COST}）"
+    if task.budget is not None:
+        used = spend if spend is not None else billing_totals(task).get("llm_cost", 0.0)
+        if used >= task.budget:
+            return f"预算耗尽（budget_exhausted）：已花费 {used:.4f} ≥ 预算 {task.budget}"
     return None
 
 

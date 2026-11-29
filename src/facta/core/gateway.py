@@ -23,7 +23,14 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
 from facta.core.llm import LLM, LLMUnavailableError, StreamChunk, merge_stream_chunks
-from facta.core.telemetry import CallLedger, UsageLedger
+from facta.core.telemetry import (
+    BudgetExceededError,
+    CallLedger,
+    UsageLedger,
+    budget_guard,
+    current_extra_flags,
+    extra_flags,
+)
 from facta.core.types import Message
 from facta.core.vector_math import cosine_similarity
 
@@ -93,6 +100,8 @@ class RobustLLM(LLM):
         self._consecutive_failures = 0
         self._opened_at: float | None = None
         self._half_open = False
+        # 在飞暂扣的估算基准：最近一笔已确认成本（冷启动 0，收尾回正口径）
+        self._last_cost = 0.0
 
     @property
     def inner(self) -> LLM:
@@ -108,48 +117,69 @@ class RobustLLM(LLM):
             cached = self._cache.get(key)
             if cached is not None:
                 self._ledger.record_cache_hit()
+                # C4 留痕：0 成本笔（attempts=0 不进 verify 恒等式）——
+                # 「缓存省了多少钱」靠它说话
+                self._call_ledger.record(
+                    self.name, 0, getattr(cached, "usage", None), "ok",
+                    flags=current_extra_flags() + ("cache_hit",),
+                    cost_class="confirmed", cost=0.0,
+                )
                 return replace(cached)
 
         # d 衣：熔断闸门。open 且冷却未到 → CircuitOpenError 快速失败；
         #        冷却期满 → 半开放行这一次试探（结局由本次调用的成败决定）
         self._check_breaker()
+        # 预算闸（Spec 4 2.3）：付费调用发起前拦截——不发起不记账不重试
+        reason = budget_guard()
+        if reason is not None:
+            raise BudgetExceededError(reason)
 
         start = time.perf_counter()
         error: Exception | None = None
         attempts = 0
-        for attempt in range(self._cfg.retries + 1):
-            attempts += 1  # 观测真源：下游尝试每发生一次记 1（不取自 usage）
-            try:
-                reply = self._inner.generate(messages, tools)
-            except Exception as exc:
-                error = exc
-                # 不可重试（如 401/400）或重试已耗尽 → 奔最终失败
-                if not self._should_retry(exc) or attempt == self._cfg.retries:
-                    break
-                self._ledger.record_retry()
-                if self._cfg.backoff:
-                    time.sleep(self._cfg.backoff * (2 ** attempt))  # 指数退避
-            else:
-                elapsed = time.perf_counter() - start
-                usage = getattr(reply, "usage", None)
-                self._ledger.record_llm(usage, self._cost_of(reply), elapsed)
-                self._call_ledger.record(self.name, attempts, usage, "ok")
-                self._on_success()
-                if key is not None:
-                    self._store(key, reply)
-                # 存进缓存的对象绝不外流：返回副本——调用方拿到的手伸不进缓存。
-                # 注意 replace 是浅拷贝：tool_calls 列表仍与缓存本体共享引用——
-                # 「缓存不可被改」靠「消息按不可变使用」的约定成立；若有人改动
-                # 返回消息的 tool_calls 列表，隔离会被击穿（已知边界）
-                return replace(reply)
+        hold = self._call_ledger.begin_inflight(self._last_cost)  # 在飞估算暂扣
+        try:
+            for attempt in range(self._cfg.retries + 1):
+                attempts += 1  # 观测真源：下游尝试每发生一次记 1（不取自 usage）
+                try:
+                    reply = self._inner.generate(messages, tools)
+                except Exception as exc:
+                    error = exc
+                    self._call_ledger.record(
+                        self.name, 1, None, "error",
+                        flags=self._attempt_flags(attempt),
+                        cost_class="missing", cost=0.0,
+                    )
+                    # 不可重试（如 401/400）或重试已耗尽 → 奔最终失败
+                    if not self._should_retry(exc) or attempt == self._cfg.retries:
+                        break
+                    self._ledger.record_retry()
+                    if self._cfg.backoff:
+                        time.sleep(self._cfg.backoff * (2 ** attempt))  # 指数退避
+                else:
+                    elapsed = time.perf_counter() - start
+                    usage = getattr(reply, "usage", None)
+                    cost = self._cost_of(reply)
+                    self._ledger.record_llm(usage, cost, elapsed)
+                    self._record_ok(attempt, usage, cost)
+                    self._on_success()
+                    if key is not None:
+                        self._store(key, reply)
+                    # 存进缓存的对象绝不外流：返回副本——调用方拿到的手伸不进缓存。
+                    # 注意 replace 是浅拷贝：tool_calls 列表仍与缓存本体共享引用——
+                    # 「缓存不可被改」靠「消息按不可变使用」的约定成立；若有人改动
+                    # 返回消息的 tool_calls 列表，隔离会被击穿（已知边界）
+                    return replace(reply)
 
-        # 最终失败：记账 + 熔断计数 + 原样抛给上层（FallbackLLM / 主循环）
-        self._ledger.record_llm_failure()
-        self._call_ledger.record(self.name, attempts, None, "error")
-        self._on_failure()
-        if error is None:  # 理论不可达：循环不 return 就必有 error
-            raise RuntimeError("unreachable")
-        raise error
+            # 最终失败：记账 + 熔断计数 + 原样抛给上层（FallbackLLM / 主循环）
+            # （逐尝试笔已在循环里落，这里只补累计尺与熔断）
+            self._ledger.record_llm_failure()
+            self._on_failure()
+            if error is None:  # 理论不可达：循环不 return 就必有 error
+                raise RuntimeError("unreachable")
+            raise error
+        finally:
+            self._call_ledger.end_inflight(hold)  # 收尾回正（暂扣只保在飞窗口）
 
     def generate_stream(
         self, messages: list[Message], tools: list[dict] | None = None
@@ -170,6 +200,11 @@ class RobustLLM(LLM):
             cached = self._cache.get(key)
             if cached is not None:
                 self._ledger.record_cache_hit()
+                self._call_ledger.record(
+                    self.name, 0, getattr(cached, "usage", None), "ok",
+                    flags=current_extra_flags() + ("cache_hit",),
+                    cost_class="confirmed", cost=0.0,
+                )
                 yield StreamChunk(
                     content=cached.content or "",
                     tool_calls=cached.tool_calls,
@@ -179,51 +214,46 @@ class RobustLLM(LLM):
 
         # d 衣：熔断闸门（开场检查一次；流中途没有第二次检查——流已锁定）
         self._check_breaker()
+        # 预算闸：付费调用发起前拦截（同 generate）
+        reason = budget_guard()
+        if reason is not None:
+            raise BudgetExceededError(reason)
 
         start = time.perf_counter()
         error: Exception | None = None
         attempts = 0
-        for attempt in range(self._cfg.retries + 1):
-            attempts += 1  # 观测真源：下游尝试每发生一次记 1（不取自 usage）
-            try:
-                stream = self._inner.generate_stream(messages, tools)
-                first = next(stream)   # 惰性：真正的网络请求发生在这一行
-            except Exception as exc:
-                error = exc
-                if not self._should_retry(exc) or attempt == self._cfg.retries:
-                    break
-                self._ledger.record_retry()
-                if self._cfg.backoff:
-                    time.sleep(self._cfg.backoff * (2 ** attempt))  # 指数退避
-            else:   # 第一块到手 → 立即锁死该候选
-                usage: dict | None = None
+        hold = self._call_ledger.begin_inflight(self._last_cost)
+        try:
+            for attempt in range(self._cfg.retries + 1):
+                attempts += 1  # 观测真源：下游尝试每发生一次记 1（不取自 usage）
                 try:
-                    if first.usage:
-                        usage = first.usage
-                    yield first
-                    for chunk in stream:
-                        if chunk.usage:
-                            usage = chunk.usage
-                        yield chunk
-                except Exception:
-                    # 中途失败：字已外流，重试=重复说话，降级也一样——只能上抛
-                    self._ledger.record_llm_failure()
-                    self._call_ledger.record(self.name, attempts, None, "error")
-                    self._on_failure()
-                    raise
-                # 流耗尽 = 调用成功：usage 记账 + 熔断复位 + 计时
-                self._ledger.record_llm(usage, self._cost_of_usage(usage), time.perf_counter() - start)
-                self._call_ledger.record(self.name, attempts, usage, "ok")
-                self._on_success()
-                return
+                    stream = self._inner.generate_stream(messages, tools)
+                    first = next(stream)   # 惰性：真正的网络请求发生在这一行
+                except Exception as exc:
+                    error = exc
+                    self._call_ledger.record(
+                        self.name, 1, None, "error",
+                        flags=self._attempt_flags(attempt),
+                        cost_class="missing", cost=0.0,
+                    )
+                    if not self._should_retry(exc) or attempt == self._cfg.retries:
+                        break
+                    self._ledger.record_retry()
+                    if self._cfg.backoff:
+                        time.sleep(self._cfg.backoff * (2 ** attempt))  # 指数退避
+                else:   # 第一块到手 → 立即锁死该候选
+                    yield from self._pump_locked(first, stream, attempt, start)
+                    return
 
-        # 开场失败（一直没拿到第一块）：与 generate 相同的最终失败路径
-        self._ledger.record_llm_failure()
-        self._call_ledger.record(self.name, attempts, None, "error")
-        self._on_failure()
-        if error is None:  # 理论不可达
-            raise RuntimeError("unreachable")
-        raise error
+            # 开场失败（一直没拿到第一块）：与 generate 相同的最终失败路径
+            # （逐尝试笔已在循环里落，这里只补累计尺与熔断）
+            self._ledger.record_llm_failure()
+            self._on_failure()
+            if error is None:  # 理论不可达
+                raise RuntimeError("unreachable")
+            raise error
+        finally:
+            self._call_ledger.end_inflight(hold)
 
     # ---- d 衣：熔断三态 ----
     #
@@ -296,6 +326,57 @@ class RobustLLM(LLM):
 
     def _cost_of(self, reply: Message) -> float:
         return self._cost_of_usage(getattr(reply, "usage", None))
+
+    # ---- Spec 4 记账口径（2.1/2.2）：逐尝试成笔 + 成本三分类 ----
+
+    def _attempt_flags(self, attempt: int) -> tuple[str, ...]:
+        """本次尝试的标记：第 2 次起标 retry（重试笔），叠加链级标记（fallback）。"""
+        return (("retry",) if attempt > 0 else ()) + current_extra_flags()
+
+    def _pump_locked(
+        self, first: StreamChunk, stream: Iterator[StreamChunk], attempt: int, start: float
+    ) -> Iterator[StreamChunk]:
+        """锁死候选后的转发段（generate_stream 的 PLR0912 预算收容）：
+        途中抓 usage（末班车）→ 流耗尽记成功账；中途失败记失败账原样上抛。"""
+        usage: dict | None = None
+        try:
+            if first.usage:
+                usage = first.usage
+            yield first
+            for chunk in stream:
+                if chunk.usage:
+                    usage = chunk.usage
+                yield chunk
+        except Exception:
+            # 中途失败：字已外流，重试=重复说话，降级也一样——只能上抛
+            self._ledger.record_llm_failure()
+            self._call_ledger.record(
+                self.name, 1, None, "error",
+                flags=self._attempt_flags(attempt),
+                cost_class="missing", cost=0.0,
+            )
+            self._on_failure()
+            raise
+        # 流耗尽 = 调用成功：usage 记账 + 熔断复位 + 计时
+        cost = self._cost_of_usage(usage)
+        self._ledger.record_llm(usage, cost, time.perf_counter() - start)
+        self._record_ok(attempt, usage, cost)
+        self._on_success()
+
+    def _record_ok(self, attempt: int, usage: dict | None, cost: float) -> None:
+        self._last_cost = cost
+        self._call_ledger.record(
+            self.name, 1, usage, "ok",
+            flags=self._attempt_flags(attempt),
+            cost_class=self._cost_class(usage), cost=cost,
+        )
+
+    def _cost_class(self, usage: dict | None) -> str:
+        """成本三分类（Spec 4 2.2）：usage=None 不猜（missing）；返回用量且
+        有价目 → confirmed；有用量无价目 → estimated（成本待估，不冒充确认）。"""
+        if usage is None:
+            return "missing"
+        return "confirmed" if getattr(self._inner, "pricing", None) else "estimated"
 
     def _cost_of_usage(self, usage: dict | None) -> float:
         """按内层模型的价格表把 token 换算成钱；无 usage 或无价目 → 0。
@@ -451,7 +532,11 @@ class FallbackLLM(LLM):
             if index > 0:
                 logger.warning(f"[降级] 前面的模型不可用，已切换到 {candidate.name}")
             try:
-                return candidate.generate(messages, tools)
+                # 链上每个候选的尝试分别成笔、标 fallback（Spec 4 2.1 回退口径）
+                with extra_flags("fallback"):
+                    return candidate.generate(messages, tools)
+            except BudgetExceededError:
+                raise   # 预算耗尽不是候选故障——拦住就走，不降级不换候选
             except Exception as exc:
                 errors.append(f"{candidate.name}: {exc}")
         raise LLMUnavailableError("全部模型不可用——" + "；".join(errors))
@@ -470,8 +555,11 @@ class FallbackLLM(LLM):
             if index > 0:
                 logger.warning(f"[降级] 前面的模型不可用，已切换到 {candidate.name}")
             try:
-                stream = candidate.generate_stream(messages, tools)
-                first = next(stream)
+                with extra_flags("fallback"):
+                    stream = candidate.generate_stream(messages, tools)
+                    first = next(stream)
+            except BudgetExceededError:
+                raise   # 预算耗尽不是候选故障——拦住就走，不降级不换候选
             except Exception as exc:
                 errors.append(f"{candidate.name}: {exc}")
             else:

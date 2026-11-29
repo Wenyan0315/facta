@@ -1148,9 +1148,12 @@ def test_task_list_get_and_billing_shape():
     assert client.get(f"/api/tasks/{tid}").json()["status"] == "done"
 
     billing = client.get(f"/api/tasks/{tid}/billing").json()
-    assert set(billing) == {"totals", "runs", "approx_runs"}
+    # Spec 4 2.4 加法键：entries/spend/budget（旧消费方只读原有三键不受影响）
+    assert set(billing) == {"totals", "runs", "approx_runs", "entries", "spend", "budget"}
     assert billing["runs"][0]["run_id"] == done["run_ids"][0]
     assert isinstance(billing["approx_runs"], list)
+    assert isinstance(billing["entries"], list)
+    assert billing["budget"] is None
 
 
 def test_task_unknown_and_bad_id_are_404():
