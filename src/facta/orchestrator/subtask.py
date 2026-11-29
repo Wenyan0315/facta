@@ -303,8 +303,14 @@ def records_for_tool_call(store: SubtaskStore, parent_tool_call_id: str) -> list
 
 
 def records_for_parent(store: SubtaskStore, parent_task_id: str) -> list[SubtaskRecord]:
-    """按父 Task 检索记录（PR3 清单面：真实状态/attempt/可用动作）。"""
-    return [
+    """按父 Task 检索记录（PR3 清单面 / PR4a 视图：按 ordinal 稳定排序）。
+
+    排序由服务端定（p1-spec-durable-ui-evidence §1.4 U2）：前端不自行排序；
+    ordinal 相同（理论上不该发生）用创建时刻与 id 兜底，保证响应顺序可复现。
+    """
+    rows = [
         r for r in _iter_records(store)
         if r.parent_task_id == parent_task_id
     ]
+    rows.sort(key=lambda r: (r.ordinal, r.created_at, r.subtask_id))
+    return rows

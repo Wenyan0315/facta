@@ -17,6 +17,7 @@ import {
 import ApprovalPanel from "./ApprovalPanel.jsx";
 import ConfirmCard from "./ConfirmCard.jsx";
 import RunDetail from "./RunDetail.jsx";
+import SubtaskPanel from "./SubtaskPanel.jsx";
 
 const STATUS_ZH = {
   queued: "排队中",
@@ -469,6 +470,8 @@ export default function TaskCard({ task, runs, onChanged }) {
               ) : null}
             </div>
           ) : null}
+          {/* R5 PR4a：Durable 子任务卡片（状态/attempt/所属 Run/错误/可用操作） */}
+          <SubtaskPanel taskId={task.task_id} updatedAt={task.updated_at} onChanged={onChanged} />
           {/* P1 审批面板：审批项列表 + 按项裁决（新端点优先）；旧布尔弹窗保留在其后 */}
           <ApprovalPanel taskId={task.task_id} updatedAt={task.updated_at} onDecided={onChanged} />
           {task.status === "waiting-approval" && lastRunId ? (
