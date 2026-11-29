@@ -201,15 +201,29 @@ class SubtaskStore:
             return self._read(subtask_id)
 
     def append_event(self, subtask_id: str, type_: str, data: dict) -> None:
-        """审计事件：best-effort，不抛错、不复制工具结果全文。"""
+        """审计事件：best-effort，不抛错、不复制工具结果全文。
+
+        归属字段（复审 P1）：`attempt` / `run_id` / `seq` 随每条事件落盘，
+        让事件能稳定归属到具体执行段；`seq` 为该子任务事件文件内单调序号
+        （单写入者假设；并发写时序号可能重复，审计不是恢复真值源）。
+        """
         record = {"type": type_, "ts": _now()}
         for key in ("id", "name", "task"):
             value = data.get(key)
             if value:
                 record[key] = value
         try:
+            rec = self._read(subtask_id)
+            if rec is not None:
+                record["attempt"] = rec.attempt
+                record["run_id"] = rec.active_run_id or rec.last_run_id
             path = self.events_path(subtask_id)
             path.parent.mkdir(parents=True, exist_ok=True)
+            seq = 1
+            if path.is_file():
+                with open(path, encoding="utf-8") as f:
+                    seq = sum(1 for _ in f) + 1
+            record["seq"] = seq
             with open(path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
         except (OSError, ValueError):

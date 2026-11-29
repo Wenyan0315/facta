@@ -1,16 +1,16 @@
 # P1 Spec：Durable Subtask 展示、演练证据与对照评测（R5 PR4）
 
 > 日期：2026-11-29
-> 状态：**Spec 已裁定，实施待人在场**
+> 状态：**PR4a 已实施；PR4b 待人在场**（复审阻断项 P0/P1 修复见 [P0](p1-spec-durable-review-p0.md) / [P1](p1-spec-durable-review-p1.md)）
 > 依据：[Durable Subtask MVP 提案](durable-subtask-mvp-proposal.md) §10 PR4、§11；前序：[PR1](p1-spec-durable-subtask.md) / [PR2](p1-spec-durable-recovery.md) / [PR3](p1-spec-durable-retry.md) 已合并
 > 范围：PR4 拆两段——**PR4a 展示契约与只读视图**（无浏览器也能验收）；**PR4b 浏览器证据、kill 演练与对照评测**（需真实环境与人在场）。
 
 ## 0. 现状盘点（本 Spec 的起点，不是待办）
 
-- `GET /api/tasks/{task_id}/subtasks` 已返回 `SubtaskRecord` 全字段（`asdict`）：`subtask_id / batch_id / parent_task_id / parent_session_id / origin_run_id / parent_tool_call_id / ordinal / task_text / tools / max_rounds / read_only / status / attempt / active_run_id / recovery_operation_id / result_summary / error / artifact_refs / evidence_refs / rounds_used / created_at / started_at / finished_at / updated_at`；
-- `POST .../subtasks/{id}/resume|retry` 已要求 `expected_attempt` + `operation_id`（CAS 与幂等）；
-- 每子任务已有 `events.jsonl`（`(subtask_id, attempt, run_id, seq)` 事件流）与私有 Session 落盘；
-- **缺的只有两件**：前端把上述字段如实呈现并给出与后端一致的可用操作；以及一次真实演练 + 对照评测的书面证据。
+- `GET /api/tasks/{task_id}/subtasks` 已返回 `SubtaskRecord` 全字段（`asdict`）并派生 `recovery_pending`：`subtask_id / batch_id / parent_task_id / parent_session_id / origin_run_id / parent_tool_call_id / ordinal / task_text / tools / max_rounds / read_only / status / attempt / active_run_id / last_run_id / recovery_operation_id / recovery_kind / recovery_pending / result_summary / error / artifact_refs / evidence_refs / rounds_used / created_at / started_at / finished_at / updated_at`；
+- `POST .../subtasks/{id}/resume|retry` 已要求 `expected_attempt` + `operation_id`；同 operation 先于 CAS 识别，终态重放返回 `replayed=true` 且不再入队；
+- 每子任务已有 `events.jsonl`，每条事件带 `attempt / run_id / seq` 归属字段（P1 已补齐），与私有 Session 落盘；
+- **缺的只有一件**：一次真实演练 + 对照评测的书面证据（PR4b）。
 
 因此 PR4 不新增存储或恢复语义，**只做呈现与证据**。任何「顺手优化恢复逻辑」的冲动都应另立 Spec。
 
@@ -22,7 +22,7 @@
 |---|---|---|
 | 标题 | `ordinal` + `task_text`（截断 60 字） | 悬停显示全文 |
 | 状态 | `status` + `attempt` | 文案「第 N 次尝试」；attempt>1 时标出 |
-| 归属 | `active_run_id`（空则 `origin_run_id`） | 展示短 id（前 8 位），完整值放 title |
+| 归属 | `active_run_id`（空则 `last_run_id`） | 展示短 id（前 8 位），完整值放 title |
 | 结果 | `result_summary` | 仅 `completed` 展示；为空显示「无摘要」 |
 | 错误 | `error.code` / `error.message` | 仅 `failed` 展示；无 error 不编造 |
 | 用量 | `rounds_used` / `max_rounds`、`artifact_refs` 数量 | 只显示事实计数，不折算成本 |
@@ -36,7 +36,7 @@
 | `interrupted` | resume | 携带当前 `attempt` 作 `expected_attempt`；新 `operation_id` |
 | `failed` | retry | 同上；成功后 attempt 变为 N+1 |
 | `completed` | 无 | 终态 |
-| `recovery_operation_id` 非空且未消费 | 无（显示「恢复已排队」） | 语义是「已请求」，**不得显示成「已恢复」** |
+| `recovery_pending = true` | 无（显示「恢复已排队」） | 语义是「已请求」，**不得显示成「已恢复」**；历史 `recovery_operation_id` 不算排队 |
 
 409（`expected_attempt` 过期 / 操作已消费）→ 刷新列表后重试，不自动重发。
 
