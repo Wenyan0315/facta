@@ -24,6 +24,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 logger = logging.getLogger(__name__)   # ADR 076：finish 后的异步收官失败无人在听事件流，落日志
 
 from facta import __version__
+from facta.core.telemetry import attribution, budget_scope
 from facta.knowledge.extract import sync_graph
 from facta.knowledge.graph import GRAPH_LOCK
 from facta.knowledge.sync import file_hash, sync_notes
@@ -477,6 +479,31 @@ def _drop_leftover_steer(run: Run, task: Task | None) -> None:
     leftover = run.take_steer()
     if leftover:
         run.emit("steer.dropped", {"text": leftover})
+
+
+@contextmanager
+def _run_scope(ctx: AppContext, run: Run, task: Task | None):
+    """Spec 4 归因 + 预算闸作用域：本 Run 的模型调用逐笔记到 (task, run) 名下，
+    付费调用发起前过预算闸（达上限不发起，BudgetExceededError 拦出）。
+    网关不感知任务——上下文在这里注入（contextvar 随调用链传递）。"""
+    tid = task.task_id if task is not None else ""
+    ledger = ctx.call_ledger
+
+    def guard() -> str | None:
+        if task is None or task.budget is None or ledger is None:
+            return None
+        used = ledger.task_spend(task.task_id)
+        if used >= task.budget:
+            return f"预算耗尽（budget_exhausted）：已花费 {used:.4f} ≥ 预算 {task.budget}"
+        return None
+
+    with attribution(tid, run.run_id), budget_scope(guard):
+        yield
+
+
+def _task_spend(ctx: AppContext, task: Task) -> float | None:
+    """任务逐笔支出（Σ 已落笔 + 在飞暂扣）；无明细账回落 None（近似口径）。"""
+    return ctx.call_ledger.task_spend(task.task_id) if ctx.call_ledger is not None else None
 
 
 def _billing_closeout(
@@ -996,7 +1023,7 @@ _FUSE_TICK_S = 30.0   # 看守线程心跳（30s 一跳；保险丝粒度秒级�
 _QUEUE_TICK_S = 60.0
 
 
-def _fuse_guard(store: RunStore, tasks: TaskStore, task: Task) -> None:
+def _fuse_guard(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task) -> None:
     """每任务看守线程（daemon，30s 一跳）——评审问题 2 的修复。
 
     轮间检查不够：Run.request_confirm 是**无超时阻塞**，L2 确认挂起期间
@@ -1008,7 +1035,7 @@ def _fuse_guard(store: RunStore, tasks: TaskStore, task: Task) -> None:
     """
     while task.status in (TASK_QUEUED, TASK_RUNNING):
         time.sleep(_FUSE_TICK_S)
-        reason = fuse_expired(task)
+        reason = fuse_expired(task, _task_spend(ctx, task))
         if reason is None:
             continue
         task.fuse_fired = True
@@ -1542,7 +1569,7 @@ def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task)
     零分叉原则：每轮照旧 save+finish+settle（076 保底不变式逐轮成立），
     任务路径逐轮复用聊天路径的 _run_worker——两套执行体才是漂移温床。
     """
-    threading.Thread(target=_fuse_guard, args=(store, tasks, task), daemon=True).start()
+    threading.Thread(target=_fuse_guard, args=(ctx, store, tasks, task), daemon=True).start()
     approvals = _approval_store_for(tasks)   # P1 审批仓（同落盘根单例，端点同源）
     text = task.next_text
     if not text:
@@ -1568,7 +1595,7 @@ def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task)
                 task.status = TASK_CANCELLED
                 tasks.save(task)
                 return
-            reason = fuse_expired(task)
+            reason = fuse_expired(task, _task_spend(ctx, task))
             if reason is not None or task.fuse_fired:
                 task.fuse_fired = True
                 task.status = TASK_BLOCKED
@@ -1591,18 +1618,19 @@ def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task)
             # 目录分流（115 §1 的 repo_root 从「只登记」接上消费）；无归属照旧全局
             # ADR 117 §4：skill 任务复用 _agent_for_mode（mode=技能名），主 agent
             # 任务 mode=chat 现状不变；task_store 传给 _run_worker 供写首停置位。
-            _run_worker(
-                ctx,
-                run,
-                text,
-                mode=task.skill or "chat",
-                store=store,
-                task=task,
-                task_store=tasks,
-                approvals=approvals,
-                repo_root=Path(task.repo_root).expanduser().resolve() if task.repo_root else None,
-                workspace=wt,
-            )
+            with _run_scope(ctx, run, task):   # Spec 4：归因 + 预算闸作用域
+                _run_worker(
+                    ctx,
+                    run,
+                    text,
+                    mode=task.skill or "chat",
+                    store=store,
+                    task=task,
+                    task_store=tasks,
+                    approvals=approvals,
+                    repo_root=Path(task.repo_root).expanduser().resolve() if task.repo_root else None,
+                    workspace=wt,
+                )
             session = run._final_session
             if run.usage:
                 billing_add(task, run.run_id, run.usage, run.usage_approx)
@@ -2254,12 +2282,18 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         """任务分账（§2）：合计 + per-Run 明细 + 并发近似标注。
 
         合计是推导值（billing_totals 现算）——落盘的只有明细，合计永不漂移。
+        Spec 4 2.4 加法键：entries（逐笔归因明细）/spend（逐笔支出+在飞暂扣）/
+        budget——旧消费方读原有键不受影响。
         """
         task = _require_task(task_id)
+        detail = ctx.call_ledger.entries_for(task.task_id) if ctx.call_ledger else []
         return {
             "totals": billing_totals(task),
             "runs": [{"run_id": rid, "usage": u} for rid, u in task.billing.get("runs", {}).items()],
             "approx_runs": list(task.billing.get("approx_runs", [])),
+            "entries": [asdict(e) for e in detail],
+            "spend": _task_spend(ctx, task),
+            "budget": task.budget,
         }
 
     @app.post("/api/tasks/{task_id}/cancel")

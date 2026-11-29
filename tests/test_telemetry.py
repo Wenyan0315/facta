@@ -294,7 +294,9 @@ def test_attempts_reflects_actual_inner_calls():
         [Message(role="user", content="hi")]
     )
     assert flaky.attempts == 3                # spy 独立计数：2 失败 + 1 成功
-    assert calls.entries[0].attempts == 3     # 观测与 spy 一致（非同源自比）
+    # 逐尝试成笔（Spec 4 2.1）：3 次尝试 3 笔，attempt 合计与 spy 一致（非同源自比）
+    assert len(calls.entries) == 3
+    assert sum(e.attempts for e in calls.entries) == flaky.attempts
     assert verify_calls(calls, ledger).ok is True
 
 
@@ -307,10 +309,9 @@ def test_failure_attempts_recorded_usage_none():
             BoomLLM(), ledger, GatewayConfig(retries=1, backoff=0), call_ledger=calls
         ).generate([Message(role="user", content="hi")])
 
-    entry = calls.entries[0]
-    assert entry.outcome == "error"
-    assert entry.attempts == 2   # retries=1：第一次失败 + 第二次失败
-    assert entry.usage is None
+    # 逐尝试成笔（Spec 4 2.1）：retries=1 → 2 次尝试 2 笔，都照实 usage=None
+    assert len(calls.entries) == 2
+    assert all(e.outcome == "error" and e.attempts == 1 and e.usage is None for e in calls.entries)
     v = verify_calls(calls, ledger)
     assert v.expected_attempts == 2   # llm_calls=0 + retries=1 + failures=1
     assert v.ok is True

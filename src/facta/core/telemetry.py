@@ -14,7 +14,68 @@ LLM 与 embedding 共用一本账（全局一个实例），
 误差量级 = 并发度，可接受。真要精确账目得上进程外聚合，那是多进程演进的事。
 """
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+
+# ---- 逐笔归因与预算闸（Spec 4）：执行链在调用点注入，网关不感知任务 ----
+#
+# 归因/预算都是「执行上下文」而非网关配置：contextvar 随调用链传递（子 Agent
+# 线程边界处由 spawn 显式转录），网关记账时读当前值——两重叠 Run 各归各的
+# 调用，快照差窗口的双记由逐笔真值取代（外部评审 0.04 双记回归）。
+
+_ATTRIB: ContextVar[tuple[str, str]] = ContextVar("facta_attribution", default=("", ""))
+_EXTRA_FLAGS: ContextVar[tuple[str, ...]] = ContextVar("facta_extra_flags", default=())
+_BUDGET_GUARD: ContextVar[Callable[[], str | None]] = ContextVar(
+    "facta_budget_guard", default=lambda: None
+)
+
+
+class BudgetExceededError(RuntimeError):
+    """预算耗尽：付费调用在发起前被拦（Spec 4 2.3）——不是调用失败，不重试不降级。"""
+
+
+@contextmanager
+def attribution(task_id: str = "", run_id: str = "") -> Iterator[None]:
+    """把 (task_id, run_id) 绑进当前调用链：网关记账逐笔读取。"""
+    token = _ATTRIB.set((task_id, run_id))
+    try:
+        yield
+    finally:
+        _ATTRIB.reset(token)
+
+
+def current_attribution() -> tuple[str, str]:
+    return _ATTRIB.get()
+
+
+@contextmanager
+def extra_flags(*flags: str) -> Iterator[None]:
+    """给链内记账追加标记（如 FallbackLLM 的 fallback）——叠加不覆盖。"""
+    token = _EXTRA_FLAGS.set(_EXTRA_FLAGS.get() + flags)
+    try:
+        yield
+    finally:
+        _EXTRA_FLAGS.reset(token)
+
+
+def current_extra_flags() -> tuple[str, ...]:
+    return _EXTRA_FLAGS.get()
+
+
+@contextmanager
+def budget_scope(guard: Callable[[], str | None]) -> Iterator[None]:
+    """注入预算闸：guard 返回 None=放行，返回原因串=达上限（网关发起前拦截）。"""
+    token = _BUDGET_GUARD.set(guard)
+    try:
+        yield
+    finally:
+        _BUDGET_GUARD.reset(token)
+
+
+def budget_guard() -> str | None:
+    return _BUDGET_GUARD.get()()
 
 
 @dataclass
@@ -108,12 +169,17 @@ class UsageLedger:
 
 @dataclass
 class CallEntry:
-    """一笔逻辑模型调用的明细记录（含重试；缓存命中不在此列）。
+    """一笔下游模型尝试的明细记录；重试逐尝试成笔（retry 标记），缓存命中
+    另记 0 成本留痕笔（attempts=0，不进 verify 恒等式）。
 
     call_id 进程内唯一；attempts 是真实下游尝试次数——观测真源，来自
     RobustLLM 重试循环控制流（_inner.generate 每被调用一次），不取自 usage
     字段：即使 usage=None，请求尝试次数仍准确记 1；usage 是 LLM 自报用量
     （可能 None，失败或无响应体时不猜测）；outcome 为 ok|error。
+    逐笔归因（Spec 4 2.1）：task_id/run_id 随执行链传递，重叠 Run 各归各的
+    调用——快照差窗口的双记由逐笔真值取代。flags：retry/cache_hit/fallback；
+    cost_class：confirmed（返回用量且有价目）/ estimated（有用量无价目，成本
+    待估不冒充）/ missing（usage=None 不虚构）。
     """
 
     call_id: str
@@ -121,6 +187,12 @@ class CallEntry:
     attempts: int
     usage: dict | None
     outcome: str
+    task_id: str = ""
+    run_id: str = ""
+    provider: str = ""
+    flags: tuple[str, ...] = ()
+    cost_class: str = ""
+    cost: float = 0.0
 
 
 class CallLedger:
@@ -133,6 +205,28 @@ class CallLedger:
     def __init__(self) -> None:
         self._entries: list[CallEntry] = []
         self._seq = 0
+        # 在飞未收尾调用的估算暂扣（Spec 4 2.3/分歧三）：token → (估算, task_id)
+        self._inflight: dict[str, tuple[float, str]] = {}
+        self._hold_seq = 0
+
+    def begin_inflight(self, estimate: float) -> str:
+        """发起付费调用前登记估算暂扣；收尾 end_inflight 回正（判定偏严可接受）。"""
+        self._hold_seq += 1
+        token = f"h{self._hold_seq:04d}"
+        self._inflight[token] = (estimate, current_attribution()[0])
+        return token
+
+    def end_inflight(self, token: str) -> None:
+        self._inflight.pop(token, None)
+
+    def task_spend(self, task_id: str) -> float:
+        """任务已记支出 = Σ 已落笔 + 在飞暂扣（逐笔真值；快照差降参考标注）。"""
+        landed = sum(e.cost for e in self._entries if e.task_id == task_id)
+        holds = sum(est for est, tid in self._inflight.values() if tid == task_id)
+        return landed + holds
+
+    def entries_for(self, task_id: str) -> list[CallEntry]:
+        return [e for e in self._entries if e.task_id == task_id]
 
     def record(
         self,
@@ -141,12 +235,30 @@ class CallLedger:
         usage: dict | None,
         outcome: str,
         call_id: str | None = None,
+        *,
+        task_id: str | None = None,
+        run_id: str | None = None,
+        provider: str = "",
+        flags: tuple[str, ...] = (),
+        cost_class: str = "",
+        cost: float = 0.0,
     ) -> str:
-        """落一笔，返回 call_id。production 自增；测试传固定 call_id 制造篡改场景。"""
+        """落一笔，返回 call_id。production 自增；测试传固定 call_id 制造篡改场景。
+
+        task_id/run_id 缺省取当前归因上下文（attribution）——网关不感知任务，
+        归因由执行链在调用点注入（Spec 4 2.1）。
+        """
         if call_id is None:
             self._seq += 1
             call_id = f"c{self._seq:04d}"
-        self._entries.append(CallEntry(call_id, operation, attempts, usage, outcome))
+        ctx_task, ctx_run = current_attribution()
+        self._entries.append(CallEntry(
+            call_id, operation, attempts, usage, outcome,
+            task_id=ctx_task if task_id is None else task_id,
+            run_id=ctx_run if run_id is None else run_id,
+            provider=provider or operation,
+            flags=flags, cost_class=cost_class, cost=cost,
+        ))
         return call_id
 
     @property

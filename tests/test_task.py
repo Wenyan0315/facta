@@ -275,6 +275,7 @@ def test_to_dict_shape(tmp_path):
         # P0 工作区绑定 + 产物收口（S1-1/S1-3 契约新增，空=无绑定存量任务）
         "target_branch", "baseline", "worktree_branch", "candidate",
         "verifications", "merge_status", "merge_commit", "disposition",
+        "budget",   # Spec 4 2.3：任务预算上限（None=不限），有意的契约新增
     }
     # 产物=引用，不新建存储
     assert d["artifacts"] == {"session_id": "s9", "run_ids": ["r1"]}

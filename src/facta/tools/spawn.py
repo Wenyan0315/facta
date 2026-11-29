@@ -52,6 +52,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from facta.core.llm import LLM
+from facta.core.telemetry import attribution, current_attribution
 from facta.core.types import Message
 from facta.memory.store import Session
 from facta.orchestrator.agent import Agent
@@ -422,13 +423,18 @@ def fan_out_subagents(
     if len(entries) > MAX_FANOUT:
         return f"错误：一次最多 fan-out {MAX_FANOUT} 件（收到 {len(entries)} 件）——拆批再派"
 
+    attr = current_attribution()   # 提交前抓父链归因（contextvar 不随线程池传播）
+
     def _one(task: str, entry_tools: list[str] | None) -> tuple[RunResult, str]:
         try:
-            return spawn_subagent(
-                task, llm=llm, registry=registry, tools=entry_tools,
-                max_rounds=max_rounds, confirm=confirm, on_event=on_event,
-                should_cancel=should_cancel, read_only=True,
-            )
+            # 线程边界转录归因（Spec 4 2.1）：子 Agent 的模型调用仍记在所属
+            # 任务当前 Run 名下，不因并行而丢归因
+            with attribution(*attr):
+                return spawn_subagent(
+                    task, llm=llm, registry=registry, tools=entry_tools,
+                    max_rounds=max_rounds, confirm=confirm, on_event=on_event,
+                    should_cancel=should_cancel, read_only=True,
+                )
         except Exception as exc:   # spawn 自身兜底之外的意外（与 _run_parallel 同款防线）
             return RunResult.FAILED, f"错误：子任务执行异常（{exc}）"
 
