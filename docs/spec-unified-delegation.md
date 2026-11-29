@@ -46,9 +46,28 @@
 
 ## 本地验收
 
-- 全量 pytest 通过 1224 项，平台或可选依赖相关用例跳过 7 项。Ruff、mypy、前端构建和 VS Code TypeScript 检查通过。
-- 最终界面的 8 项 Chromium 用例通过，覆盖共享草稿、显式启动、写审批刷新去重、登记与选择 Git 仓库、评审模板、未通过后续跑、旧版本确认拒绝，以及执行对话返回任务。
+- 全量 pytest 通过 1225 项，平台或可选依赖相关用例跳过 7 项。Ruff、mypy、前端构建通过（VS Code TypeScript 检查依赖本机 VS Code 宿主，见下）。
+- 最终界面的 9 项 Chromium 用例通过，覆盖共享草稿、显式启动、写审批刷新去重、登记与选择 Git 仓库、评审模板、未通过后续跑、旧版本确认拒绝、执行对话返回任务，以及未选项目时的只读权限预览。
 - 浏览器联测使用脚本化模型和隔离测试仓库。真实模型的输出质量、真实仓库合入体验与 VS Code 宿主交互属于试用验证。
+
+## 本轮真实验收（2026-11-29）
+
+环境：macOS；Python 3.14；真实模型 `deepseek`（deepseek-chat，`.env` 配置）；服务从交接 worktree 以 `PYTHONPATH=<worktree>/src` 启动；临时 Git 仓库 `/tmp/facta-j2/repo`；界面核对用 Chromium（Playwright 1243）。
+
+| 旅程 | 结果 | 证据 |
+| --- | --- | --- |
+| 真实只读评审 | 通过 | 任务 `30fd5b62eb7341e499e62b3cb22fe721`（执行会话 `20261129-215838`）评审 `docs/spec-unified-delegation.md`；回答含 `文件:行号` 依据与单列「待验证项」；人工签收后 `outcome_evidence=verified`；刷新 `/tasks?task=…` 仍回到同一任务 |
+| 有改动交付 | 通过（另记录一处模型行为） | 任务 `eb4601e622ad48fb93634c4c38fc674f` 在沙箱分支修改 `README.md`，候选核验后合入 `b4de0310a210d532b5ec2df9501f7d16e8012470`；先预览、再手改工作树、用旧候选合入 → 409 拒绝；任务 `5cc3a0e702df4a27a11a3e55d3387fc3` 的 `run_command` 审批 `5208cd3c…` 刷新后仅 1 条 pending，批准一次后命令执行（`verifications=passed`） |
+| 接续与宿主 | 部分通过 | 来源会话 `20261129-220554` → 任务 `d1ddc47281cb4d219625cd88d7224285`，执行会话 `20261129-220554-1`；`waiting-steer` 后带说明 resume，同一任务 `run_ids` 由 1 增至 2 且 `source_session_id` 保留；界面显示「查看原对话 / 查看执行对话」，验收为「未完成」，刷新保持同一任务。VS Code 宿主不可用（本机无 `code` CLI 与扩展），未验证 |
+
+修复：
+
+- **权限预览缺失**：从 `/?compose=task&preset=review` 且未选项目进入时，`#task-scope` 只显示模板交付要求，不显示「只读」——与「启动前显示可用权限」不符。根因是 composer 仅在选择了项目时拼接权限文案；已改为始终拼接，并新增 Chromium 回归用例。
+
+仍待验证 / 已知限制：
+
+- 任务 `5cc3a0e7…` 中模型只执行了第一步（`python3 -c "print(42)"`），随后以「说一声我就继续」收尾；任务落 `done`（无计划、无验收契约，`legacy_unverified`），未创建 `NOTES.md`。界面如实显示「无检查记录 / 未设置验收」，未冒充通过；但 `done` 任务不提供任务级「继续」入口，属续跑语义的待定项。
+- 真实模型输出质量、真实仓库多人协作与 VS Code 宿主交互仍未验证；PR4b 式 kill/恢复演练不属本次范围。
 
 ## 后续范围
 

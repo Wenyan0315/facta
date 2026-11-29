@@ -359,6 +359,23 @@ def test_delegate_task_confirm_approve_done(task_server, browser):
     page.close()
 
 
+@pytest.mark.parametrize("task_server", ["review"], indirect=True)
+def test_review_preset_without_project_previews_readonly_scope(task_server, browser):
+    """权限预览不能因未选项目就消失：默认工作区也要写明只读权限。
+
+    回归：composer 曾只在选了项目时拼接 access 文案，从 ?compose=task&preset=review
+    进入（项目留空）时看不到「只读」——与产品「启动前显示可用权限」不符。
+    """
+    base, _repo = task_server
+    page = browser.new_page()
+    page.goto(f"{base}/?compose=task&preset=review")
+    page.wait_for_function("document.getElementById('task-preset').value === 'review'")
+    scope = page.locator("#task-scope").inner_text()
+    assert "只读" in scope
+    assert page.locator("#send").inner_text() == "启动任务"
+    page.close()
+
+
 def test_shared_composer_preserves_draft_and_only_sends_chat(server, browser):
     page = browser.new_page()
     page.goto(server)

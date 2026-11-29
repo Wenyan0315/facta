@@ -89,8 +89,7 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
       : authorization === "write" ? "可申请直接写入目标工作区，受此任务的写入授权约束。"
         : isBound ? "通用工具 · 在目标仓创建隔离工作区，写入受确认规则约束。"
           : "通用工具 · 使用 Facta 默认工作区，可能申请修改文件。";
-    find("task-scope").textContent = project.value
-      ? [access, preset?.delivery].filter(Boolean).join(" ") : (preset?.delivery ?? "");
+    find("task-scope").textContent = [access, preset?.delivery].filter(Boolean).join(" ");
     find("task-source").hidden = !source;
     find("task-material").hidden = !source?.text;
     find("task-material-text").textContent = source?.text ?? "";
