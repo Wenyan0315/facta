@@ -95,3 +95,7 @@ ignore = [
     "TRY003",                    # raise 带长消息字符串：项目错误消息风格（中文自述式），不引入错误类层级
     "PLR0911", "PLR0913", "PLR0915", "PLR0917",  # 复杂度门：安全函数逐条 return / 依赖注入缝参数多是项目风格
 ]
+
+[tool.ruff.lint.per-file-ignores]
+# review 试点夹具是「被评审对象」：buggy.py 的可变默认参数是刻意植入的缺陷（p2-spec-skill-pilot §2.1）
+"evals/skills/review/fixtures/*.py" = ["B006"]
