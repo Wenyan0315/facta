@@ -42,6 +42,7 @@ export const fetchRuns = () => get("/api/runs");   // Run 下钻摘要（既有�
 export const fetchTaskBilling = (taskId) => get(`/api/tasks/${taskId}/billing`);
 export const fetchTaskWorktree = (taskId) => get(`/api/tasks/${taskId}/worktree`);
 export const fetchSubtasks = (taskId) => get(`/api/tasks/${taskId}/subtasks`);
+export const fetchSubtaskSummaries = () => get("/api/subtask-summaries");
 export const fetchSkills = () => get("/api/skills");
 export const fetchProjects = async () => (await get("/api/projects")).projects;
 export const fetchStatus = () => get("/api/status");

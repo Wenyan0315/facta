@@ -173,7 +173,7 @@ export function ApprovalRow({ item, busy, editing, onEdit, onCancelEdit, onDecid
   );
 }
 
-export default function ApprovalPanel({ taskId, updatedAt, onDecided }) {
+export default function ApprovalPanel({ taskId, updatedAt, onDecided, hideEmpty = false }) {
   const [items, setItems] = useState(null);   // null = 未拉取
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
@@ -216,6 +216,9 @@ export default function ApprovalPanel({ taskId, updatedAt, onDecided }) {
   const list = items || [];
   const active = list.filter((a) => a.status !== "superseded");
   const history = list.filter((a) => a.status === "superseded");
+
+  // 空审批不应长期占据任务详情；加载失败仍保留错误，不静默消失。
+  if (hideEmpty && items !== null && list.length === 0 && !err) return null;
 
   return (
     <div class="tp-billing" data-testid="approval-panel">

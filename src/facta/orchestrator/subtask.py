@@ -314,3 +314,38 @@ def records_for_parent(store: SubtaskStore, parent_task_id: str) -> list[Subtask
     ]
     rows.sort(key=lambda r: (r.ordinal, r.created_at, r.subtask_id))
     return rows
+
+
+def subtask_summaries(store: SubtaskStore) -> dict[str, dict]:
+    """一次扫描生成任务列表协作摘要，避免前端逐任务请求形成 N+1。
+
+    只返回聚合计数与最近更新时间，不复制任务书、Session 或错误详情；
+    完整记录仍由 ``/api/tasks/{task_id}/subtasks`` 按需下钻。
+    """
+    counts: dict[str, dict] = {}
+    batches: dict[str, set[str]] = {}
+    for record in _iter_records(store):
+        row = counts.setdefault(record.parent_task_id, {
+            "total": 0,
+            "completed": 0,
+            "running": 0,
+            "queued": 0,
+            "failed": 0,
+            "interrupted": 0,
+            "cancelled": 0,
+            "attention": 0,
+            "batches": 0,
+            "updated_at": 0.0,
+        })
+        row["total"] += 1
+        if record.status in (
+            STATUS_COMPLETED, STATUS_RUNNING, STATUS_QUEUED,
+            STATUS_FAILED, STATUS_INTERRUPTED, STATUS_CANCELLED,
+        ):
+            row[record.status] += 1
+        row["updated_at"] = max(row["updated_at"], record.updated_at)
+        batches.setdefault(record.parent_task_id, set()).add(record.batch_id)
+    for task_id, row in counts.items():
+        row["attention"] = row[STATUS_FAILED] + row[STATUS_INTERRUPTED]
+        row["batches"] = len(batches[task_id])
+    return counts
