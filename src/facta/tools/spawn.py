@@ -489,23 +489,49 @@ def _resume_interrupted_subtask(
     """interrupted 原 attempt 续跑（Spec §3.3）：heal → resume 段 → 续跑 → 终态。
 
     返回 (None, 原因) = 记录被并发变更（CAS 失败，调用方按 mismatch 等人）。
-    轮数预算 = max(1, record.max_rounds - rounds_used)——同一 attempt 的总
-    预算不因重启归零（底片即游标）。operation_id 非空时随 CAS 落进记录
-    （PR3 恢复操作幂等键）。
+    轮数预算 = record.max_rounds - rounds_used：同一 attempt 的总预算不因重启
+    归零（底片即游标）；耗尽时直接落 failed(kind=budget) 且零模型调用——
+    恢复不能借用「至少执行一轮」的启动保护突破原任务预算（复审 P1）。
+    operation_id 非空时随 CAS 落进记录（PR3 恢复操作幂等键）。
     """
+    sub_session = load_subtask_session(store, rec.subtask_id)
+    rounds_used = _rounds_used(sub_session)
+    remaining = rec.max_rounds - rounds_used
+    if remaining <= 0:
+        def _exhaust(record: SubtaskRecord) -> None:
+            record.status = STATUS_FAILED
+            record.active_run_id = ""
+            record.finished_at = time.time()
+            record.rounds_used = rounds_used
+            record.error = {
+                "kind": "budget",
+                "message": f"轮次预算已耗尽（{rounds_used}/{rec.max_rounds}），恢复未再调用模型",
+            }
+            if operation_id:
+                record.recovery_operation_id = operation_id
+                record.recovery_kind = "resume"
+        if store.transition(
+            rec.subtask_id, expect_status=STATUS_INTERRUPTED,
+            expect_attempt=rec.attempt, mutate=_exhaust,
+        ) is None:
+            return None, "恢复被抢先：记录已不在 interrupted"
+        return (
+            RunResult.FAILED,
+            f"轮次预算已耗尽（{rounds_used}/{rec.max_rounds}），恢复未再调用模型",
+        )
+
     if store.transition(
         rec.subtask_id, expect_status=STATUS_INTERRUPTED, expect_attempt=rec.attempt,
         mutate=_mark_resumed(run_id, operation_id),
     ) is None:
         return None, "恢复被抢先：记录已不在 interrupted"
 
-    sub_session = load_subtask_session(store, rec.subtask_id)
     sub_agent = Agent(
         name="sub",
         system_prompt=TASK_TEMPLATE.format(task=rec.task_text),
         registry=registry,
         allowed_tools=frozenset(rec.tools),
-        max_tool_rounds=max(1, rec.max_rounds - _rounds_used(sub_session)),
+        max_tool_rounds=remaining,
     )
     ledger_file = store.ledger_path(rec.subtask_id, rec.attempt)
     writer = StrictCheckpointWriter(

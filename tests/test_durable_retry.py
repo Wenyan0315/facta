@@ -16,7 +16,7 @@ from facta.core.gateway import GatewayConfig, RobustLLM
 from facta.core.llm import LLM
 from facta.core.telemetry import CallLedger, UsageLedger, attribution
 from facta.core.types import Message
-from facta.memory.store import Session
+from facta.memory.store import Session, save_session
 from facta.orchestrator.agent import Agent
 from facta.orchestrator.subtask import (
     STATUS_CANCELLED,
@@ -65,6 +65,7 @@ def _make_record(
     task_text: str = "查甲",
     result_summary: str = "",
     error: dict | None = None,
+    max_rounds: int = 3,
     recovery_operation_id: str = "",
     recovery_kind: str = "",
     parent_task_id: str = TASK_ID,
@@ -78,7 +79,7 @@ def _make_record(
         parent_task_id=parent_task_id, parent_session_id=SESSION_ID,
         origin_run_id="run-old", parent_tool_call_id="call_old",
         ordinal=ordinal, task_text=task_text,
-        tools=["read_file"], max_rounds=3, read_only=True,
+        tools=["read_file"], max_rounds=max_rounds, read_only=True,
         status=status, attempt=attempt,
         result_summary=result_summary, error=error,
         recovery_operation_id=recovery_operation_id,
@@ -585,3 +586,73 @@ def test_consume_recovery_persists_receipt_before_clearing_request():
     assert count_receipts() == 1
     assert order == ["task"]                   # 无需再写父会话
     assert task.recovery_request is None
+
+
+# ---------- 复审 P1：恢复预算与事件归属 ----------
+
+
+def _write_rounds(store, rec, assistant_rounds):
+    s = Session()
+    s.messages.append(Message(role="system", content="sys"))
+    s.messages.append(Message(role="user", content=rec.task_text))
+    for i in range(assistant_rounds):
+        s.messages.append(Message(role="assistant", content=f"第 {i + 1} 轮"))
+    save_session(s, store.session_path(rec.subtask_id))
+
+
+def test_resume_budget_exhausted_makes_zero_model_calls():
+    """轮次用完的恢复必须零模型调用，并落 failed(kind=budget)。"""
+    store = SubtaskStore()
+    rec = _make_record(store, status=STATUS_INTERRUPTED, max_rounds=2)
+    _write_rounds(store, rec, 2)
+    llm = EchoLLM()
+    receipt, llm = _execute(store, rec, _parent_session(), "resume", llm=llm)
+    assert llm.calls == 0
+    assert "预算已耗尽" in receipt
+    final = store.load(rec.subtask_id)
+    assert final.status == STATUS_FAILED
+    assert final.error["kind"] == "budget"
+    assert final.rounds_used == 2
+
+
+def test_resume_with_one_round_left_calls_model_once():
+    store = SubtaskStore()
+    rec = _make_record(store, status=STATUS_INTERRUPTED, max_rounds=2)
+    _write_rounds(store, rec, 1)
+    llm = EchoLLM()
+    _receipt, llm = _execute(store, rec, _parent_session(), "resume", llm=llm)
+    assert llm.calls == 1
+    assert store.load(rec.subtask_id).status == STATUS_COMPLETED
+
+
+def test_events_carry_attempt_run_and_seq():
+    """事件必须能归属到执行段：attempt/run_id/seq 齐全，且不抄工具全文。"""
+    store = SubtaskStore()
+    rec = _make_record(
+        store, status=STATUS_RUNNING,
+        active_run_id="run-x", last_run_id="run-x",
+    )
+    store.append_event(rec.subtask_id, "tool_started", {
+        "id": "c1", "name": "read_file", "arguments": '{"secret": 1}',
+    })
+    store.append_event(rec.subtask_id, "tool_result", {
+        "id": "c1", "name": "read_file", "result": "长" * 400,
+    })
+    lines = [
+        json.loads(x)
+        for x in store.events_path(rec.subtask_id).read_text(encoding="utf-8").splitlines()
+    ]
+    assert [e["seq"] for e in lines] == [1, 2]
+    assert all(e["attempt"] == 1 and e["run_id"] == "run-x" for e in lines)
+    assert "arguments" not in lines[0] and "result" not in lines[1]
+
+    # 终态 active 清空后，事件仍归属最近执行段
+    store.transition(
+        rec.subtask_id, expect_status=STATUS_RUNNING,
+        mutate=lambda r: (setattr(r, "status", STATUS_COMPLETED), setattr(r, "active_run_id", "")),
+    )
+    store.append_event(rec.subtask_id, "recovered", {})
+    last = json.loads(
+        store.events_path(rec.subtask_id).read_text(encoding="utf-8").splitlines()[-1]
+    )
+    assert last["run_id"] == "run-x" and last["seq"] == 3
