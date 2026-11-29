@@ -240,3 +240,53 @@ class SubtaskStore:
 def load_subtask_session(store: SubtaskStore, subtask_id: str) -> Session:
     """读子 Session（PR2 恢复入口；PR1 只用于测试与下钻）。"""
     return load_session(store.session_path(subtask_id))
+
+
+def _iter_records(store: SubtaskStore) -> list[SubtaskRecord]:
+    """扫全量记录（启动 reconcile 与 barrier 定位共用的最小遍历）。"""
+    found: list[SubtaskRecord] = []
+    if not store.root.is_dir():
+        return found
+    for d in sorted(store.root.iterdir()):
+        if not d.is_dir() or not _ID_RE.match(d.name):
+            continue   # batches/ 等非子任务目录、临时文件不混入
+        record = store.load(d.name)
+        if record is not None:
+            found.append(record)
+    return found
+
+
+def reconcile_subtasks(store: SubtaskStore) -> int:
+    """启动 reconcile（R5 PR2，提案 §6.1）：非终态现场落 interrupted，返回处理条数。
+
+    - queued/running → interrupted，清 active_run_id，保留 attempt/session/
+      ledger/events（现场原样，等父 Run 新一轮接管）；
+    - completed/failed/cancelled/interrupted 不动（终态不被重启洗白；
+      interrupted 不重复处理）；
+    - 幂等：重跑零新状态、零执行事件、不增 attempt；
+    - 启动阶段不起子任务线程——恢复只由父 Task 的新 Run 驱动。
+    """
+    moved = 0
+
+    def _to_interrupted(rec: SubtaskRecord) -> None:
+        rec.status = STATUS_INTERRUPTED
+        rec.active_run_id = ""
+
+    for record in _iter_records(store):
+        if record.status not in (STATUS_QUEUED, STATUS_RUNNING):
+            continue
+        store.transition(
+            record.subtask_id,
+            expect_status=(STATUS_QUEUED, STATUS_RUNNING),
+            mutate=_to_interrupted,
+        )
+        moved += 1
+    return moved
+
+
+def records_for_tool_call(store: SubtaskStore, parent_tool_call_id: str) -> list[SubtaskRecord]:
+    """按父 tool_call id 检索 durable 记录（恢复侧定位未完结 barrier）。"""
+    return [
+        r for r in _iter_records(store)
+        if r.parent_tool_call_id == parent_tool_call_id
+    ]

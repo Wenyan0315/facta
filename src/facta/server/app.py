@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)   # ADR 076：finish 后的异步收官失�
 
 from facta import __version__
 from facta.core.telemetry import attribution, budget_scope
+from facta.core.types import Message
 from facta.knowledge.extract import sync_graph
 from facta.knowledge.graph import GRAPH_LOCK
 from facta.knowledge.sync import file_hash, sync_notes
@@ -65,6 +66,7 @@ from facta.orchestrator.agent import Agent
 from facta.orchestrator.assemble import AppContext, settle_session
 from facta.orchestrator.checkpoint import CheckpointWriter, Ledger, heal, ledger_path, read_ledger
 from facta.orchestrator.loop import RunResult, run_turn
+from facta.orchestrator.subtask import SubtaskStore, reconcile_subtasks
 from facta.orchestrator.task import (
     CONTINUE_RETRY_INTERVAL_S,
     CONTINUE_RETRY_TIMES,
@@ -121,6 +123,7 @@ from facta.tools.mcp_config import ServerSpec, load_server_specs
 from facta.tools.notes import record_provenance, resolve_note_path
 from facta.tools.registry import approval_policy
 from facta.tools.sandbox import detect_backend, sandbox_level
+from facta.tools.spawn import recover_fanout_barrier
 from facta.tools.worktree import (
     commit_and_merge_back,
     create_worktree,
@@ -783,6 +786,48 @@ class _ApprovalFlow:
             time.sleep(0.2)
 
 
+def _reply_status(run: Run, result: RunResult, reply: Message | None) -> str:
+    """run_turn 终态 → Run 状态与交付摘要（抽函数：_run_worker 的 branch 预算）。"""
+    if result is RunResult.COMPLETED and reply is not None:
+        run.preview = (reply.content or "")[:300]   # 任务视图的交付摘要
+        run.reply_text = reply.content or ""   # ADR 081：headless 同步端点的完整结果
+        return STATUS_COMPLETED
+    if result is RunResult.CANCELLED:
+        return STATUS_CANCELLED
+    return STATUS_FAILED
+
+
+def _recover_barrier_or_stuck(
+    ctx: AppContext,
+    run: Run,
+    session: Session,
+    agent: Agent,
+    on_confirm: Callable[[str, dict], bool] | None,
+    task: Task | None,
+    task_store: TaskStore | None,
+) -> bool:
+    """R5 PR2 barrier 接管（p1-spec-durable-recovery §3）：True=对不上已走 stuck。
+
+    接管在通用 heal 之前回填未完结 barrier（completed 兄弟只读、interrupted
+    原 attempt 续跑、failed 按原结果聚合）；对不上不猜 batch，落
+    blocked_reason + stuck 事件等人 resume（_task_verdict 走 waiting-steer）。
+    """
+    mismatch = recover_fanout_barrier(
+        session=session, agent=agent, llm=ctx.llm, run_id=run.run_id,
+        confirm=on_confirm,
+        on_event=run.emit,
+        should_cancel=lambda: run.cancel_requested,
+        save=lambda: ctx.store.save(run.session_id, session),
+    )
+    if not mismatch:
+        return False
+    if task is not None and task_store is not None:
+        task.blocked_reason = f"durable fan-out 现场对不上：{mismatch}"
+        task_store.save(task)
+    run.emit("stuck", {"tools": ["fan_out_subagents"]})
+    return True
+
+
 def _run_worker(
     ctx: AppContext,
     run: Run,
@@ -942,6 +987,10 @@ def _run_worker(
             agent, workspace,
             binding=_task_binding(task) if task is not None else None,
         )
+        # R5 PR2：durable fan-out 现场接管（p1-spec-durable-recovery §3）
+        if _recover_barrier_or_stuck(ctx, run, session, agent, on_confirm, task, task_store):
+            status = STATUS_COMPLETED   # 半截 barrier 不喂模型；stuck 语义等人 resume
+            return
         ledger = ledger_path(run.session_id)
         # 绑定 save：writer 因此不懂 SessionStore，测试可注入
         writer = CheckpointWriter(ledger, lambda: ctx.store.save(run.session_id, session))
@@ -977,13 +1026,8 @@ def _run_worker(
             on_confirm=on_confirm,
             steer_source=run.take_steer,   # ADR 115：steering 拉缝（检查点① drain）
         )
-        # 终态判定：RunResult 枚举替代 None 二义性（S4 评审 #3）
-        if result is RunResult.COMPLETED and reply is not None:
-            run.preview = (reply.content or "")[:300]   # 任务视图的交付摘要
-            run.reply_text = reply.content or ""   # ADR 081：headless 同步端点的完整结果
-            status = STATUS_COMPLETED
-        elif result is RunResult.CANCELLED:
-            status = STATUS_CANCELLED
+        # 终态判定：RunResult 枚举替代 None 二义性（S4 评审 #3，见 _reply_status）
+        status = _reply_status(run, result, reply)
         # ADR 116：settle 节=skip 的技能不跑 settle（不固化记忆），标题就地补一个
         if skip_settle and session.title is None:
             session.title = derive_title(session)
@@ -2006,6 +2050,9 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
 
     store.on_run_event = _bus_forward
     task_store.on_save = _task_updated
+    # R5 PR2：durable 子任务启动 reconcile（幂等、无线程）——非终态现场落
+    # interrupted 等父 Run 接管；终态不被重启洗白（p1-spec-durable-recovery §2）
+    reconcile_subtasks(SubtaskStore())
     # ADR 117 §1 启动恢复：非终态任务按语义回落（running 干净→queued 且
     # next_text 清空代打；熔断/取消不因重启洗白）+ 触发点③首拍调度——
     # 回落的排队任务立刻有机会被拉起（requeue_on_boot 幂等，重启重跑无副作用）。

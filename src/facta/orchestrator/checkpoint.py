@@ -125,6 +125,16 @@ class CheckpointWriter:
         except OSError:
             pass   # 写不进去 = 本轮没有崩溃恢复能力，但不该因此拒跑任务
 
+    def resume(self, run_id: str) -> None:
+        """中断续跑（R5 PR2，提案 §4.3）：append-only 追加新 Run 段，不截断。
+
+        与 begin 的分工：begin 服务「新 attempt / 新一轮」（旧账本无消费者，
+        截断重写）；resume 服务「同一 attempt 被中断后续跑」——旧 run/intent/
+        result 行是崩溃现场证据，一行都不能丢。多 Run 段共存，read_ledger
+        按 id 配对天然兼容。
+        """
+        self._append({"type": "run", "run_id": run_id})
+
     def end(self, run_id: str, status: str) -> None:
         """收尾行：人工排查时能一眼看出这轮是正常结束还是被中断。"""
         self._append({"type": "done", "run_id": run_id, "status": status})
@@ -193,6 +203,10 @@ class StrictCheckpointWriter(CheckpointWriter):
             raise PersistenceError(
                 f"子任务账本初始化失败（{self._ledger}）：{exc}"
             ) from exc
+
+    def resume(self, run_id: str) -> None:
+        """中断续跑同款严格版：追加失败即抛（durable 承诺不静默降级）。"""
+        self._append({"type": "run", "run_id": run_id})
 
     def _append(self, record: dict) -> None:
         record["ts"] = _now()
