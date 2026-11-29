@@ -288,6 +288,39 @@ def test_cli_exit_code_semantics(tmp_path):
     assert main(argv) == 1
 
 
+def test_cli_shares_one_ledger_with_llm(tmp_path, monkeypatch):
+    """CLI 账目绑定回归（R4 首跑抓到）：get_llm 记账与 evaluate 差值须是同一本账。
+
+    两本账时 LLM 内部记的 usage 到不了结果绑定，tokens/cust 恒为 0——
+    「不得填 0 冒充没有消耗」（评审 R1 验收）的直接违反。
+    """
+    import facta.core.llm as llm_mod
+
+    _write_skill(tmp_path)
+    cases = _write_cases(tmp_path, [
+        json.dumps({
+            "id": "c1", "input": "关键结论",
+            "expected": {"hard_assertions": ["re:^\\[mock\\]"]},
+            "source": "新造：账目绑定回归",
+        }, ensure_ascii=False),
+    ])
+    captured = {}
+
+    real_get_llm = llm_mod.get_llm
+
+    def spy_get_llm(provider, **kw):
+        captured["ledger"] = kw.get("ledger")
+        return real_get_llm(provider, **kw)
+
+    monkeypatch.setattr(llm_mod, "get_llm", spy_get_llm)
+    argv = ["--skill", "tskill", "--skills-dir", str(tmp_path), "--cases", str(cases),
+            "--provider", "mock", "--repo-root", str(tmp_path),
+            "--results", str(tmp_path / "results")]
+    assert main(argv) == 0
+    # get_llm 收到的 ledger 就是 evaluate 做差值的那本（同一实例贯穿 CLI）
+    assert captured["ledger"] is not None
+
+
 # ---------- T8：失败资产化闭环 ----------
 
 

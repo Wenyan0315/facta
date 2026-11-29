@@ -26,11 +26,21 @@
 - `--results` 缺省落 `evals/skills/review/results/`，文件名 `<digest8>-<model>-<ts>.json`；
 - 换人设/改断言后 `skill_digest` 变化，旧结果自动标 `stale`，不冒充「已验证」。
 
-## 3. 当前状态：未评测
+## 3. 当前状态：已首跑（2026-11-29）
 
-本目录在真实模型首跑并落 `results/` 之前**没有**任何结果，「未评测」是诚实状态。
-离线环境下只验证了用例可加载、判定语义与退出码（`tests/test_skill_eval.py` T7/T8），
-不宣称任何模型能过这三条用例。
+真实模型首跑已完成：**deepseek-chat，3/3 通过**，结果落 `results/cc6d8368-deepseek-chat-20261129T115224+0000.json`。
+
+| 指标 | 观测 |
+|---|---|
+| 完成率 | 3/3（硬断言全过） |
+| 误报（人工核实） | 0——三条回答逐条核过：类型 1 定位准确、类型 2 未凑数、类型 3 明说冲突未编造 |
+| Token | 2.5k/0.7k、2.5k/0.4k、28.8k/1.6k（in/out） |
+| 费用 | 合计 ≈ ¥0.039 |
+| 时延 | 5.6s / 3.0s / 17.3s |
+
+首跑同时抓到并修复一个真实 bug：CLI 的 `get_llm` 与 `evaluate` 各拿一本 `UsageLedger`，账目差值恒为 0（假零消耗，违反「不得填 0 冒充没有消耗」）；修复后重跑出上表真实数字，假零账目的结果文件已删除。
+
+离线环境下另有判定语义与退出码测试（`tests/test_skill_eval.py` T7/T8）。
 
 ## 4. 失败资产化流程（每次真实失败都走一遍）
 
@@ -60,4 +70,5 @@
 
 | 版本 | 日期 | 变更 |
 |---|---|---|
-| v1 | 2026-11-29 | 新增 3 条试点用例（`review-real-issue-anchor` / `review-clean-code` / `review-conflicting-evidence`）与三个静态夹具，均为新造并写明理由；尚未真实模型定标 |
+| v1 | 2026-11-29 | 新增 3 条试点用例（`review-real-issue-anchor` / `review-clean-code` / `review-conflicting-evidence`）与三个静态夹具，均为新造并写明理由 |
+| v2 | 2026-11-29 | 真实模型首跑（deepseek-chat）3/3 通过；发现并修复 CLI 账目双本账 bug（tokens/cost 恒 0），重跑出真实数字；删除假零账目结果文件 |
