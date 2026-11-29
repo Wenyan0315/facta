@@ -17,6 +17,7 @@ import json
 import logging
 
 from facta.core.llm import LLM
+from facta.core.telemetry import call_purpose
 from facta.core.types import Message
 from facta.memory.learned import STATUS_PREFIXES
 from facta.tools.files import read_file_succeeded, write_file_succeeded
@@ -225,13 +226,14 @@ def _summarize(llm: LLM, old_summary: str | None, fresh: list[Message]) -> str:
         parts.append(f"【已有摘要】\n{old_summary}")
     dialog = "\n".join(f"[{m.role}] {m.content}" for m in fresh)
     parts.append(f"【待并入的对话】\n{dialog}")
-    reply = llm.generate(
-        [
-            Message(role="system", content=_SUMMARY_PROMPT),
-            Message(role="user", content="\n\n".join(parts)),
-        ],
-        None,   # 铁律②：内部调用绝不递菜单
-    )
+    with call_purpose("summary"):   # R1：摘要调用单独归因，不混进主循环
+        reply = llm.generate(
+            [
+                Message(role="system", content=_SUMMARY_PROMPT),
+                Message(role="user", content="\n\n".join(parts)),
+            ],
+            None,   # 铁律②：内部调用绝不递菜单
+        )
     return reply.content
 
 

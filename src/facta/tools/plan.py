@@ -42,6 +42,7 @@ from datetime import UTC, datetime
 from difflib import SequenceMatcher
 
 from facta.core.llm import LLM
+from facta.core.telemetry import reset_call_purpose, set_call_purpose
 from facta.core.types import Message
 from facta.evalkit.judge import parse_judge_json
 from facta.evalkit.ranking import staleness_at_k
@@ -301,6 +302,7 @@ def _verify_delivery(llm: LLM | None, view: Plan, summary: str) -> str | None:
     """
     if llm is None:
         return None
+    purpose_token = set_call_purpose("delivery_review")   # R1：回验单独归因
     try:
         # 关键安全设计：内部这次调用【绝不传 tools】——沿用 notes.py
         # search_and_summarize 的既有裁定：① 传了就可能工具调工具无限递归；
@@ -318,6 +320,8 @@ def _verify_delivery(llm: LLM | None, view: Plan, summary: str) -> str | None:
         ))])
     except Exception:   # 回验器故障绝不阻断收官（含网关超时/额度/网络）
         return None
+    finally:
+        reset_call_purpose(purpose_token)
     data = parse_judge_json(reply.content)
     if data is None or data.get("score") != 0:
         return None
