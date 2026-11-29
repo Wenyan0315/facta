@@ -289,17 +289,22 @@ def _mark_running(run_id: str) -> Callable[[SubtaskRecord], None]:
     def mutate(record: SubtaskRecord) -> None:
         record.status = STATUS_RUNNING
         record.active_run_id = run_id
+        record.last_run_id = run_id   # 终态也要能回答「最近一次是谁跑的」
         record.started_at = time.time()
     return mutate
 
 
-def _mark_resumed(run_id: str, operation_id: str = "") -> Callable[[SubtaskRecord], None]:
+def _mark_resumed(
+    run_id: str, operation_id: str = "", kind: str = "resume",
+) -> Callable[[SubtaskRecord], None]:
     """恢复续跑的 running 迁移：不动 started_at——同一 attempt 的时钟不归零。"""
     def mutate(record: SubtaskRecord) -> None:
         record.status = STATUS_RUNNING
         record.active_run_id = run_id
+        record.last_run_id = run_id
         if operation_id:
             record.recovery_operation_id = operation_id
+            record.recovery_kind = kind
     return mutate
 
 
@@ -723,17 +728,25 @@ def check_recovery_request(
         return f"未知操作：{kind!r}（只认 resume/retry）", 422
     if not isinstance(operation_id, str) or not operation_id.strip():
         return "operation_id 不能为空", 422
+    # 同 operation 识别必须先于 expected_attempt CAS：retry 把 attempt 1→2 后，
+    # 客户端超时重放原 body（expected_attempt=1）仍是同一操作，必须返回原结果，
+    # 不能把网络重试变成新的状态冲突（复审 P0-2）。
+    if rec.recovery_operation_id == operation_id:
+        if rec.recovery_kind and rec.recovery_kind != kind:
+            return (
+                f"同一 operation 已用于 {rec.recovery_kind}，不能改用 {kind}", 422,
+            )
+        if rec.status in (STATUS_QUEUED, STATUS_RUNNING):
+            return "", 0   # 同 operation：恢复句柄幂等，不重复执行
+        if rec.status in _TERMINAL_SUBTASK:
+            return "", 0   # 同 operation 已终态：只补交付回执
     if not isinstance(expected_attempt, int) or expected_attempt != rec.attempt:
         return f"expected_attempt 不符（当前 attempt {rec.attempt}）", 422
     if rec.status in (STATUS_QUEUED, STATUS_RUNNING):
-        if rec.recovery_operation_id == operation_id:
-            return "", 0   # 同 operation：恢复句柄幂等，不重复执行
         return (
             f"子任务正在执行中（operation {str(rec.recovery_operation_id or '')[:8] or '未知'}）",
             409,
         )
-    if rec.recovery_operation_id == operation_id and rec.status in _TERMINAL_SUBTASK:
-        return "", 0   # 同 operation 已终态：只补交付回执
     if kind == "resume":
         if rec.status == STATUS_COMPLETED:
             return "", 0   # §7.1：completed 上 resume 返回原结果，不执行
@@ -783,12 +796,14 @@ def _retry_subtask(
     def _mark_retry(r: SubtaskRecord) -> None:
         r.status = STATUS_RUNNING
         r.active_run_id = run_id
+        r.last_run_id = run_id
         r.attempt = new_attempt
         r.started_at = time.time()
         r.finished_at = 0.0
         r.error = None
         r.result_summary = ""
         r.recovery_operation_id = operation_id
+        r.recovery_kind = "retry"
 
     if store.transition(
         rec.subtask_id, expect_status=STATUS_FAILED, expect_attempt=old_attempt,

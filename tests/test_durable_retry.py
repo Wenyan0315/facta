@@ -66,9 +66,11 @@ def _make_record(
     result_summary: str = "",
     error: dict | None = None,
     recovery_operation_id: str = "",
+    recovery_kind: str = "",
     parent_task_id: str = TASK_ID,
     ordinal: int = 1,
     active_run_id: str = "",
+    last_run_id: str = "",
 ) -> SubtaskRecord:
     sid = new_subtask_id()
     record = SubtaskRecord(
@@ -80,7 +82,9 @@ def _make_record(
         status=status, attempt=attempt,
         result_summary=result_summary, error=error,
         recovery_operation_id=recovery_operation_id,
+        recovery_kind=recovery_kind,
         active_run_id=active_run_id,
+        last_run_id=last_run_id,
         started_at=time.time(),
     )
     sub = Session()
@@ -325,6 +329,9 @@ def test_api_resume_flow_end_to_end(tmp_path):
         time.sleep(0.05)
     view = client.get(f"/api/tasks/{tid}/subtasks").json()
     assert len(view) == 1 and view[0]["status"] == "completed"
+    # P0-3：最近执行段与排队真值来自服务端字段，不靠前端猜
+    assert view[0]["last_run_id"] and view[0]["active_run_id"] == ""
+    assert view[0]["recovery_pending"] is False
     text = "\n".join(
         m.content or "" for m in ctx.store.load(
             client.get(f"/api/tasks/{tid}").json()["session_id"],
@@ -333,18 +340,20 @@ def test_api_resume_flow_end_to_end(tmp_path):
     assert f"operation {OP[:8]}" in text          # 回执已交付
     assert "旧聚合" not in text                    # 无旧聚合可动（现场即父会话）
 
-    # completed 上 retry → 422；同 operation 重放 → 幂等（不重复执行）
+    # 同 op 跨类型（resume 落下的 operation 拿去 retry）→ 422，明确拒绝复用
     r3 = client.post(
         f"/api/tasks/{tid}/subtasks/{rec.subtask_id}/retry",
         json={"expected_attempt": 1, "operation_id": OP},
     )
-    assert r3.status_code == 200   # 同 op 已终态：幂等返回恢复请求视图
-    # 等 r3 的请求被消费掉（回执已交付 → 走普通文本），再验证纯状态矩阵
-    deadline = time.time() + 8
-    while time.time() < deadline:
-        if client.get(f"/api/tasks/{tid}").json()["status"] == "waiting-steer":
-            break
-        time.sleep(0.05)
+    assert r3.status_code == 422
+    # 同 op 同类型终态重放 → 200 replayed，返回原结果、不再新建 Run
+    r3b = client.post(
+        f"/api/tasks/{tid}/subtasks/{rec.subtask_id}/resume",
+        json={"expected_attempt": 1, "operation_id": OP},
+    )
+    assert r3b.status_code == 200
+    assert r3b.json()["replayed"] is True
+    assert r3b.json()["subtask_status"] == "completed"
     r4 = client.post(
         f"/api/tasks/{tid}/subtasks/{rec.subtask_id}/retry",
         json={"expected_attempt": 1, "operation_id": "op-new"},
@@ -398,7 +407,7 @@ def test_subtask_view_contract(tmp_path):
     # 故意乱序创建：排序由服务端负责（U2）
     _make_record(store, status=STATUS_COMPLETED, task_text="甲", ordinal=1,
                  result_summary="查到 3 条", active_run_id="run-aaaa1111",
-                 parent_task_id=task.task_id)
+                 last_run_id="run-aaaa1111", parent_task_id=task.task_id)
     _make_record(store, status=STATUS_INTERRUPTED, task_text="乙", ordinal=2,
                  parent_task_id=task.task_id)
     _make_record(store, status=STATUS_FAILED, task_text="丙", ordinal=3,
@@ -415,14 +424,17 @@ def test_subtask_view_contract(tmp_path):
     first = items[0]
     for key in ("subtask_id", "status", "attempt", "active_run_id",
                 "origin_run_id", "recovery_operation_id", "error",
-                "result_summary", "rounds_used", "max_rounds", "artifact_refs"):
+                "result_summary", "rounds_used", "max_rounds", "artifact_refs",
+                "last_run_id", "recovery_pending"):
         assert key in first
     assert first["active_run_id"] == "run-aaaa1111"
+    assert first["last_run_id"] == "run-aaaa1111"
     assert items[2]["error"]["code"] == "E_X"
-    # 恢复已排队如实可见（前端据此不给按钮，不得显示「已恢复」）
+    # 历史 operation 不冒充排队（复审 P0-3）：只有真实待消费请求才置 pending
     assert items[3]["recovery_operation_id"] == "op-queued"
-    # U5：列表只暴露记录字段，不含子任务会话内容
-    assert set(first) == {f.name for f in fields(SubtaskRecord)}
+    assert all(i["recovery_pending"] is False for i in items)
+    # U5：列表只暴露记录字段 + 派生 pending，不含子任务会话内容
+    assert set(first) == {f.name for f in fields(SubtaskRecord)} | {"recovery_pending"}
     assert "messages" not in first
     # U4：queued 上的 resume 由后端 CAS 拒绝（前端矩阵与后端判据一致，不依赖前端自觉）
     r = client.post(
@@ -436,6 +448,32 @@ def test_subtask_view_contract(tmp_path):
         json={"expected_attempt": items[0]["attempt"], "operation_id": "op-new"},
     )
     assert r2.status_code == 422
+
+
+def test_subtask_recovery_pending_is_derived_from_task_request(tmp_path):
+    """P0-3：pending 只认「当前待消费请求」，历史 operation 不算排队。"""
+    from facta.orchestrator.task import TaskStore
+
+    task_store = TaskStore()
+    task = task_store.create("待恢复任务")
+    task.status = "waiting-steer"
+    store = SubtaskStore()
+    done = _make_record(store, status=STATUS_COMPLETED, ordinal=1,
+                        parent_task_id=task.task_id,
+                        recovery_operation_id="op-history", recovery_kind="resume")
+    failed = _make_record(store, status=STATUS_FAILED, ordinal=2,
+                          parent_task_id=task.task_id)
+    task.recovery_request = {
+        "kind": "retry", "subtask_id": failed.subtask_id,
+        "expected_attempt": 1, "operation_id": "op-pending",
+    }
+    task_store.save(task)
+
+    client = _view_app(tmp_path)
+    items = client.get(f"/api/tasks/{task.task_id}/subtasks").json()
+    assert items[0]["subtask_id"] == done.subtask_id
+    assert items[0]["recovery_pending"] is False   # 历史 operation 不冒充排队
+    assert items[1]["recovery_pending"] is True
 
 
 
@@ -467,3 +505,83 @@ def test_subtask_summaries_are_batched_and_scoped_to_parent(tmp_path):
     assert rows[second.task_id]["total"] == 1
     assert rows[second.task_id]["attention"] == 0
     assert "task_text" not in response.text and "messages" not in response.text
+
+
+# ---------- 复审 P0-2：同 operation 识别先于 expected_attempt CAS ----------
+
+
+def test_same_operation_replay_precedes_attempt_cas():
+    """retry 把 attempt 1→2 后，原 body 重放仍是同一操作：通过且零执行。"""
+    store = SubtaskStore()
+    running = _make_record(
+        store, status=STATUS_RUNNING, attempt=2,
+        recovery_operation_id=OP, recovery_kind="retry",
+    )
+    # 原 body（expected_attempt=1）重放：不能因 CAS 判 422
+    assert check_recovery_request("retry", running, 1, OP) == ("", 0)
+    # 同 op 跨类型 → 明确拒绝
+    assert check_recovery_request("resume", running, 1, OP)[1] == 422
+    # 不同 op + 旧 attempt → 仍走 CAS 拒绝
+    assert check_recovery_request("retry", running, 1, "op-other")[1] == 422
+
+    terminal = _make_record(
+        store, status=STATUS_FAILED, attempt=2,
+        recovery_operation_id=OP, recovery_kind="retry",
+    )
+    assert check_recovery_request("retry", terminal, 1, OP) == ("", 0)
+
+
+# ---------- 复审 P0-1：回执先持久化，再清恢复请求 ----------
+
+
+def test_consume_recovery_persists_receipt_before_clearing_request():
+    """两个崩溃边界：回执未写 → 补交付一次；已写 → 不重复追加。"""
+    from types import SimpleNamespace
+
+    from facta.server.app import _consume_recovery
+
+    store = SubtaskStore()
+    rec = _make_record(
+        store, status=STATUS_COMPLETED, result_summary="已归档",
+        recovery_operation_id=OP, recovery_kind="resume",
+    )
+    request = {
+        "kind": "resume",
+        "subtask_id": rec.subtask_id,
+        "expected_attempt": 1,
+        "operation_id": OP,
+    }
+    session = Session()
+    order: list[str] = []
+
+    class _Store:
+        def save(self, session_id, target):
+            order.append("session")
+
+    class _Tasks:
+        def save(self, target):
+            order.append("task")
+
+    task = SimpleNamespace(recovery_request=dict(request))
+    run = SimpleNamespace(
+        run_id="run-parent", session_id=SESSION_ID,
+        cancel_requested=False, emit=lambda *a, **k: None,
+    )
+    ctx = SimpleNamespace(llm=None, store=_Store())
+    agent = _agent()
+
+    def count_receipts():
+        return sum(1 for m in session.messages if "恢复回执" in (m.content or ""))
+
+    assert _consume_recovery(ctx, run, session, agent, None, task, _Tasks()) is True
+    assert count_receipts() == 1
+    assert order == ["session", "task"]        # 回执先落盘，才清请求
+    assert task.recovery_request is None
+
+    # 崩溃边界 2：回执已写、请求尚未清理 → 重启再消费不重复追加
+    task.recovery_request = dict(request)
+    order.clear()
+    assert _consume_recovery(ctx, run, session, agent, None, task, _Tasks()) is True
+    assert count_receipts() == 1
+    assert order == ["task"]                   # 无需再写父会话
+    assert task.recovery_request is None

@@ -73,8 +73,10 @@ class SubtaskRecord:
     read_only: bool
     status: str = STATUS_QUEUED
     attempt: int = 1
-    active_run_id: str = ""
+    active_run_id: str = ""       # 只表示当前活跃 Run；终态清空
+    last_run_id: str = ""         # 最近一次实际执行段；终态保留（UI 展示真值）
     recovery_operation_id: str | None = None
+    recovery_kind: str = ""       # resume / retry：与 operation 成对，防跨类型复用
     result_summary: str = ""
     error: dict | None = None
     artifact_refs: list[str] = field(default_factory=list)

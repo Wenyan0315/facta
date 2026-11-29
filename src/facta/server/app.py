@@ -852,14 +852,16 @@ def _consume_recovery(
     on_confirm: Callable[[str, dict], bool] | None,
     task: Task | None,
     task_store: TaskStore | None,
-) -> str:
+) -> bool:
     """R5 PR3：消费 Task.recovery_request（p1-spec-durable-retry §3）。
 
-    返回回执 = 本轮 user_text 换成回执交主 Agent；空串 = 无请求或回执已
-    交付（走普通续跑文本）。执行/补交付由 execute_recovery_request 收口。
+    返回 True = 本轮消费了恢复请求（回执已进父 Session 或本无需交付）。
+    顺序是 durableness 的契约（复审 P0-1）：**回执写进父 Session 并落盘成功，
+    才清 Task 上的 recovery_request**——先清后写会留下「请求没了、父 Agent 也
+    没回执」的崩溃窗口，重启无法补交付。
     """
     if task is None or not task.recovery_request:
-        return ""
+        return False
     receipt = execute_recovery_request(
         session=session, agent=agent, llm=ctx.llm, run_id=run.run_id,
         request=task.recovery_request,
@@ -869,10 +871,13 @@ def _consume_recovery(
         save=lambda: ctx.store.save(run.session_id, session),
         store=SubtaskStore(),
     )
+    if receipt:
+        session.messages.append(Message(role="user", content=receipt))
+        ctx.store.save(run.session_id, session)   # 先持久化回执，再清请求
     task.recovery_request = None
     if task_store is not None:
         task_store.save(task)
-    return receipt
+    return True
 
 
 def _run_worker(
@@ -1038,10 +1043,10 @@ def _run_worker(
         if _recover_barrier_or_stuck(ctx, run, session, agent, on_confirm, task, task_store):
             status = STATUS_COMPLETED   # 半截 barrier 不喂模型；stuck 语义等人 resume
             return
-        # R5 PR3：恢复请求消费（p1-spec-durable-retry §3）——回执换掉本轮 user_text
-        receipt = _consume_recovery(ctx, run, session, agent, on_confirm, task, task_store)
-        if receipt:
-            user_text = receipt
+        # R5 PR3：恢复请求消费（p1-spec-durable-retry §3）——回执已进底片，
+        # 本轮走续跑语义（user_text=None），不再二次追加回执
+        if _consume_recovery(ctx, run, session, agent, on_confirm, task, task_store):
+            user_text = None
         ledger = ledger_path(run.session_id)
         # 绑定 save：writer 因此不懂 SessionStore，测试可注入
         writer = CheckpointWriter(ledger, lambda: ctx.store.save(run.session_id, session))
@@ -2766,10 +2771,6 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             if pending.get("operation_id") != body.operation_id:
                 raise HTTPException(409, "已有恢复操作进行中")
             return {"task_id": task.task_id, "recovery_request": pending}   # 同 operation 幂等
-        if task.status not in (TASK_WAITING_STEER, TASK_BLOCKED):
-            raise HTTPException(
-                422, f"状态 {task.status} 不可发起恢复（只有 waiting-steer / blocked）",
-            )
         sub_store = SubtaskStore()
         rec = sub_store.load(subtask_id)
         if rec is None or rec.parent_task_id != task.task_id:
@@ -2777,6 +2778,22 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         err, code = check_recovery_request(kind, rec, body.expected_attempt, body.operation_id)
         if err:
             raise HTTPException(code, err)
+        # 同 operation 已终态（含 retry 后再次失败）：返回原操作结果，不再入队
+        # 一次 Run（复审 P0-2：网络重放不能变成新的状态迁移）
+        if (
+            rec.recovery_operation_id == body.operation_id
+            and rec.status in ("completed", "failed", "cancelled")
+        ):
+            return {
+                "task_id": task.task_id,
+                "replayed": True,
+                "subtask_status": rec.status,
+                "recovery_request": None,
+            }
+        if task.status not in (TASK_WAITING_STEER, TASK_BLOCKED):
+            raise HTTPException(
+                422, f"状态 {task.status} 不可发起恢复（只有 waiting-steer / blocked）",
+            )
         task.recovery_request = {
             "kind": kind,
             "subtask_id": subtask_id,
@@ -2810,7 +2827,15 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     def list_subtasks(task_id: str):
         """子任务清单：真实状态/attempt/操作键（UI 不把「可恢复」写成「已恢复」）。"""
         task = _require_task(task_id)
-        return [asdict(r) for r in records_for_parent(SubtaskStore(), task.task_id)]
+        pending = task.recovery_request or {}
+        rows = []
+        for rec in records_for_parent(SubtaskStore(), task.task_id):
+            row = asdict(rec)
+            # 派生真值（复审 P0-3）：只有「当前待消费请求」才算排队；
+            # recovery_operation_id 是历史标识，前端不得据非空猜状态
+            row["recovery_pending"] = pending.get("subtask_id") == rec.subtask_id
+            rows.append(row)
+        return rows
 
     @app.get("/api/tasks/{task_id}/worktree")
     def get_task_worktree(task_id: str):
