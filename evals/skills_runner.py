@@ -295,17 +295,27 @@ def main(argv: list[str] | None = None) -> int:
                         help="结果落盘目录（缺省 evals/skills/<name>/results/）")
     args = parser.parse_args(argv)
 
+    # .env 先行（与 frozen_eval/server 入口同款）：API key 在 .env 里，
+    # 不加载就得手工 export 才能跑真实模型
+    from dotenv import load_dotenv
+
     from facta.core.audit import AuditLog
     from facta.core.llm import get_llm  # 延迟导入：测试路径不背 provider 依赖
     from facta.skills import build_skill_registry
     from facta.tools.context import ToolContext
+
+    load_dotenv()
 
     skills_dir = args.skills_dir or (Path(__file__).parent.parent / "data" / "skills")
     skill_path = skills_dir / f"{args.skill}.md"
     cases_path = args.cases or (EVALS_SKILLS_DIR / args.skill / "cases.jsonl")
     results_dir = args.results or (EVALS_SKILLS_DIR / args.skill / "results")
 
-    llm = get_llm(args.provider, with_mock_fallback=False)
+    # 一本账贯穿：get_llm 记的与 evaluate 做差值的是同一本 UsageLedger——
+    # 两本账时真实 usage 记进 LLM 内部账本，结果绑定的 tokens/cost 恒为 0
+    # （R4 首跑实测抓到的绑定破坏，评审「不得填 0 冒充没有消耗」的反面）
+    ledger = UsageLedger()
+    llm = get_llm(args.provider, ledger=ledger, with_mock_fallback=False)
     registry = build_skill_registry(
         ToolContext(notes_dir=Path.cwd() / "notes"), AuditLog(Path.cwd() / "data" / "audit"),
         args.repo_root.resolve(),
@@ -315,7 +325,7 @@ def main(argv: list[str] | None = None) -> int:
         provider=args.provider, model=args.model,
         llm=llm, registry=registry,
         results_dir=results_dir,
-        ledger=UsageLedger(),
+        ledger=ledger,
     )
     for case in doc["cases"]:
         mark = "PASS" if case["pass"] else "FAIL"
