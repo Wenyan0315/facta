@@ -50,11 +50,11 @@ function newOperationId() {
   return `op-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-// recovery_operation_id 会作为历史记录留到终态，不能再用「非空」推断仍在排队。
-// 在后端提供独立 pending 字段前，仅进行中的状态可显示恢复请求处理中；
-// failed / interrupted 始终保留人工操作入口。
+// 排队的真值由后端派生字段决定（复审 P0-3）：recovery_operation_id 是历史
+// 标识，终态仍会保留，不能据「非空」推断仍在排队。failed / interrupted
+// 在没有真实待消费请求时始终保留人工操作入口。
 function recoveryPending(rec) {
-  return Boolean(rec.recovery_operation_id) && ["queued", "running"].includes(rec.status);
+  return Boolean(rec.recovery_pending);
 }
 
 function actionFor(rec) {
@@ -124,6 +124,7 @@ function TechnicalDetails({ rec }) {
     ["子任务 ID", rec.subtask_id],
     ["Batch ID", rec.batch_id],
     ["当前 Run", rec.active_run_id],
+    ["最近 Run", rec.last_run_id],
     ["初始 Run", rec.origin_run_id],
     ["执行次数", `第 ${rec.attempt ?? "—"} 次尝试`],
     ["模型轮次", `${rec.rounds_used ?? 0} / ${rec.max_rounds ?? "—"}`],
