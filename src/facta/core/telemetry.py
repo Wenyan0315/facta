@@ -78,6 +78,16 @@ def budget_guard() -> str | None:
     return _BUDGET_GUARD.get()()
 
 
+def current_budget_guard() -> Callable[[], str | None]:
+    """读预算闸本体（默认放行）——线程边界转录用（P1 双注入，Spec 4）。
+
+    与 budget_guard 的分工：那个读「裁决」（发起前判据），这个读「闸本体」
+    供 fan-out / executor 在提交侧捕获、子线程内 budget_scope 注入——
+    contextvar 不随线程池传播，不转录就是默认放行（预算闸被线程边界击穿）。
+    """
+    return _BUDGET_GUARD.get()
+
+
 @dataclass
 class UsageLedger:
     """进程级账本：累计 token、钱、成败。字段只增不减。"""

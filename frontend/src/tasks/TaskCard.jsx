@@ -204,7 +204,7 @@ export default function TaskCard({ task, runs, onChanged }) {
         setStale(false);
         setWt(null);
       } catch (e) {
-        if (/重新核验/.test(e.message) || (e.status === 409 && /失效/.test(e.message))) {
+        if (/重新核验|重新生成预览|确认版本/.test(e.message) || (e.status === 409 && /失效/.test(e.message))) {
           setStale(true);
           setSettleR(null);
           setWt(await fetchTaskWorktree(task.task_id));   // 预览顺手刷新

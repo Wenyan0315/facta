@@ -8,17 +8,22 @@
 - 旧布尔端点 POST /api/runs/{id}/confirm 映射到该 Run 当前 pending 项（test_app/
   test_authorization 的旧语义回归由那两份文件钉，这里钉映射面）；
 - 审批挂起不占全局执行槽（waiting_approval 不计入上限），同会话互斥条不变；
-- 重启恢复：未决项重新呈现等待裁决（同参再现复用原项）、已决已执行项再现自动
-  套用原裁决原结果（不重新弹窗、不重跑）、已批准但结果未知 → unknown_result
-  「结果未知，需核验」不自动执行（走核验重新审）。
+- 重启恢复：未决项重新呈现等待裁决（同参再现复用原项）、已决已执行项不自动
+  套用（P0-3：同参新操作是新操作，真弹窗真执行）、已批准但结果未知 →
+  unknown_result「结果未知，需核验」不自动执行（走核验重新审）；
+- P0-3 结果回填仅限同一操作 ID：恢复回填证据 source=restored 并携带执行时候选，
+  heal 原样回注不重跑（R9）。
 
 单测层（ApprovalStore 原语）在 tests/test_approvals.py；本文件全走 TestClient。
 """
 
 import json
+import subprocess
 import time
+import uuid
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from facta.core.llm import ScriptedLLM
@@ -28,7 +33,9 @@ from facta.memory.store import Session, SessionStore
 from facta.memory.todos import TodoStore
 from facta.orchestrator.agent import Agent
 from facta.orchestrator.assemble import AppContext, ensure_persona
+from facta.orchestrator.checkpoint import Ledger, heal
 from facta.orchestrator.task import TASK_DONE, TaskStore
+from facta.server import app as app_mod
 from facta.server.app import create_app
 from facta.server.run_store import ApprovalStore, RunStore
 from facta.tools.registry import Tool, ToolRegistry
@@ -185,9 +192,23 @@ def test_a1_pending_item_persisted_and_survives_restart(tmp_path):
 
     resp = _decide(restarted, item["id"], True)          # 重启后可裁决
     assert resp.status_code == 200 and resp.json()["approval"]["status"] == "approved"
-    assert _wait_task_status(restarted, task_id, {TASK_DONE}) == TASK_DONE   # 裁决生效
-    cur = _approvals_of(restarted, task_id)[0]
-    assert cur["executed"] is True and cur["result"].startswith("probe:a")   # 结果回填
+    # 本用例的「重启」复用同一个 RunStore，旧 worker 仍在跑：任务会再排一轮，
+    # 第二轮同参调用按 P0-3 是新操作（另需真裁决）——循环处理直到 done。
+    # 真实进程重启（无旧 worker）由 A6 覆盖。
+    deadline = time.time() + 20
+    status = ""
+    while time.time() < deadline:
+        status = restarted.get(f"/api/tasks/{task_id}").json()["status"]
+        if status == TASK_DONE:
+            break
+        pending = [it for it in _approvals_of(restarted, task_id) if it["status"] == "pending"]
+        if pending:
+            _decide(restarted, pending[-1]["id"], True)
+        time.sleep(0.1)
+    assert status == TASK_DONE   # 裁决生效
+    by_id = {it["id"]: it for it in _approvals_of(restarted, task_id)}
+    assert by_id[item["id"]]["executed"] is True
+    assert by_id[item["id"]]["result"].startswith("probe:a")   # 结果回填到该 ID
 
 
 # ---------- A2：重复裁决幂等 ----------
@@ -335,12 +356,12 @@ def test_a6_pending_reprised_on_resume_and_decides(tmp_path):
     assert done_items[0]["result"].startswith("probe:a")   # 执行结果回填审批项
 
 
-# ---------- A7：已决动作再现自动套用（不弹窗不重跑）----------
+# ---------- A7：同参新操作真实执行（P0-3 收窄：不再套用旧裁决/旧结果）----------
 
 
-def test_a7_replay_auto_applies_and_backfills_result(tmp_path):
-    # 同（tool, arguments, target）第二次出现：套用原裁决原结果——只弹一次窗、
-    # 只执行一次，执行结果回填审批项
+def test_a7_same_params_new_operation_executes_again(tmp_path):
+    # P0-3：同（tool, arguments, target）第二次出现是**新操作**——新建审批项、
+    # 真弹窗、真执行；旧结果不得回注（参数指纹分不清「同一操作」与「同参新操作」）
     calls: list[dict] = []
     run_store = RunStore()
     app = create_app(
@@ -349,37 +370,36 @@ def test_a7_replay_auto_applies_and_backfills_result(tmp_path):
     )
     client = TestClient(app)
     task_id = client.post("/api/tasks", json={"goal": "干活"}).json()["task_id"]
-    item = _wait_pending(client, task_id)
-    _decide(client, item["id"], True)
+    first = _wait_pending(client, task_id)
+    _decide(client, first["id"], True)
+
+    second = _wait_pending(client, task_id)          # 第二次真弹窗（新审批项）
+    assert second["id"] != first["id"] and second["status"] == "pending"
+    _decide(client, second["id"], True)
     assert _wait_task_status(client, task_id, {TASK_DONE}) == TASK_DONE
 
-    assert calls == [{"cmd": "a"}]                 # 第二次调用不重跑
-    items = _approvals_of(client, task_id)
-    assert len(items) == 1                         # 第二次不新建审批项（不重新弹窗）
-    assert items[0]["executed"] is True and items[0]["result"]   # 结果回填
-    run = run_store.get(items[0]["run_id"])
-    results = [e.data["result"] for e in run.events if e.type == "tool.result"]
-    assert results == [items[0]["result"], items[0]["result"]]   # 原结果回注，两帧一致
-    assert sum(1 for e in run.events if e.type == "confirm.request") == 1
+    assert calls == [{"cmd": "a"}, {"cmd": "a"}]     # 两次都真实执行
+    items = {it["id"]: it for it in _approvals_of(client, task_id)}
+    assert len(items) == 2 and all(it["executed"] is True for it in items.values())
+    assert set(items) >= {first["id"], second["id"]}
 
 
-def test_a7_restart_replays_decided_action(tmp_path):
-    # 重启后已决已执行项再现：自动套用原裁决原结果（不重新弹窗、不重跑）
+def test_a7_restart_new_operation_executes_again(tmp_path):
+    # 重启后同参调用也是新操作：旧已决项不自动套用——重新走审、真执行
     calls: list[dict] = []
     ctx = _make_ctx(_probe_llm("a"), tmp_path / "sessions", _probe_registry(calls))
-    task_id, _ = _seed_leftover(ctx, approved=True, executed=True, result="orig-result")
+    task_id, old = _seed_leftover(ctx, approved=True, executed=True, result="orig-result")
     run_store = RunStore()
     client = TestClient(create_app(ctx, store=run_store))
 
+    fresh = _wait_pending(client, task_id)           # 新审批项（不套用旧裁决）
+    assert fresh["id"] != old.id
+    _decide(client, fresh["id"], True)
     assert _wait_task_status(client, task_id, {TASK_DONE}) == TASK_DONE
-    assert calls == []                             # 不重跑已完成工作
+    assert calls == [{"cmd": "a"}]                   # 真执行，不是回注旧结果
     items = _approvals_of(client, task_id)
-    assert len(items) == 1 and items[0]["status"] == "approved"   # 不新建、不弹窗
-    run_id = client.get(f"/api/tasks/{task_id}").json()["run_ids"][0]
-    run = run_store.get(run_id)
-    results = [e.data["result"] for e in run.events if e.type == "tool.result"]
-    assert results == ["orig-result"]              # 原结果回注
-    assert not [e for e in run.events if e.type == "confirm.request"]   # 不重新弹窗
+    assert {it["id"] for it in items} >= {old.id, fresh["id"]}
+    assert [it for it in items if it["id"] == old.id][0]["result"] == "orig-result"   # 旧项原样留档
 
 
 # ---------- A8：unknown_result 核验路径 ----------
@@ -468,3 +488,117 @@ def test_a_legacy_bool_confirm_maps_to_run_pending_item(tmp_path):
 
     again = client.post(f"/api/runs/{item['run_id']}/confirm", json={"approve": False})
     assert again.status_code == 409   # 无 pending（已决非 pending）→ 维持现状
+
+
+# ---------- R7-R9：P0-3 结果复用收窄（同参新操作真执行 / 同 ID 恢复回填）----------
+
+
+@pytest.fixture()
+def repo(tmp_path, monkeypatch):
+    """真 git 仓库 + 沙箱目录分家（test_artifact_merge.repo 同款）。"""
+    from facta.tools import worktree as wt_mod
+
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    monkeypatch.setattr(wt_mod, "WORKSPACE_ROOT", repo_dir)
+    monkeypatch.setattr(wt_mod, "WORKTREES_DIR", tmp_path / "worktrees")
+    (repo_dir / "base.py").write_text("base\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo_dir, check=True)
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"],
+        cwd=repo_dir,
+        check=True,
+    )
+    return repo_dir
+
+
+def _repo_call(name: str, args: dict) -> dict:
+    return {"id": uuid.uuid4().hex[:8], "name": name, "arguments": json.dumps(args)}
+
+
+def _repo_task(llm: ScriptedLLM, repo: Path, *, goal: str = "修一下") -> tuple[TestClient, str]:
+    """任务跑在真仓库沙箱里（registry 恒裸，沙箱重锚自带五件）。"""
+    client = TestClient(create_app(_make_ctx(llm, repo.parent / "sessions", ToolRegistry())))
+    tid = client.post("/api/tasks", json={"goal": goal, "repo_root": str(repo)}).json()["task_id"]
+    assert _wait_task_status(client, tid, {TASK_DONE}, timeout=60.0) == TASK_DONE
+    return client, tid
+
+
+def test_r7_pass_then_break_same_command_executes_again(repo):
+    # R7：首次检查通过 → 改坏文件 → 同参重跑：第二次真实执行并记录 failed，
+    # 两条证据都是 executed、候选各异（旧通过结果不得回注到新候选）
+    cmd = "grep base base.py"
+    llm = ScriptedLLM([
+        Message(role="assistant", content="",
+                tool_calls=[_repo_call("run_command", {"command": cmd})]),
+        Message(role="assistant", content="",
+                tool_calls=[_repo_call("write_file", {"path": "base.py", "content": "changed\n"})]),
+        Message(role="assistant", content="",
+                tool_calls=[_repo_call("run_command", {"command": cmd})]),
+        Message(role="assistant", content="完成"),
+    ])
+    client, tid = _repo_task(llm, repo)
+
+    verifications = client.get(f"/api/tasks/{tid}").json()["verifications"]
+    assert [v["result"] for v in verifications] == ["passed", "failed"]   # 第二次真跑
+    assert [v["name"] for v in verifications] == [cmd, cmd]
+    assert all(v["source"] == "executed" for v in verifications)
+    assert verifications[0]["candidate"] != verifications[1]["candidate"]   # 绑定各自候选
+
+
+def test_r8_fail_then_fix_same_command_executes_again(repo):
+    # R8 反向：先失败 → 修复 → 同参重跑：第二次真实执行记录 passed
+    cmd = "grep x base.py"
+    llm = ScriptedLLM([
+        Message(role="assistant", content="",
+                tool_calls=[_repo_call("run_command", {"command": cmd})]),
+        Message(role="assistant", content="",
+                tool_calls=[_repo_call("write_file", {"path": "base.py", "content": "x\n"})]),
+        Message(role="assistant", content="",
+                tool_calls=[_repo_call("run_command", {"command": cmd})]),
+        Message(role="assistant", content="完成"),
+    ])
+    client, tid = _repo_task(llm, repo)
+
+    verifications = client.get(f"/api/tasks/{tid}").json()["verifications"]
+    assert [v["result"] for v in verifications] == ["failed", "passed"]
+    assert all(v["source"] == "executed" for v in verifications)
+
+
+def test_r9_restart_restores_same_operation_evidence(tmp_path):
+    # R9：崩溃恢复同一已完成操作（同 ID）——heal 原样回注不重跑，
+    # 回填证据 source=restored 且携带执行时候选；同参新操作存在时不得回填旧结果
+    tasks = TaskStore()
+    task = tasks.create("恢复检查")
+    approvals = ApprovalStore(tmp_path / "approvals.json")
+    item = approvals.create(task.task_id, "crashed-run", "run_command", {"command": "true"}, "true")
+    approvals.decide(item.id, True)
+    approvals.record_result(item.id, "exit code: 0", "cand-执行时")
+
+    call = {"id": "c1", "name": "run_command", "arguments": json.dumps({"command": "true"})}
+    session = Session(messages=[Message(role="assistant", content="", tool_calls=[call])])
+    ledger = Ledger(results={"c1": "exit code: 0"})
+    assert heal(session, ledger, ToolRegistry()) == 1     # 原样回注，不执行工具
+    app_mod._restore_verifications(
+        session, 1, ledger, task, tasks, approvals, "cand-恢复时"
+    )
+
+    assert len(task.verifications) == 1
+    v = task.verifications[0]
+    assert v["source"] == "restored" and v["approval_id"] == item.id
+    assert v["result"] == "passed" and v["candidate"] == "cand-执行时"   # 不拿现状冒充
+    assert approvals.get(item.id).result == "exit code: 0"               # 原结果仍按 ID 可查
+    assert approvals.get(item.id).executed is True                       # 只执行过一次
+    assert len(session.messages) == 2                                    # 仅 heal 追加一条
+
+    # 同参新操作（新 ID，pending）存在：旧结果不得跨 ID 回填
+    approvals.create(task.task_id, "new-run", "run_command", {"command": "true"}, "true")
+    call2 = {"id": "c2", "name": "run_command", "arguments": json.dumps({"command": "true"})}
+    session2 = Session(messages=[Message(role="assistant", content="", tool_calls=[call2])])
+    ledger2 = Ledger(results={"c2": "exit code: 0"})
+    assert heal(session2, ledger2, ToolRegistry()) == 1
+    app_mod._restore_verifications(
+        session2, 1, ledger2, task, tasks, approvals, "cand-恢复时"
+    )
+    assert len(task.verifications) == 1   # 未回填（最新同参项是另一操作的新 ID）

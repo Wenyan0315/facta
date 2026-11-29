@@ -53,7 +53,7 @@ from facta.memory.learned import (
 from facta.memory.store import Session, derive_title
 from facta.orchestrator.agent import Agent
 from facta.orchestrator.assemble import AppContext, settle_session
-from facta.orchestrator.checkpoint import CheckpointWriter, heal, ledger_path, read_ledger
+from facta.orchestrator.checkpoint import CheckpointWriter, Ledger, heal, ledger_path, read_ledger
 from facta.orchestrator.loop import RunResult, run_turn
 from facta.orchestrator.task import (
     CONTINUE_RETRY_INTERVAL_S,
@@ -90,6 +90,7 @@ from facta.server.run_store import (
     APPROVAL_APPROVED,
     APPROVAL_REJECTED,
     APPROVAL_SUPERSEDED,
+    APPROVAL_UNKNOWN,
     STATUS_CANCELLED,
     STATUS_COMPLETED,
     STATUS_FAILED,
@@ -108,7 +109,7 @@ from facta.tools import worktree as wt_module
 from facta.tools.context import WorkspaceBinding
 from facta.tools.mcp_config import ServerSpec, load_server_specs
 from facta.tools.notes import record_provenance, resolve_note_path
-from facta.tools.registry import ToolRegistry, approval_policy
+from facta.tools.registry import approval_policy
 from facta.tools.sandbox import detect_backend, sandbox_level
 from facta.tools.worktree import (
     commit_and_merge_back,
@@ -371,10 +372,11 @@ class ResumeRequest(BaseModel):
 
 
 class WorktreeActionRequest(BaseModel):
-    """任务沙箱收口的请求体（S2-3）：merge=合入 / discard=丢弃 / 恢复选项裁决。
+    """任务沙箱收口的请求体（S2-3 + P0-2）：merge=合入 / discard=丢弃 / 恢复选项裁决。
 
-    action ∈ merge | discard | reattach | merge_direct。candidate 可选——
-    前端把 GET worktree 的候选标识原样带回，不一致即预览失效 409（重新核验）。
+    action ∈ merge | discard | reattach | merge_direct。candidate：merge /
+    merge_direct 必带（确认版本入口）——前端把 GET worktree 的候选标识原样
+    带回，缺省或不一致即 409（重新生成预览并确认）；discard 不要求。
     """
 
     action: str
@@ -637,11 +639,18 @@ class _ApprovalFlow:
     照进事件流，载荷加法键 approval_id/target（旧消费方忽略，兼容规则）。
     """
 
-    def __init__(self, run: Run, approvals: ApprovalStore, task: Task | None) -> None:
+    def __init__(
+        self,
+        run: Run,
+        approvals: ApprovalStore,
+        task: Task | None,
+        candidate_of: Callable[[], str] | None = None,
+    ) -> None:
         self.run = run
         self.approvals = approvals
         self.task = task
         self.task_id = task.task_id if task is not None else ""
+        self._candidate_of = candidate_of or (lambda: "")
         self._lock = threading.Lock()
         self._waits = 0
         self._prev_status = run.status
@@ -673,41 +682,34 @@ class _ApprovalFlow:
         })
         return approved
 
-    def auto_apply(self, tool: str, arguments: dict) -> str | None:
-        """P1 2.5 自动套用：同（tool, arguments, target）已决已执行项重现 → 回注
-        原结果（不重新弹窗、不重跑工具）。
-
-        只对任务跑（task_id 非空）：聊天端恢复语义不承诺（spec 4 兼容规则），
-        确认弹窗语义不变；write 档已授权任务的写两件照旧免停执行（write-auth
-        语义一字不动），不走回注。未命中（含 unknown_result）→ 真挂起重走审。
-        """
-        if not self.task_id:
-            return None
-        if self.task is not None and self.task.authorized_write and tool in ("write_file", "write_note"):
-            return None
-        hit = self.approvals.match_decided(
-            self.task_id, tool, dict(arguments), _approval_target(tool, arguments)
-        )
-        return hit.result if hit is not None else None
-
-    def track(self, type_: str, data: dict) -> None:
+    def track(self, type_: str, data: dict) -> str:
         """工具事件配对（spec 2.5 执行结果回填）：tool_started 记 id→参数键，
         tool_result 按键配回审批项 record_result（可恢复查询 + match_decided 判据）。
         spawn 子流的 sub.tool.* 同名配对——隔离的是主上下文，不是审计账。
-        同名同参并行确认按序配对（FIFO）；触发信号＝实测配对错位再上 tool_call id 透传。"""
+        同名同参并行确认按序配对（FIFO）；触发信号＝实测配对错位再上 tool_call id 透传。
+
+        返回本次配上的审批项 id（无 = 空串）：P0-3 验证证据按它锚定操作 ID，
+        结果只回填到该项、不跨项复用。
+        """
         kind = type_.removeprefix("sub.").replace(".", "_")   # sub.tool.started → tool_started
         if kind == "tool_started":
             raw = str(data.get("arguments") or "")
             try:
                 args = json.loads(raw) if raw.strip() else {}
             except json.JSONDecodeError:
-                return
+                return ""
             self._key_by_id[str(data.get("id", ""))] = _approval_key(str(data.get("name", "")), args)
-        elif kind == "tool_result":
+            return ""
+        if kind == "tool_result":
             key = self._key_by_id.pop(str(data.get("id", "")), None)
             pending = self._items_by_key.get(key or "")
             if pending:
-                self.approvals.record_result(pending.popleft(), str(data.get("result") or ""))
+                item_id = pending.popleft()
+                self.approvals.record_result(
+                    item_id, str(data.get("result") or ""), self._candidate_of()
+                )
+                return item_id
+        return ""
 
     def _reuse_pending(self, tool: str, arguments: dict, target: str) -> ApprovalItem | None:
         """P1 2.5「未决项重新呈现」：同任务同工具同参同目标的 pending 项复用——
@@ -759,45 +761,6 @@ class _ApprovalFlow:
             if self.run.cancel_requested:
                 return False, None
             time.sleep(0.2)
-
-
-class _AutoApplyRegistry(ToolRegistry):
-    """审批自动套用的执行面拦截（P1 2.5）：命中已决已执行的同参项时回注原结果，
-    不重新弹窗也不重跑工具。
-
-    拦截必须在 registry.execute **之前**：确认缝（confirm）只回 bool，批准后
-    工具照跑、原结果带不回来——「套用原裁决 + 原结果（不重跑）」只能在执行前
-    拦下整次调用。其余调用原样透传 super().execute：确认闸门、审计、参数校验
-    一处不分叉（委托 base 的同一批 Tool 对象，闭包锚定的资源原样共享）。
-    """
-
-    def __init__(self, base: ToolRegistry, auto_apply: Callable[[str, dict], str | None]) -> None:
-        super().__init__(audit=base.audit, scope_check=base.scope_check)
-        for name in base.names():
-            tool = base.get(name)
-            if tool is not None:
-                self.register(tool)
-        self._auto_apply = auto_apply
-
-    def execute(
-        self,
-        name: str,
-        arguments_json: str,
-        confirm: Callable[[str, dict], bool] | None = None,
-        on_event: Callable[[str, dict], None] | None = None,
-        should_cancel: Callable[[], bool] | None = None,
-    ) -> str:
-        try:
-            args: dict | None = json.loads(arguments_json) if arguments_json.strip() else {}
-        except json.JSONDecodeError:
-            args = None
-        if args is not None:
-            replayed = self._auto_apply(name, args)
-            if replayed is not None:
-                return replayed
-        return super().execute(
-            name, arguments_json, confirm=confirm, on_event=on_event, should_cancel=should_cancel
-        )
 
 
 def _run_worker(
@@ -865,10 +828,15 @@ def _run_worker(
     # 本仓全局（＝现状：未登记仓的内容固化进全局，116 触发信号挂档）
     settle_learned = resolve_learned_dir(repo_root, LEARNED_DIR) or LEARNED_DIR
     # P1：审批消费面——request_confirm 迁到审批项（持久化、按项裁决、幂等，
-    # spec 2.1/2.2）；同参已决动作再现自动套用（见 _ApprovalFlow.auto_apply）；
-    # 执行结果回填挂在工具事件缝（_forward → flow.track）。缺省 ApprovalStore()
-    # 走数据目录真档——create_app 恒显式注入（测试隔离同款路径推导）。
-    flow = _ApprovalFlow(run, approvals or ApprovalStore(), task)
+    # spec 2.1/2.2）；P0-3 收窄：同参新操作一律真实执行，不复用旧裁决/旧结果
+    # （操作身份由审批项 ID 承载）；执行结果回填挂在工具事件缝
+    # （_forward → flow.track）。缺省 ApprovalStore() 走数据目录真档——
+    # create_app 恒显式注入（测试隔离同款路径推导）。
+    _binding = _task_binding(task) if task is not None else None
+    flow = _ApprovalFlow(
+        run, approvals or ApprovalStore(), task,
+        candidate_of=(lambda: _candidate_of(workspace, _binding)) if workspace is not None else None,
+    )
     # ADR 117 §3：write 档技能任务的「任务级首写授权」——app 层包装
     # on_confirm：写两件在已授权任务里直接放行（免停），未授权则真挂起
     # （run 进 waiting-approval），approve 后先置位 Task.authorized_write
@@ -909,7 +877,7 @@ def _run_worker(
     # 拒绝·超时·中断→not_run，不装绿；candidate=执行收口时快照，M9 预览失效判据）。
     pending_verifications: dict[str, str] = {}
 
-    def _verify_track(type_: str, data: dict) -> None:
+    def _verify_track(type_: str, data: dict, approval_id: str = "") -> None:
         if workspace is None or task is None or task_store is None:
             return
         if data.get("name") != "run_command":
@@ -922,17 +890,24 @@ def _run_worker(
         name = pending_verifications.pop(str(data.get("id", "")), None)
         if name is None:
             return
-        task.verifications.append(
-            _verification(name, str(data.get("result") or ""), _candidate_of(workspace))
-        )
+        task.verifications.append(_verification(
+            name, str(data.get("result") or ""), _candidate_of(workspace, _task_binding(task)),
+            source="executed", approval_id=approval_id,
+        ))
         task_store.save(task)
 
     def _verify_flush() -> None:
-        """执行中断/未完成的 run_command 收尾登记 not_run——如实不粉饰。"""
+        """执行中断/未完成的 run_command 收尾登记 not_run——如实不粉饰。
+
+        source=unknown：这条检查发起过但结果没回来（中断/崩溃），不是「执行
+        完成的失败」，而是「结果未知」——不冒充 executed 也不装绿。
+        """
         if not pending_verifications or task is None or task_store is None or workspace is None:
             return
         for name in pending_verifications.values():
-            task.verifications.append(_verification(name, "", _candidate_of(workspace)))
+            task.verifications.append(_verification(
+                name, "", _candidate_of(workspace, _task_binding(task)), source="unknown",
+            ))
         pending_verifications.clear()
         task_store.save(task)
     try:
@@ -947,20 +922,26 @@ def _run_worker(
             agent, workspace,
             binding=_task_binding(task) if task is not None else None,
         )
-        # P1 2.5 自动套用的执行面拦截（挂在沙箱重锚之后：两层各管各的替换）
-        agent = replace(agent, registry=_AutoApplyRegistry(agent.registry, flow.auto_apply))
         ledger = ledger_path(run.session_id)
         # 绑定 save：writer 因此不懂 SessionStore，测试可注入
         writer = CheckpointWriter(ledger, lambda: ctx.store.save(run.session_id, session))
         # heal 必须在 begin 之前——begin 会截断账本，先截就丢了「上次跑没跑过」的证据
-        healed = heal(session, read_ledger(ledger), agent.registry)
+        before_heal = len(session.messages)
+        persisted = read_ledger(ledger)
+        healed = heal(session, persisted, agent.registry)
         if healed:
             run.emit("run.healed", {"count": healed})
+            # P0-3：恢复回填——heal 原样回注的 run_command 结果按持久审批项 ID
+            # 认领为验证证据（source=restored），不重跑；同参新操作已存在则不回填
+            _restore_verifications(
+                session, before_heal, persisted, task, task_store, flow.approvals,
+                _candidate_of(workspace, _binding) if workspace is not None else "",
+            )
         writer.begin(run.run_id)
 
         def _forward(type_: str, data: dict) -> None:
-            _verify_track(type_, data)          # S2-4：验证登记先于外发（同一执行点同一快照）
-            flow.track(type_, data)             # P1 2.5：工具结果回填审批项（同点同快照）
+            approval_id = flow.track(type_, data)   # P1 2.5：结果只回填该 ID 的审批项
+            _verify_track(type_, data, approval_id)  # S2-4：验证登记先于外发（同一执行点同一快照）
             writer.on_event(type_, data)        # 先落盘再外发：客户端看见的事实必然已在盘上
             run.emit(_EVENT_MAP.get(type_, type_), data)
 
@@ -1139,14 +1120,94 @@ def _command_of(data: dict) -> str:
     return str(args.get("command") or raw)
 
 
-def _verification(name: str, result: str, candidate: str) -> dict:
-    """验证记录（Spec 2.4）：exit 0→passed / 非 0→failed / 无退出码（拒绝、超时、
-    中断、未完成）→ not_run——运行失败或未执行的验证如实展示，不装绿。"""
+def _verification(
+    name: str,
+    result: str,
+    candidate: str,
+    *,
+    source: str = "executed",
+    approval_id: str = "",
+) -> dict:
+    """验证记录（Spec 2.4 + P0-3 §4）：exit 0→passed / 非 0→failed / 无退出码
+    （拒绝、超时、中断、未完成）→ not_run——运行失败或未执行的验证如实展示，
+    不装绿。
+
+    source ∈ executed（本次真实执行）/ restored（重启恢复同 ID 原结果回填，
+    不重跑）/ unknown（发起过但结果未知）；approval_id 锚定操作 ID（无审批链
+    的直接执行=空串）——结果、裁决、证据各存各的，恢复回填只认同一 ID。
+    """
     m = re.match(r"exit code: (-?\d+)", result)
     verdict = "not_run"
     if m is not None:
         verdict = "passed" if m.group(1) == "0" else "failed"
-    return {"name": name, "result": verdict, "time": time.time(), "candidate": candidate}
+    return {
+        "name": name, "result": verdict, "time": time.time(), "candidate": candidate,
+        "source": source, "approval_id": approval_id,
+    }
+
+
+def _restore_verifications(
+    session: Session,
+    start: int,
+    ledger: Ledger,
+    task: Task | None,
+    task_store: TaskStore | None,
+    approvals: ApprovalStore,
+    current_candidate: str,
+) -> None:
+    """重启恢复回填（P0-3 契约 3）：heal 补上的 run_command 工具结果按审批项
+    认领成验证证据，不重跑工具。
+
+    `start` = heal 前的消息长度，只看本次补上的尾部（更早轮次在当时的执行点
+    已登记过证据，重扫会造重复）。认领规则：
+      - 最新同参项已批准且已执行、且账本里有结果 → source=restored，候选取
+        该操作执行时的 candidate（不拿恢复时的现状冒充）；
+      - 最新同参项为 unknown_result → source=unknown（证据 not_run）；
+      - 最新同参项是别的状态（同参新操作 pending/rejected）→ 不回填旧结果
+        （「跨 ID 同参不得回填」）。
+    """
+    if task is None or task_store is None:
+        return
+    calls: dict[str, dict] = {}
+    for msg in session.messages:
+        for spec in msg.tool_calls or []:
+            calls[str(spec.get("id"))] = spec
+    changed = False
+    for msg in session.messages[start:]:
+        if msg.role != "tool":
+            continue
+        call = calls.get(msg.tool_call_id or "")
+        if call is None or call.get("name") != "run_command":
+            continue
+        raw = str(call.get("arguments") or "")
+        try:
+            args = json.loads(raw) if raw.strip() else {}
+        except json.JSONDecodeError:
+            continue
+        item = approvals.find(
+            task.task_id, "run_command", args, _approval_target("run_command", args)
+        )
+        if item is None:
+            continue
+        name = str(args.get("command") or raw)
+        if item.status == APPROVAL_UNKNOWN:
+            task.verifications.append(_verification(
+                name, "", current_candidate, source="unknown", approval_id=item.id,
+            ))
+        elif (
+            item.status == APPROVAL_APPROVED
+            and item.executed
+            and (msg.tool_call_id or "") in ledger.results
+        ):
+            task.verifications.append(_verification(
+                name, item.result, item.candidate or current_candidate,
+                source="restored", approval_id=item.id,
+            ))
+        else:
+            continue
+        changed = True
+    if changed:
+        task_store.save(task)
 
 
 def _branch_exists(repo: Path, branch: str) -> bool:
@@ -1183,28 +1244,87 @@ def _metadata_conflict(task: Task, wt: Path) -> str:
     return ""
 
 
-def _candidate_of(wt: Path) -> str:
-    """候选标识 = {HEAD 12 位}.{指纹}（Spec 2「候选版本 SHA」，幂等可比较即可）。
+def _sandbox_owned(task: Task, binding: WorkspaceBinding | None, wt: Path) -> str:
+    """归属校验收口（P0-1）：持久记录与 Git 元数据一致才返回空=归属确认。
 
-    ①段（已提交未合入）由 HEAD 承载，②③④段由指纹承载：指纹 =
-    sha256(status --porcelain + diff) 前 8 位，空工作区 = clean。
+    任何删除动作（丢弃、自动清理、清理重试）的前置，校验收口此一处：记录
+    worktree / worktree_branch / 绑定 repo_root 与 Git 元数据（_checked_out_branch、
+    _branch_exists、worktree 归属仓库）比对，任一不一致返回冲突原因串——
+    调用方零删除、保留现场。记录分支缺省（无绑定旧任务）按创建约定
+    agent/<目录名> 反推，与 _sandbox_cleared 同一口径。
+    """
+    repo = binding.repo_root if binding is not None else wt_module.WORKSPACE_ROOT
+    recorded = task.worktree_branch or f"agent/{wt.name}"
+    if wt.is_dir():
+        root = wt_module._worktree_repo_root(wt)
+        if root is not None and root.resolve() != repo.resolve():
+            return f"worktree 归属仓库 {root} 与记录仓库 {repo} 不一致"
+        actual = _checked_out_branch(wt)
+        if recorded and actual and actual != recorded:
+            return f"记录分支 {recorded} 与目录实际检出分支 {actual} 不一致"
+        if recorded and not _branch_exists(repo, recorded):
+            return f"记录分支 {recorded} 在 {repo} 中不存在"
+    return ""
+
+
+def _candidate_of(wt: Path, binding: WorkspaceBinding | None = None) -> str:
+    """候选标识 = {HEAD 12 位}.{指纹}（P0-2 重做）：指纹覆盖最终可合入内容与目标版本。
+
+    sha256 逐段喂：① HEAD 全 SHA（已提交段）；②③ `git diff HEAD` 全文（暂存+
+    未暂存段内容）；④ 未跟踪文件「路径 + 内容 sha256」序列（文件大时对内容取
+    sha256，不吞整文）；绑定任务加 `refs/heads/<target_branch>` 头 SHA（目标
+    移动即换指纹），无绑定任务不加。②③④全空且目标未动 = clean（语义沿用：
+    工作区干净）。旧指纹只看 status+未暂存 diff，改未跟踪内容/替换已暂存内容/
+    目标前进都不换指纹——旧预览能合入改动后的内容（P0-2 根因）。
     """
     code, head = _git(["rev-parse", "HEAD"], wt)
     if code != 0:
         return ""
-    code_s, status = _git(["status", "--porcelain"], wt)
-    code_d, diff = _git(["diff"], wt)
-    if code_s != 0 or code_d != 0:
+    code_d, diff = _git(["diff", "HEAD"], wt)
+    code_u, listing = _git(["ls-files", "--others", "--exclude-standard"], wt)
+    target_head = ""
+    if binding is not None:
+        code_t, target_head = _git(
+            ["rev-parse", f"refs/heads/{binding.target_branch}"], binding.repo_root
+        )
+        if code_t != 0:
+            target_head = ""
+    if code_d != 0 or code_u != 0:
         return f"{head[:12]}.error"
-    raw = status + diff
-    fp = "clean" if not raw.strip() else hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
-    return f"{head[:12]}.{fp}"
+    entries: list[str] = []
+    for line in listing.splitlines():
+        rel = line.strip()
+        if not rel:
+            continue
+        try:
+            digest = hashlib.sha256((wt / rel).read_bytes()).hexdigest()
+        except OSError:
+            digest = "unreadable"
+        entries.append(f"{rel}:{digest}")
+    target_moved = binding is not None and target_head != binding.baseline
+    if not diff.strip() and not entries and not target_moved:
+        return f"{head[:12]}.clean"
+    raw = "\x00".join([head, diff, *entries, target_head])
+    return f"{head[:12]}.{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:8]}"
 
 
-def _branch_candidate(repo: Path, branch: str) -> str:
-    """worktree 目录缺失时的候选：分支头即产物全集（全已提交 → clean 指纹）。"""
+def _branch_candidate(repo: Path, branch: str, binding: WorkspaceBinding | None = None) -> str:
+    """worktree 目录缺失时的候选：分支头即产物全集（全已提交 → clean 指纹）。
+
+    绑定任务同规纳入目标分支头（目标移动即换指纹，P0-2）——否则 merge_direct
+    的旧预览在目标前进后仍能合入。
+    """
     code, head = _git(["rev-parse", f"refs/heads/{branch}"], repo)
-    return f"{head[:12]}.clean" if code == 0 else ""
+    if code != 0:
+        return ""
+    fp = "clean"
+    if binding is not None:
+        code_t, target_head = _git(
+            ["rev-parse", f"refs/heads/{binding.target_branch}"], binding.repo_root
+        )
+        if code_t == 0 and target_head != binding.baseline:
+            fp = hashlib.sha256((head + target_head).encode("utf-8")).hexdigest()[:8]
+    return f"{head[:12]}.{fp}"
 
 
 def _target_moved(task: Task) -> bool:
@@ -1243,7 +1363,7 @@ def _ensure_task_worktree(tasks: TaskStore, task: Task) -> tuple[Path | None, bo
             conflict = _metadata_conflict(task, wt)
             if conflict:
                 task.status = TASK_BLOCKED
-                task.blocked_reason = f"记录与 Git 元数据冲突（{conflict}），保留现场待人工裁决"
+                task.blocked_reason = f"记录与 Git 元数据冲突（{conflict}），现场保留待人工裁决"
                 tasks.save(task)
                 return None, False
             return wt, True
@@ -1288,22 +1408,29 @@ def _ensure_task_worktree(tasks: TaskStore, task: Task) -> tuple[Path | None, bo
 def _task_sandbox_closeout(tasks: TaskStore, task: Task, wt: Path | None) -> None:
     """线五①：worker 退出时的沙箱收口（P0 四段判定，S2-1 收口侧）。
 
-    元数据冲突保留现场（Spec 1 §2.6，不自动清理）；四段任一非空（含已提交
-    未合入——P0-2 根因）或检查失败 → 保留待显式收口/续跑复用；确认全空才
-    就地清理。基线/目标分支取 Task 字段（无绑定时皆空 = 老语义）。
+    归属校验先行（P0-1，_sandbox_owned 同规）：冲突不清不删、如实报「现场
+    保留待人工裁决」；四段任一非空（含已提交未合入——P0-2 根因）或检查失败
+    → 保留待显式收口/续跑复用；确认全空才就地清理。基线/目标分支取 Task
+    字段（无绑定时皆空 = 老语义）。
     """
     if wt is None:
         return
-    if _metadata_conflict(task, wt):
+    binding = _task_binding(task)
+    reason = _sandbox_owned(task, binding, wt)
+    if reason:
+        logger.warning(
+            "任务 %s 沙箱归属冲突，现场保留待人工裁决：%s", task.task_id, reason
+        )
+        task.blocked_reason = f"沙箱归属冲突，现场保留待人工裁决：{reason}"
+        tasks.save(task)
         return
     changes = worktree_changes(wt, task.baseline, task.target_branch)
     if changes.any():
         return
-    binding = _task_binding(task)
     if binding is not None:
         discard_worktree(wt, repo_root=binding.repo_root, branch=task.worktree_branch or None)
     else:
-        discard_worktree(wt)
+        discard_worktree(wt, branch=task.worktree_branch or None)
     task.worktree = ""
     task.worktree_branch = ""
     tasks.save(task)
@@ -1333,17 +1460,22 @@ def _settle_response(status: str, detail: str, cleared: bool) -> dict:
 
 
 def _preview_check(task: Task, action: str, body_candidate: str, candidate: str) -> None:
-    """预览有效性核对（Spec 2.4）：候选已变 → 409 要求重新核验（detail 含「重新核验」）。
+    """预览有效性核对（P0-2 判据升级）：候选不符 → 409 要求重新生成预览。
 
-    两道：请求带 candidate 且 ≠ 当前候选（任何处置）；验证记录非空且最近一条
-    candidate ≠ 当前候选（验证后改动发生变化——spec 2.4「必须重新核验后才能
-    合入」，落 merge/merge_direct）。无验证记录时允许合入（任务卡如实显示
-    「未运行」，不装绿）。
+    三道：merge/merge_direct 必带 body_candidate（确认版本入口，缺省 409
+    「请先获取预览并确认版本」——不做隐式放行，spec 分歧 2）；body_candidate
+    ≠ 当前实时候选（指纹级，含目标分支移动）→ 409「候选内容或目标已变化，
+    请重新生成预览并确认」；验证记录非空且最近一条 candidate ≠ 当前候选
+    （验证后改动发生变化——spec 2.4「必须重新核验后才能合入」，落
+    merge/merge_direct）。无验证记录时允许合入（任务卡如实显示「未运行」，
+    不装绿）。discard 不要求 candidate。
     """
+    if action in ("merge", "merge_direct") and not body_candidate:
+        raise HTTPException(409, "请先获取预览并确认版本")
     if not candidate:
         return
     if body_candidate and body_candidate != candidate:
-        raise HTTPException(409, "预览已失效：候选已变化，请重新核验后再处置")
+        raise HTTPException(409, "候选内容或目标已变化，请重新生成预览并确认")
     if (
         action in ("merge", "merge_direct")
         and task.verifications
@@ -1353,27 +1485,36 @@ def _preview_check(task: Task, action: str, body_candidate: str, candidate: str)
 
 
 def _settle_replay(task: Task, action: str) -> dict | None:
-    """处置幂等（M8/M12）：同 action 重放返回原处置结果，不重复执行。
+    """处置幂等（M8/M12 + P0-1）：同 action 重放返回原处置结果，不重复执行。
 
-    已应用（merged/empty/discarded）→ 原样返回；conflict/failed → None 落执行
+    已应用（merged/empty/discarded）→ 原样返回；discard 的 conflict 是归属
+    冲突的终局事实态（P0-1：丢弃被拒、现场保留，重试也是同一结果）→ 同样
+    幂等重放；merge/merge_direct 的 conflict/failed 是可重试态 → None 落执行
     段（重试=再次执行，候选保留可抢救）。异 action：merge/discard/merge_direct
-    互斥先到先得，已应用即 409。merged/empty 但清理未完成不走这里（调用方
+    互斥先到先得，终局即 409。merged/empty 但清理未完成不走这里（调用方
     先行「仅重试清理」）。
     """
     disp = task.disposition
     if disp is None:
         return None
-    applied = disp.get("status") in _APPLIED_STATUSES
+    status = str(disp.get("status"))
+    discard_conflict = disp.get("action") == "discard" and status == "conflict"
+    if discard_conflict:
+        # 冲突终局只在「现场仍不属于本任务」时成立：重新归属（人工切回记录
+        # 分支）后冲突解除，后续 merge/discard 必须能正常走（E-R1：丢弃被拒
+        # → 重新归属 → 新预览批准合入）。未重新归属时保持幂等重放/互斥。
+        wt = Path(task.worktree) if task.worktree else None
+        if wt is not None and wt.is_dir() and not _sandbox_owned(task, _task_binding(task), wt):
+            discard_conflict = False
+    terminal = status in _APPLIED_STATUSES or discard_conflict
     if disp.get("action") == action:
-        if not applied:
+        if not terminal:
             return None
-        return _settle_response(
-            str(disp.get("status")), str(disp.get("detail")), _sandbox_cleared(task)
-        )
-    if applied and action in _DISPOSAL_ACTIONS and disp.get("action") in _DISPOSAL_ACTIONS:
+        return _settle_response(status, str(disp.get("detail")), _sandbox_cleared(task))
+    if terminal and action in _DISPOSAL_ACTIONS and disp.get("action") in _DISPOSAL_ACTIONS:
         raise HTTPException(
             409,
-            f"处置互斥先到先得：本任务已按 {disp.get('action')} 处置（{disp.get('status')}），"
+            f"处置互斥先到先得：本任务已按 {disp.get('action')} 处置（{status}），"
             f"不再接受 {action}",
         )
     return None
@@ -1395,15 +1536,29 @@ def _merge_sandbox(
     )
 
 
-def _discard_sandbox(task: Task, binding: WorkspaceBinding | None, wt: Path) -> str:
-    """丢弃零残留：目录 + 记录分支；元数据冲突现场把实际检出分支一并删（显式裁决）。"""
-    actual = _checked_out_branch(wt) if wt.is_dir() else ""
+def _discard_sandbox(task: Task, binding: WorkspaceBinding | None, wt: Path) -> tuple[str, str]:
+    """丢弃零残留（P0-1）：归属校验先行，只删 worktree 目录 + task.worktree_branch。
+
+    归属校验不过 → 零删除、("conflict", 冲突原因含「记录分支 X / 实际检出分支
+    Y」)——现场（目录/记录分支/独立分支/其提交）全保留待人工裁决。任何情况
+    下不得删除非记录分支：旧「实际检出分支一并删」已废除（P0-1 根因：元数据
+    冲突现场的独立分支连同提交被删）。归属确认后删除失败 → ("failed", 错误串)。
+    """
+    reason = _sandbox_owned(task, binding, wt)
+    if reason:
+        recorded = task.worktree_branch or f"agent/{wt.name}"
+        actual = _checked_out_branch(wt) if wt.is_dir() else ""
+        return "conflict", (
+            f"归属冲突，现场保留待人工裁决：{reason}"
+            f"（记录分支 {recorded or '（无）'} / 实际检出分支 {actual or '（无）'}；零删除）"
+        )
     if binding is None:
-        return discard_worktree(wt)
-    err = discard_worktree(wt, repo_root=binding.repo_root, branch=task.worktree_branch or None)
-    if actual and actual != task.worktree_branch and _branch_exists(binding.repo_root, actual):
-        _git(["branch", "-D", actual], cwd=binding.repo_root)
-    return err
+        err = discard_worktree(wt, branch=task.worktree_branch or None)
+    else:
+        err = discard_worktree(wt, repo_root=binding.repo_root, branch=task.worktree_branch or None)
+    if _sandbox_cleared(task):
+        return "discarded", "沙箱已丢弃"
+    return "failed", err or "沙箱清理失败，残留仍在（可重试 discard）"
 
 
 def _reattach_worktree(task: Task, binding: WorkspaceBinding | None) -> tuple[Path | None, str]:
@@ -1424,20 +1579,32 @@ def _reattach_worktree(task: Task, binding: WorkspaceBinding | None) -> tuple[Pa
 
 
 def _settle_cleanup_retry(task: Task, tasks: TaskStore) -> dict:
-    """M11：合入成功但清理失败 → 同 action 重复仅重试清理，不重复 merge。
+    """M11 + P0-1：合入成功但清理失败 → 同 action 重复仅重试清理，不重复 merge。
 
-    产物已安全合入不受影响（清理是独立动作，不回滚合入结果）；前端已按
-    status=merged + cleared=false + detail「清理失败」消费。
+    产物已安全合入不受影响（清理是独立动作，不回滚合入结果）；清理=删除
+    动作，前置归属校验（_sandbox_owned，与丢弃同规）——冲突不清不删、如实
+    报「现场保留待人工裁决」。前端已按 status=merged + cleared=false +
+    detail「清理失败」消费。
     """
     wt = Path(task.worktree) if task.worktree else None
     binding = _task_binding(task)
+    blocked = ""
     if wt is not None and wt.is_dir():
-        _discard_sandbox(task, binding, wt)
+        status, detail = _discard_sandbox(task, binding, wt)
+        if status == "conflict":
+            blocked = detail
     elif binding is not None and task.worktree_branch:
-        _git(["worktree", "prune"], cwd=binding.repo_root)
-        _git(["branch", "-D", task.worktree_branch], cwd=binding.repo_root)
+        reason = _sandbox_owned(task, binding, Path(task.worktree)) if task.worktree else ""
+        if reason:
+            blocked = f"归属冲突，现场保留待人工裁决：{reason}"
+        else:
+            _git(["worktree", "prune"], cwd=binding.repo_root)
+            _git(["branch", "-D", task.worktree_branch], cwd=binding.repo_root)
     cleared = _sandbox_cleared(task)
-    note = "清理重试成功，产物已合入不受影响" if cleared else "清理失败：残留仍在，可再次重试清理"
+    if blocked:
+        note = f"清理受阻不清不删：{blocked}"
+    else:
+        note = "清理重试成功，产物已合入不受影响" if cleared else "清理失败：残留仍在，可再次重试清理"
     if cleared:
         task.worktree = ""
         task.worktree_branch = ""
@@ -1449,13 +1616,14 @@ def _settle_cleanup_retry(task: Task, tasks: TaskStore) -> dict:
 
 
 def _settle_apply(task: Task, action: str, binding: WorkspaceBinding | None) -> tuple[str, str]:
-    """执行处置并返回 (status, detail)：merge 系四态合入、discard 零残留、reattach 重建挂回。"""
+    """执行处置并返回 (status, detail)：merge 系四态合入、discard 零残留、reattach 重建挂回。
+
+    discard 走 _discard_sandbox（归属校验先行）——归属冲突返回
+    ("conflict", …)零删除（P0-1），落 disposition 后成为该 action 的一致重放结果。
+    """
     wt = Path(task.worktree)
     if action == "discard":
-        err = _discard_sandbox(task, binding, wt)
-        if _sandbox_cleared(task):
-            return "discarded", "沙箱已丢弃"
-        return "failed", err or "沙箱清理失败，残留仍在（可重试 discard）"
+        return _discard_sandbox(task, binding, wt)
     if action == "reattach":
         if wt.is_dir() and not _metadata_conflict(task, wt):
             return "reattached", f"沙箱已挂回（无需重建）：{wt}"
@@ -1469,6 +1637,56 @@ def _settle_apply(task: Task, action: str, binding: WorkspaceBinding | None) -> 
             return "failed", f"直接合入失败：{err}（候选保留在分支 {task.worktree_branch}）"
         wt = attached
     return _merge_sandbox(task, binding, wt, f"task: {task.goal.strip()[:60]}")
+
+
+_SEGMENT_CAP = 20000   # 预览单段上限（P0-2）：防大 diff 爆 UI，截断有标注
+
+
+def _segment_cap(text: str) -> str:
+    return text if len(text) <= _SEGMENT_CAP else text[:_SEGMENT_CAP] + "\n〔已截断…〕"
+
+
+def _untracked_preview(wt: Path, listing: str) -> str:
+    """④段预览（P0-2）：未跟踪文件清单 + 内容预览（与指纹同一清单口径）。"""
+    blocks: list[str] = []
+    for line in listing.splitlines():
+        rel = line.strip()
+        if not rel:
+            continue
+        try:
+            content = (wt / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            content = f"（内容不可读：{exc}）"
+        blocks.append(f"=== {rel} ===\n{content}")
+    return "\n".join(blocks)
+
+
+def _segment_view(wt: Path, baseline: str, target_branch: str) -> dict[str, str]:
+    """GET worktree segments 升级（P0-2）：四段实际改动内容（不再只是状态/统计）。
+
+    committed = `git diff <baseline>...HEAD` 全文（baseline 空且给 target_branch
+    时回落 merge-base 推断，与 worktree_changes 同规；都空 = 无绑定旧语义恒空）；
+    staged/unstaged = `git diff --cached` / `git diff` 全文；untracked = 清单 +
+    内容预览。单段超 _SEGMENT_CAP 截断加〔已截断…〕标注（沿 _brief 指针化纪律）。
+    """
+    if not baseline and target_branch:
+        code_b, base = _git(["merge-base", target_branch, "HEAD"], wt)
+        baseline = base.strip() if code_b == 0 else ""
+    committed = ""
+    if baseline:
+        code_c, out_c = _git(["diff", f"{baseline}...HEAD"], wt)
+        committed = out_c if code_c == 0 else f"（已提交段检查失败：{out_c}）"
+    code_s, out_s = _git(["diff", "--cached"], wt)
+    code_u, out_u = _git(["diff"], wt)
+    code_l, out_l = _git(["ls-files", "--others", "--exclude-standard"], wt)
+    return {
+        "committed": _segment_cap(committed),
+        "staged": _segment_cap(out_s if code_s == 0 else f"（已暂存段检查失败：{out_s}）"),
+        "unstaged": _segment_cap(out_u if code_u == 0 else f"（未暂存段检查失败：{out_u}）"),
+        "untracked": _segment_cap(
+            _untracked_preview(wt, out_l) if code_l == 0 else f"（未跟踪段检查失败：{out_l}）"
+        ),
+    }
 
 
 def _worktree_view(task: Task) -> dict:
@@ -1497,7 +1715,7 @@ def _worktree_view(task: Task) -> dict:
             d["state"] = "missing_worktree"
             d["recovery"] = ["reattach", "merge_direct", "discard"]   # 恢复三选项，等用户裁决
             d["changes"] = f"（沙箱目录已缺失，产物保留在分支 {task.worktree_branch}；请选择恢复方式）"
-            d["candidate"] = _branch_candidate(binding.repo_root, task.worktree_branch)
+            d["candidate"] = _branch_candidate(binding.repo_root, task.worktree_branch, binding)
         else:
             d["state"] = "lost"
             d["changes"] = (
@@ -1510,18 +1728,13 @@ def _worktree_view(task: Task) -> dict:
         d["state"] = "metadata_conflict"
         d["metadata_conflict"] = conflict
         d["changes"] = f"（记录与 Git 元数据冲突：{conflict}；保留现场，请人工裁决）"
-        d["candidate"] = _candidate_of(wt)
+        d["candidate"] = _candidate_of(wt, binding)
         return d
     cs = worktree_changes(wt, task.baseline, task.target_branch)
     d["changes"] = cs.summary()
-    d["segments"] = {
-        "committed": cs.committed,
-        "staged": cs.staged,
-        "unstaged": cs.unstaged,
-        "untracked": cs.untracked,
-    }
+    d["segments"] = _segment_view(wt, task.baseline, task.target_branch)
     d["baseline_inferred"] = cs.baseline_inferred
-    d["candidate"] = _candidate_of(wt)
+    d["candidate"] = _candidate_of(wt, binding)
     return d
 
 
@@ -2365,9 +2578,12 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         queued/running 拒（409，现状保留）。处置（含恢复选项裁决）落
         task.disposition 随任务持久化：重复点击/API 重发/重启后重放返回原
         处置结果不重复执行；merge/discard/merge_direct 互斥先到先得。预览
-        校验先行：候选已变或验证后改动变化 → 409 要求重新核验。合入成功后
-        才清理；清理失败单独报「清理失败」（status=merged + cleared=false），
-        同 action 重复仅重试清理。conflict/failed 候选保留，重试=再次执行。
+        校验先行（P0-2）：merge/merge_direct 必带 body_candidate，缺省或与
+        当前实时候选（指纹级，含目标移动）不符 → 409 重新生成预览并确认；
+        验证后改动变化同样 409。discard 走归属校验（P0-1）：冲突零删除、
+        status=conflict 且幂等重放同一结果。合入成功后才清理；清理失败单独
+        报「清理失败」（status=merged + cleared=false），同 action 重复仅重试
+        清理（清理同过归属校验）。merge 系 conflict/failed 候选保留可重试。
         """
         task = _require_task(task_id)
         if task.status in (TASK_QUEUED, TASK_RUNNING):
@@ -2392,13 +2608,15 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         conflict = _metadata_conflict(task, wt) if wt.is_dir() else ""
         if conflict and body.action != "discard":
             raise HTTPException(
-                409, f"记录与 Git 元数据冲突（{conflict}）；保留现场，请人工裁决（可 discard 丢弃）"
+                409,
+                f"记录与 Git 元数据冲突（{conflict}）；现场保留待人工裁决"
+                "（discard 同样按归属冲突拒绝）",
             )
         candidate = (
-            _candidate_of(wt)
+            _candidate_of(wt, binding)
             if wt.is_dir()
             else (
-                _branch_candidate(binding.repo_root, task.worktree_branch)
+                _branch_candidate(binding.repo_root, task.worktree_branch, binding)
                 if binding is not None and task.worktree_branch
                 else ""
             )

@@ -577,6 +577,7 @@ class ApprovalItem:
     status: str                  # pending | approved | rejected | superseded | unknown_result
     approved: bool | None = None   # 裁决结果（superseded 恒 None——编辑不落裁决）
     result: str = ""             # 执行结果回填（可恢复查询）
+    candidate: str = ""          # 执行时的候选指纹（P0-3：恢复回填证据须带原候选）
     executed: bool = False       # 是否已执行（match_decided 的幂等判据）
     created_at: str = ""         # ISO 时间
     decided_at: str = ""
@@ -746,17 +747,49 @@ class ApprovalStore:
                 return it
         return None
 
-    def record_result(self, approval_id: str, result: str) -> bool:
-        """执行结果回填 + 置 executed（match_decided 的幂等判据）；无此项 → False。"""
+    def record_result(self, approval_id: str, result: str, candidate: str = "") -> bool:
+        """执行结果回填 + 置 executed（match_decided 的幂等判据）；无此项 → False。
+
+        candidate = 执行时的候选指纹（P0-3）：恢复回填验证证据必须带原执行候选，
+        不能拿恢复时的现状冒充。空串 = 调用方无候选概念（聊天端/测试）。
+        """
         with self._lock:
             items = self._load()
             item = items.get(approval_id)
             if item is None:
                 return False
             item.result = result
+            item.candidate = candidate
             item.executed = True
             self._save(items)
             return True
+
+    def find(
+        self,
+        task_id: str,
+        tool: str,
+        arguments: dict,
+        target: str = "",
+        statuses: tuple[str, ...] = (),
+    ) -> ApprovalItem | None:
+        """按（任务, 工具, 参数, 目标）找最新一项（可限定状态集）。
+
+        P0-3 恢复判定用：最新一项若是同参新操作（pending/rejected/unknown），
+        旧已执行结果不得回填——参数指纹分不清「同一操作」与「同参新操作」，
+        由持久项的新旧次序裁定。
+        """
+        with self._lock:
+            items = list(self._load().values())
+        for it in reversed(items):
+            if (
+                it.task_id == task_id
+                and it.tool == tool
+                and it.arguments == arguments
+                and it.target == target
+                and (not statuses or it.status in statuses)
+            ):
+                return it
+        return None
 
     def mark_unknown(self, approval_id: str) -> bool:
         """执行结果不明（裁决后服务被杀，无法确认是否已执行）→ unknown_result。

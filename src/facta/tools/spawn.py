@@ -52,7 +52,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from facta.core.llm import LLM
-from facta.core.telemetry import attribution, current_attribution
+from facta.core.telemetry import (
+    attribution,
+    budget_scope,
+    current_attribution,
+    current_budget_guard,
+)
 from facta.core.types import Message
 from facta.memory.store import Session
 from facta.orchestrator.agent import Agent
@@ -424,12 +429,13 @@ def fan_out_subagents(
         return f"错误：一次最多 fan-out {MAX_FANOUT} 件（收到 {len(entries)} 件）——拆批再派"
 
     attr = current_attribution()   # 提交前抓父链归因（contextvar 不随线程池传播）
+    guard = current_budget_guard()   # 提交前抓预算闸（P1 双注入）：不转录=线程边界丢闸默认放行
 
     def _one(task: str, entry_tools: list[str] | None) -> tuple[RunResult, str]:
         try:
-            # 线程边界转录归因（Spec 4 2.1）：子 Agent 的模型调用仍记在所属
-            # 任务当前 Run 名下，不因并行而丢归因
-            with attribution(*attr):
+            # 线程边界转录归因 + 预算闸（Spec 4 2.1/P1 双注入）：子 Agent 的
+            # 模型调用仍记在所属任务当前 Run 名下，且照常过父任务预算闸
+            with attribution(*attr), budget_scope(guard):
                 return spawn_subagent(
                     task, llm=llm, registry=registry, tools=entry_tools,
                     max_rounds=max_rounds, confirm=confirm, on_event=on_event,
