@@ -8,8 +8,9 @@
 // 旧项落进版本链痕迹（标「已被新版本取代」）。
 // 旧布尔弹窗（ConfirmCard）不删，本面板走审批项端点（新面板优先）。
 // 旧任务/无审批项 → 显示「无待审批」，不崩。
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { decideApproval, fetchApprovals } from "./api.js";
+import ConfirmCard from "./ConfirmCard.jsx";
 
 const STATUS_ZH = {
   pending: "待审批",
@@ -101,16 +102,21 @@ function EditForm({ item, onSubmit, onCancel, busy }) {
 
 // 一个审批项：pending 高亮 + 批准/拒绝/编辑后批准；已决项折叠展示裁决与执行结果
 // （导出供视图字段断言，同 foldConfirm/foldPlan 惯例）
-export function ApprovalRow({ item, busy, editing, onEdit, onCancelEdit, onDecide }) {
+export function ApprovalRow({ item, busy, editing, onEdit, onCancelEdit, onDecide, writeAuthorization, disabled }) {
   const decided = item.status !== "pending";
   return (
-    <div class="confirm-box" data-testid="approval-item" data-status={item.status}>
+    <div class="confirm-box" data-testid="approval-item" data-status={item.status} data-approval-id={item.id}>
       <div class="confirm-title">
         <span class={`task-badge ${STATUS_CLS[item.status] || "pending"}`}>
           {STATUS_ZH[item.status] || item.status}
         </span>
         <span class="confirm-tool">工具：{item.tool}</span>
       </div>
+      {!decided && writeAuthorization && ["write_file", "write_note"].includes(item.tool) ? (
+        <div class="tp-kind-note" data-kind="write-auth">
+          批准后会授权本任务后续的文件和笔记写入。
+        </div>
+      ) : null}
       {item.status === "unknown_result" ? (
         <div class="tp-warn" data-testid="approval-unknown">
           结果未知，需核验——不自动执行，请人工核对后再处置
@@ -125,7 +131,7 @@ export function ApprovalRow({ item, busy, editing, onEdit, onCancelEdit, onDecid
         editing === item.id ? (
           <EditForm
             item={item}
-            busy={busy}
+            busy={busy || disabled}
             onSubmit={(args, target) => onDecide(item, true, args, target)}
             onCancel={onCancelEdit}
           />
@@ -134,7 +140,7 @@ export function ApprovalRow({ item, busy, editing, onEdit, onCancelEdit, onDecid
             <button
               class="tp-btn"
               data-testid="approval-edit-btn"
-              disabled={busy}
+              disabled={busy || disabled}
               onClick={() => onEdit(item.id)}
             >
               编辑参数后批准
@@ -142,7 +148,7 @@ export function ApprovalRow({ item, busy, editing, onEdit, onCancelEdit, onDecid
             <button
               class="tp-btn"
               data-testid="approval-reject"
-              disabled={busy}
+              disabled={busy || disabled}
               onClick={() => onDecide(item, false)}
             >
               拒绝
@@ -150,7 +156,7 @@ export function ApprovalRow({ item, busy, editing, onEdit, onCancelEdit, onDecid
             <button
               class="tp-btn tp-btn-danger"
               data-testid="approval-approve"
-              disabled={busy}
+              disabled={busy || disabled}
               onClick={() => onDecide(item, true)}
             >
               {busy ? "提交中…" : "批准"}
@@ -173,28 +179,33 @@ export function ApprovalRow({ item, busy, editing, onEdit, onCancelEdit, onDecid
   );
 }
 
-export default function ApprovalPanel({ taskId, updatedAt, onDecided, hideEmpty = false }) {
+export default function ApprovalPanel({ task, legacyRunId, onDecided }) {
   const [items, setItems] = useState(null);   // null = 未拉取
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
   const [msg, setMsg] = useState(null);       // 裁决端点 message（新版本/重复请求等注明）
   const [editing, setEditing] = useState(null);   // 正在编辑的审批项 id
+  const request = useRef(0);
 
   const load = async () => {
+    const sequence = ++request.current;
     try {
-      const r = await fetchApprovals(taskId);
+      const r = await fetchApprovals(task.task_id);
+      if (sequence !== request.current) return;
       setItems(r.approvals || []);
       setErr(null);
     } catch (e) {
+      if (sequence !== request.current) return;
       setItems((prev) => prev ?? []);   // 拉取失败不崩、不留 loading 态，错误如实报一行
-      setErr(e.message);
+      setErr(e.status !== 404 || !legacyRunId ? e.message : null);
     }
   };
 
-  // task.updated_at 变（SSE 推送 / 轮询刷新）→ 重拉审批项：恢复呈现、外部裁决同步
+  // confirm SSE 会推送等待态，期间 updated_at 可能保持不变。
   useEffect(() => {
     load();
-  }, [taskId, updatedAt]);
+    return () => { request.current += 1; };
+  }, [task]);
 
   const decide = async (item, approved, args, target) => {
     setBusy(true);
@@ -214,16 +225,21 @@ export default function ApprovalPanel({ taskId, updatedAt, onDecided, hideEmpty 
   };
 
   const list = items || [];
-  const active = list.filter((a) => a.status !== "superseded");
+  const pending = list.filter((a) => a.status === "pending" || a.status === "unknown_result");
+  const decided = list.filter((a) => a.status === "approved" || a.status === "rejected");
+  const active = [...pending, ...decided];
   const history = list.filter((a) => a.status === "superseded");
+  const writeAuthorization = task.skill && task.authorization === "write";
+  const legacy = items !== null && legacyRunId
+    ? <ConfirmCard key={legacyRunId} runId={legacyRunId} onDecided={onDecided} />
+    : null;
 
-  // 空审批不应长期占据任务详情；加载失败仍保留错误，不静默消失。
-  if (hideEmpty && items !== null && list.length === 0 && !err) return null;
+  if (items !== null && list.length === 0 && !err) return legacy;
 
   return (
     <div class="tp-billing" data-testid="approval-panel">
-      <div class="detail-muted">审批（写入操作待裁决 · 重启可恢复）</div>
-      {err ? <div class="tp-err">{err}</div> : null}
+      <div class="detail-muted">审批与裁决</div>
+      {err ? <div class="tp-err" role="alert">{err} <button class="tp-btn tp-btn-mini" onClick={load}>重试</button></div> : null}
       {msg ? <div class="tp-hint" data-testid="approval-msg">{msg}</div> : null}
       {items === null ? (
         <p class="muted detail-muted">加载中…</p>
@@ -235,13 +251,16 @@ export default function ApprovalPanel({ taskId, updatedAt, onDecided, hideEmpty 
             key={item.id}
             item={item}
             busy={busy}
+            disabled={task.cancel_requested}
             editing={editing}
+            writeAuthorization={writeAuthorization}
             onEdit={setEditing}
             onCancelEdit={() => setEditing(null)}
             onDecide={decide}
           />
         ))
       )}
+      {legacy}
       {history.length ? (
         <details data-testid="approval-history">
           <summary class="detail-muted">

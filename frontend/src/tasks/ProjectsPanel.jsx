@@ -34,11 +34,11 @@ export default function ProjectsPanel({ projects, onChanged }) {
   };
 
   return (
-    <details class="tp-projects" data-testid="projects-panel">
-      <summary>项目设置（记忆归属：{(projects || []).length} 个已登记项目）</summary>
+    <details class="tp-projects" data-testid="projects-panel" open>
+      <summary>已登记项目（{(projects || []).length}）</summary>
       {err ? <div class="tp-err">{err}</div> : null}
       {(projects || []).length === 0 ? (
-        <p class="muted">还没有登记项目。委派任务时填 repo_root 不会自动登记；登记走 POST /api/projects。</p>
+        <p class="muted">还没有登记项目。添加常用仓库后，可在委派时直接选择。</p>
       ) : null}
       {(projects || []).map((p) => (
         <div class="tp-project" key={p.name}>
@@ -47,7 +47,11 @@ export default function ProjectsPanel({ projects, onChanged }) {
             <span class="muted">{p.repo_root}</span>
             <span class="tp-chip">{MODE_ZH[p.memory_mode] || p.memory_mode}</span>
           </div>
-          <div class="muted tp-project-path">记忆：{p.learned_dir}</div>
+          <div class="muted tp-project-path">记忆：{p.learned_path}</div>
+          <div class="tp-actions">
+            <a class="tp-btn" href={`/?${new URLSearchParams({ compose: "task", project: p.name })}`}>委派任务</a>
+            <a class="tp-btn" href={`/tasks?${new URLSearchParams({ project: p.name })}`}>查看任务</a>
+          </div>
 
           {p.memory_mode === "centralized" ? (
             asking === p.name ? (

@@ -34,17 +34,17 @@ Use mock mode to explore the UI and test chat. Configure a real model below to d
 
 ## 委派长任务 / Delegate a Long-Running Task
 
-1. 在 `/tasks` 填写目标，选择或指定项目目录，并按需选择技能。<br>
-   In `/tasks`, describe the goal, choose or specify a project directory, and select a skill if needed.
-2. 提交后，任务进入后台队列。你可以查看进度和运行记录、在执行中补充指令，或恢复已暂停的任务。<br>
-   Tasks enter a background queue. Inspect progress and run history, steer a running task, or resume a paused one.
+1. 在工作台输入目标，切到「委派」，或从任务页点「委派任务」。两个入口打开同一输入框。<br>
+   Enter a goal in the workspace and switch to Delegate, or choose Delegate task from the task page. Both paths use the same composer.
+2. 确认项目、权限和验收要求，按需套用「方案评审」或「生成项目 Brief」，然后点「启动任务」。后台任务有独立详情，可查看进度和交付、处理审批、调整方向或继续任务。<br>
+   Confirm the project, permissions, and acceptance criteria. Optionally use the Plan Review or Project Brief template, then start the task. Its detail page shows progress, approvals, controls, and deliverables.
 3. 使用有写权限的技能时，首次触发文件或笔记写入会在任务面板等待授权。也可以在委派时将该技能的权限收紧为只读。<br>
    For a write-enabled skill, the first file or note write waits for task-level approval in the panel. You can also restrict the skill to read-only when delegating.
 
-![Facta 任务面板，展示委派表单和待审批的写入 / Task panel with the delegation form and a pending write approval](docs/assets/screenshots/tasks.jpg)
+![Facta 2.0 任务面板，展示待审批的写入 / Facta 2.0 task panel with a pending write approval](docs/assets/screenshots/tasks.jpg)
 
-截图来自本地浏览器测试，使用脚本化模型和演示数据。<br>
-The screenshot uses a scripted model and demo data in a local browser test.
+图为 2.0 原始任务面板，使用脚本化模型和演示数据。<br>
+The original 2.0 task panel is shown with a scripted model and demo data.
 
 你也可以从任务面板取消任务。已登记项目的记忆可集中存放，也可存放在项目目录下。从 VS Code 扩展源码构建后，可以用 **Facta: 打开任务面板**命令打开同一界面。<br>
 You can also cancel a task from the panel. Registered projects can keep memory centrally or inside the project directory. With the VS Code extension built from source, open the same panel using the **Facta: 打开任务面板** command.
@@ -150,8 +150,8 @@ See the [architecture guide](docs/architecture.md) and 118 [decision records](do
   A skill is a Markdown file (persona / tool pool / budget / authorization declaration) — adding one needs zero code changes.
 - **授权档位 / Authorization tiers**：readonly / write 两档，技能文件是唯一真值源、请求只能收严；write 档任务级一次性写授权——首写停确认，批准后本任务后续写免停，确认卡明示该语义；[ADR 117](docs/decisions/117-m3-multitask-and-authorization.md)。<br>
   Two tiers (readonly / write); the skill file is the single source of truth and requests may only tighten. Write-tier tasks get one-shot write authorization: first write pauses for approval, then writes proceed; the confirm card says so explicitly.
-- **项目记忆归属双模式 / Project memory ownership**：项目级记忆可选集中式或就地式（写进工作仓），切换入口在任务页项目设置区块，切到就地须显式同意；[ADR 116](docs/decisions/116-m2-bounding-and-skills.md)。<br>
-  Project memory can be centralized or in-repo; switching lives in the project-settings block and requires explicit consent for in-repo writes.
+- **项目记忆归属双模式 / Project memory ownership**：项目级记忆可集中存放或写入工作仓。在「项目」中切换，写入工作仓须显式同意。 [ADR 116](docs/decisions/116-m2-bounding-and-skills.md)<br>
+  Project memory can be centralized or stored in the working repository. Manage it under Projects. In-repo writes require explicit consent.
 
 ---
 
@@ -215,6 +215,7 @@ Assembly follows a "single source of truth": CLI, Web and the GitHub bot all bui
 | 文档 / Doc | 内容 / Contents |
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | 系统架构（分层图、118 份 ADR 索引、在册触发信号）/ System architecture (layered diagram, index of 118 ADRs, registered trigger signals) |
+| [统一工作入口](docs/product-unified-delegation.md) · [开发 Spec](docs/spec-unified-delegation.md) | 输入框、委派模板、任务详情与兼容契约 / Shared composer, delegation templates, task details, and compatibility |
 | [docs/decisions/](docs/decisions/) | 架构决策记录（ADR 001–118，含否决档案）/ Architecture decision records (ADR 001–118, incl. rejected alternatives) |
 | [docs/posts/](docs/posts/) | 对外设计文章（先仓库后外发）/ Outward design articles (repo-first) |
 | [docs/manual-test-cases.md](docs/manual-test-cases.md) | 人工测试用例集 / Manual test cases |

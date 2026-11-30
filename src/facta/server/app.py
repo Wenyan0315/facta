@@ -257,6 +257,11 @@ MANAGED_MCP_PATH = WORKSPACE_ROOT / "mcp_servers.json"
 # 少一段仍可读；半截代码会误导模型（缺了右半边的条件看起来像完整判断）。
 IDE_CONTEXT_MAX_CHARS = 8000
 
+# /api/runs/sync 等待预算（IR-20261130-03）：缺省有限，硬上限兜底。
+# 无上限时几个漏传 timeout 的请求就能长期占住线程池，表现为服务假死。
+RUN_SYNC_DEFAULT_TIMEOUT = 900.0
+RUN_SYNC_MAX_TIMEOUT = 1800.0
+
 # 注入界碑（S3/017）：IDE 上下文是「别人写的代码」，性质上属外部内容。
 # 免疫声明跟着数据走而不改 SYSTEM_PROMPT（061 裁定：正文 sha256 锁死不能
 # 改字，新数据源的免疫延伸写在新代码里——锁老文，加新文）。块头三件事
@@ -382,6 +387,8 @@ class CreateTaskRequest(BaseModel):
     # R2 验收契约（可选，创建时显式给定、首版不可修改）：判据清单，
     # 形状见 orchestrator/acceptance.py 的 normalize_contract；违者 422 拒建。
     acceptance: list | None = None
+    source_session_id: str | None = None  # 仅用于回看原对话；执行仍使用 session_id。
+    context: str = ""  # 附带材料只进入执行输入，不进入任务列表的目标字段。
 
 
 class SteerRequest(BaseModel):
@@ -401,6 +408,8 @@ class AcceptanceConfirmRequest(BaseModel):
 
     status: str
     detail: str = ""
+    expected_run_id: str | None = None
+    expected_candidate: str | None = None
 
 
 class SubtaskRecoveryRequest(BaseModel):
@@ -476,6 +485,7 @@ class CreateProjectRequest(BaseModel):
     repo_root: str
     memory_mode: str = "centralized"   # "centralized"（data/projects/<name>/learned）| "in-repo"（<repo>/.facta/learned）
     confirm_repo_write: bool = False   # 就地式要往工作仓写目录，须显式确认（114 拍板）
+    require_git_workspace: bool = False  # Web 工作台与任务绑定使用同一个 Git 根
 
 
 class UpdateProjectRequest(BaseModel):
@@ -1194,6 +1204,27 @@ def _acceptance_verdict(task: Task, workspace: Path | None) -> str | None:
     return None
 
 
+_AWAIT_USER_RE = re.compile(
+    r"说一声我就继续|需要我继续|是否继续|要我继续|请确认后继续|等你确认|确认后我就继续"
+)
+
+
+def _awaits_user_confirmation(session: Session | None) -> bool:
+    """末条非空 assistant 回答是否明确在等用户说继续。
+
+    无计划的委派按「一发即 done」处理；但模型若以「说一声我就继续」收尾，
+    任务实际处于待用户决定，落 done 会失去任务级继续入口（真实验收
+    5cc3a0e7… 实测）。只认显式短语，普通客套结尾不误判。
+    """
+    if session is None:
+        return False
+    for msg in reversed(session.messages):
+        content = (msg.content or "").strip()
+        if msg.role == "assistant" and content:
+            return bool(_AWAIT_USER_RE.search(content))
+    return False
+
+
 def _task_verdict(
     task: Task, run: Run, session: Session | None, workspace: Path | None = None,
 ) -> str | None:
@@ -1229,6 +1260,11 @@ def _task_verdict(
         # resume 后模型修订计划（skipped 改回 pending/done 或新建计划），再次
         # 判定过闸才落 done
         if session is not None and _is_task_done(session) and _plan_skipped_over_limit(session):
+            task.status = TASK_WAITING_STEER
+            return None
+        # 模型明确在等用户确认（「说一声我就继续」）→ 待继续，不落 done：
+        # 否则任务级继续入口消失，用户只能另起任务（真实验收 5cc3a0e7…）
+        if _awaits_user_confirmation(session):
             task.status = TASK_WAITING_STEER
             return None
         # done 自数判据（评审问题 4）：全 done/skipped 才 done
@@ -1403,6 +1439,22 @@ def _metadata_conflict(task: Task, wt: Path) -> str:
     return ""
 
 
+def _sandbox_repo(task: Task, binding: WorkspaceBinding | None) -> Path:
+    """归属锚点仓库：绑定仓库 > 任务记录仓库 > 工作区所属仓库。
+
+    IR-02：Facta 自身跑在 linked worktree 里时（如 Codex 副本），
+    WORKSPACE_ROOT 是 worktree 目录，而 git worktree 的归属仓库是它的公共
+    git 目录父级（主 checkout）。无绑定任务必须按公共根比对，否则每个
+    沙箱都会被误判成「归属冲突」。
+    """
+    if binding is not None:
+        return binding.repo_root
+    if task.repo_root:
+        return Path(task.repo_root)
+    common = wt_module._worktree_repo_root(wt_module.WORKSPACE_ROOT)
+    return common if common is not None else wt_module.WORKSPACE_ROOT
+
+
 def _sandbox_owned(task: Task, binding: WorkspaceBinding | None, wt: Path) -> str:
     """归属校验收口（P0-1）：持久记录与 Git 元数据一致才返回空=归属确认。
 
@@ -1412,7 +1464,7 @@ def _sandbox_owned(task: Task, binding: WorkspaceBinding | None, wt: Path) -> st
     调用方零删除、保留现场。记录分支缺省（无绑定旧任务）按创建约定
     agent/<目录名> 反推，与 _sandbox_cleared 同一口径。
     """
-    repo = binding.repo_root if binding is not None else wt_module.WORKSPACE_ROOT
+    repo = _sandbox_repo(task, binding)
     recorded = task.worktree_branch or f"agent/{wt.name}"
     if wt.is_dir():
         root = wt_module._worktree_repo_root(wt)
@@ -1519,10 +1571,11 @@ def _ensure_task_worktree(tasks: TaskStore, task: Task) -> tuple[Path | None, bo
     if task.worktree:
         wt = Path(task.worktree)
         if wt.is_dir():
-            conflict = _metadata_conflict(task, wt)
+            # IR-02：归属校验前移到开工前（不只等收口才暴露），冲突不硬跑。
+            conflict = _sandbox_owned(task, binding, wt)
             if conflict:
                 task.status = TASK_BLOCKED
-                task.blocked_reason = f"记录与 Git 元数据冲突（{conflict}），现场保留待人工裁决"
+                task.blocked_reason = f"沙箱归属校验未通过（{conflict}），现场保留待人工裁决"
                 tasks.save(task)
                 return None, False
             return wt, True
@@ -1560,6 +1613,14 @@ def _ensure_task_worktree(tasks: TaskStore, task: Task) -> tuple[Path | None, bo
         tasks.save(task)
         return None, False
     task.worktree = str(wt_dir)
+    # IR-02：创建后立即校验归属（记录仓库/实际归属/分支一次对齐），
+    # 不让「跑完才发现沙箱不属于记录仓库」的冲突流到收口阶段。
+    conflict = _sandbox_owned(task, binding, wt_dir)
+    if conflict:
+        task.status = TASK_BLOCKED
+        task.blocked_reason = f"新沙箱归属校验未通过（{conflict}），现场保留待人工裁决"
+        tasks.save(task)
+        return None, False
     tasks.save(task)
     return wt_dir, True
 
@@ -1598,7 +1659,7 @@ def _task_sandbox_closeout(tasks: TaskStore, task: Task, wt: Path | None) -> Non
 # ---- S2-3 settle 处置面（幂等/互斥/预览校验/清理重试）+ S1-5 恢复挂回 ----
 
 _APPLIED_STATUSES = ("merged", "empty", "discarded")   # 已应用的处置结果（幂等/互斥判据）
-_SETTLE_ACTIONS = ("merge", "discard", "reattach", "merge_direct")
+_SETTLE_ACTIONS = ("merge", "discard", "reattach", "merge_direct", "rebind")
 _DISPOSAL_ACTIONS = ("merge", "discard", "merge_direct")   # 互斥先到先得的集合
 
 
@@ -1609,7 +1670,7 @@ def _sandbox_cleared(task: Task) -> bool:
         return False
     binding = _task_binding(task)
     branch = task.worktree_branch or (f"agent/{wt.name}" if wt is not None else "")
-    repo = binding.repo_root if binding is not None else wt_module.WORKSPACE_ROOT
+    repo = _sandbox_repo(task, binding)
     return not (branch and _branch_exists(repo, branch))
 
 
@@ -1720,6 +1781,33 @@ def _discard_sandbox(task: Task, binding: WorkspaceBinding | None, wt: Path) -> 
     return "failed", err or "沙箱清理失败，残留仍在（可重试 discard）"
 
 
+def _rebind_sandbox(task: Task, wt: Path) -> tuple[str, str]:
+    """按现场重新绑定（IR-02）：对齐记录与实际归属，零删除。
+
+    只改身份字段（repo_root / worktree_branch）并清掉冲突原因，不替用户改
+    合入目标。原本有绑定的任务若跨仓库，目标分支与基线留在旧仓库会误导
+    合入——如实拒绝并保留现场，要求先人工处理，不伪造三元组。
+    """
+    if not wt.is_dir():
+        return "failed", "沙箱目录不存在，无法按现场重新绑定"
+    actual_repo = wt_module._worktree_repo_root(wt)
+    if actual_repo is None:
+        return "failed", "无法解析沙箱归属仓库（Git 元数据可能已损坏），现场保留"
+    actual_branch = _checked_out_branch(wt)
+    if not actual_branch:
+        return "failed", "无法解析沙箱实际检出分支（可能处于 detached HEAD），现场保留"
+    binding = _task_binding(task)
+    if binding is not None and binding.repo_root.resolve() != actual_repo.resolve():
+        return "failed", (
+            f"跨仓库重新绑定需人工确认目标分支与基线：记录仓库 {binding.repo_root}，"
+            f"实际仓库 {actual_repo}；现场保留，请先丢弃或重建任务"
+        )
+    task.repo_root = str(actual_repo)
+    task.worktree_branch = actual_branch
+    task.blocked_reason = ""
+    return "rebound", f"已按现场重新绑定：仓库 {actual_repo} / 分支 {actual_branch}"
+
+
 def _reattach_worktree(task: Task, binding: WorkspaceBinding | None) -> tuple[Path | None, str]:
     """恢复选项① 重建挂回（S1-5）：worktree_branch 重新检出成新沙箱目录。
 
@@ -1781,6 +1869,8 @@ def _settle_apply(task: Task, action: str, binding: WorkspaceBinding | None) -> 
     ("conflict", …)零删除（P0-1），落 disposition 后成为该 action 的一致重放结果。
     """
     wt = Path(task.worktree)
+    if action == "rebind":
+        return _rebind_sandbox(task, wt)
     if action == "discard":
         return _discard_sandbox(task, binding, wt)
     if action == "reattach":
@@ -1882,11 +1972,17 @@ def _worktree_view(task: Task) -> dict:
                 f"分支 {task.worktree_branch or '（无）'} 也不在）"
             )
         return d
-    conflict = _metadata_conflict(task, wt)
+    conflict = _sandbox_owned(task, binding, wt)
     if conflict:
-        d["state"] = "metadata_conflict"
+        # 元数据（分支）冲突与归属（仓库）冲突分开呈现，但恢复动作一致：
+        # 按现场重新绑定或零删除丢弃（IR-02）。
+        d["state"] = "metadata_conflict" if _metadata_conflict(task, wt) else "ownership_conflict"
         d["metadata_conflict"] = conflict
-        d["changes"] = f"（记录与 Git 元数据冲突：{conflict}；保留现场，请人工裁决）"
+        d["recovery"] = ["rebind", "discard"]
+        d["changes"] = (
+            f"（沙箱归属冲突：{conflict}；保留现场，"
+            "可 rebind 按现场重新绑定或 discard 零删除）"
+        )
         d["candidate"] = _candidate_of(wt, binding)
         return d
     cs = worktree_changes(wt, task.baseline, task.target_branch)
@@ -1975,7 +2071,7 @@ def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task)
                 tasks.save(task)
                 return
 
-            run = _create_run_with_backoff(store, task, text)
+            run = _create_run_with_backoff(store, task, text if task.run_ids else task.goal)
             if run is None:   # 取消/熔断打断了退避 → 回顶部走终态判定
                 continue
             if isinstance(run, str):   # 退避耗尽（全局槽位一直满）
@@ -2159,6 +2255,15 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         if not exists:
             raise HTTPException(404, "会话不存在")
 
+    def _existing_task_source(sid: str | None) -> str:
+        if sid:
+            try:
+                if ctx.store.path(sid).is_file():
+                    return sid
+            except ValueError:
+                pass  # 无效或已删除的来源不会阻塞委派。
+        return ""
+
     def _require_writable(sid: str) -> None:
         """写会话前的准入检查：该会话有 in-flight Run 时拒绝。
 
@@ -2229,8 +2334,9 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         阻塞到终态 → 返回 JSON」。复用同一 `_run_worker` 与 `create_if_idle`，
         唯一区别是请求线程 `wait` 在 `_settle_done`（076 的收官同步点）上。
 
-        `?timeout=<秒>` 是调用方自报的等待预算（默认 None = 无限等，081
-        原契约）。预算耗尽返回 200 + `timed_out: true` + 当时真实 `status`
+        `?timeout=<秒>` 是调用方自报的等待预算；缺省用服务端默认值，且不得超过
+        硬上限（IR-20261130-03：此前缺省无限等，几个请求就能占满线程池让服务
+        假死）。预算耗尽返回 200 + `timed_out: true` + 当时真实 `status`
         （`running`/`waiting_approval`——后者即「在等人工确认」）——
         **超时不取消**：后台 Run 继续跑，调用方拿 `run_id` 自行决定去路
         （订阅 events / cancel / confirm）。
@@ -2238,6 +2344,11 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         供外部自动化（Kimi Work 定时任务、CI）非交互驱动。阻塞不堵事件循环——
         FastAPI 同步端点跑默认线程池。
         """
+        budget = RUN_SYNC_DEFAULT_TIMEOUT if timeout is None else timeout
+        if budget > RUN_SYNC_MAX_TIMEOUT:
+            raise HTTPException(
+                422, f"timeout 不能超过 {RUN_SYNC_MAX_TIMEOUT:g} 秒（收到 {budget:g}）"
+            )
         _check_mode(body)   # 422 先于任何落盘：非法 mode 不留半截会话/Run
         sid = body.session_id
         if sid is None:
@@ -2258,7 +2369,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             },
             daemon=True,
         ).start()
-        settled = run._settle_done.wait(timeout=timeout)   # 阻塞到终态 + 收官（076 同步点）
+        settled = run._settle_done.wait(timeout=budget)   # 阻塞到终态 + 收官（076 同步点）
         return {
             "run_id": run.run_id,
             "session_id": sid,
@@ -2601,6 +2712,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         else:
             _require_session(sid)
             _require_writable(sid)
+        kickoff = "\n\n".join(part for part in (goal, body.context.strip(), KICKOFF_HINT) if part)
         task = task_store.create(
             goal,
             session_id=sid,
@@ -2609,8 +2721,9 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             baseline=baseline,
             skill=body.skill or "",
             authorization=authorization,
-            next_text=f"{goal}\n\n{KICKOFF_HINT}",
+            next_text=kickoff,
             acceptance=contract,
+            source_session_id=_existing_task_source(body.source_session_id),
         )
         _maybe_start_queued(ctx, store, task_store)   # 触发点①：入队即试调度
         return {"task_id": task.task_id, "session_id": sid}
@@ -2717,18 +2830,24 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             raise HTTPException(409, f"状态 {task.status} 不可恢复（只有 waiting-steer / blocked）")
         _require_session(task.session_id)   # 会话被删则无从续起，先挡（404）
         _require_writable(task.session_id)
-        task.cancel_requested = False
-        task.fuse_fired = False
-        task.blocked_reason = ""
-        task.continuations = 0
-        task.started_at = time.time()
-        task.cost_base = billing_totals(task).get("llm_cost", 0.0)
-        task.status = TASK_QUEUED
         text = body.text.strip()
         if not text:
             text = continue_message(ctx.store.load(task.session_id))
-        task.next_text = text
-        task_store.save(task)
+        # IR-04：状态检查与置 queued 放同一把调度锁内，防两个请求同时通过
+        # 检查后双入队、后者静默覆盖前者补充说明。第二个请求明确 409，
+        # 丢的是操作而不是用户输入。
+        with task_store.sched_lock:
+            if task.status not in (TASK_WAITING_STEER, TASK_BLOCKED):
+                raise HTTPException(409, "任务已被其他请求恢复，正在排队或执行")
+            task.cancel_requested = False
+            task.fuse_fired = False
+            task.blocked_reason = ""
+            task.continuations = 0
+            task.started_at = time.time()
+            task.cost_base = billing_totals(task).get("llm_cost", 0.0)
+            task.status = TASK_QUEUED
+            task.next_text = text
+            task_store.save(task)
         _maybe_start_queued(ctx, store, task_store)
         return _task_view(task)
 
@@ -2736,19 +2855,34 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     def confirm_acceptance(task_id: str, criterion_id: str, body: AcceptanceConfirmRequest):
         """人工验收确认（R2 §5）：human 判据专属，未确认不得自动通过。
 
-        确认后重算验收门：任务在 waiting-steer 且门转 pass（计划层此前已判
-        完）→ 直接落 done/verified；其余状态不因确认自动迁移。
+        只为已经进入验收阶段的等待任务更新总体结论。用户可使全部判据通过，
+        或记录失败并保持任务可继续，供修改产物后重新核验。
         """
         task = _require_task(task_id)
+        if body.expected_run_id is not None and (
+            task.status != TASK_WAITING_STEER
+            or body.expected_run_id != (task.run_ids[-1] if task.run_ids else "")
+            or body.expected_candidate != (task.candidate or "")
+        ):
+            raise HTTPException(409, "交付状态或版本已变化，请重新核对后再验收")
         row, err = record_human_confirm(task, criterion_id, body.status, body.detail)
         if err:
             raise HTTPException(422, err)
         workspace = Path(task.worktree) if task.worktree else None
         task.acceptance_results = evaluate_acceptance(task, workspace=workspace)
-        verdict, _ = acceptance_gate(task.acceptance_results, required_ids=required_ids(task))
-        if verdict == GATE_PASS and task.status == TASK_WAITING_STEER:
-            task.outcome_evidence = "verified"
-            task.status = TASK_DONE
+        verdict, detail = acceptance_gate(task.acceptance_results, required_ids=required_ids(task))
+        if task.status == TASK_WAITING_STEER and task.outcome_evidence in (
+            "unverified:incomplete", "unverified:failed"
+        ):
+            if verdict == GATE_PASS:
+                task.outcome_evidence = "verified"
+                task.status = TASK_DONE
+                task.blocked_reason = ""
+            else:
+                task.outcome_evidence = (
+                    "unverified:failed" if verdict == GATE_FAIL else "unverified:incomplete"
+                )
+                task.blocked_reason = detail
         task_store.save(task)
         return {
             "row": row,
@@ -2867,7 +3001,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         if task.status in (TASK_QUEUED, TASK_RUNNING):
             raise HTTPException(409, "任务还在跑，收口会把脚下的沙箱抽走——等它停")
         if body.action not in _SETTLE_ACTIONS:
-            raise HTTPException(400, "action 只能是 merge / discard / reattach / merge_direct")
+            raise HTTPException(400, "action 只能是 merge / discard / reattach / merge_direct / rebind")
         disp = task.disposition
         if (
             disp is not None
@@ -2884,11 +3018,19 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         wt = Path(task.worktree)
         binding = _task_binding(task)
         conflict = _metadata_conflict(task, wt) if wt.is_dir() else ""
-        if conflict and body.action != "discard":
+        if conflict and body.action not in ("discard", "rebind"):
             raise HTTPException(
                 409,
                 f"记录与 Git 元数据冲突（{conflict}）；现场保留待人工裁决"
-                "（discard 同样按归属冲突拒绝）",
+                "（可 discard 零删除，或 rebind 按现场重新绑定）",
+            )
+        # IR-02：归属校验前移到合入/重建前——分属不同仓库的沙箱不得合入，
+        # 也不再等收口时才暴露；discard 自带零删除冲突响应，rebind 用于修复。
+        ownership = _sandbox_owned(task, binding, wt) if wt.is_dir() else ""
+        if ownership and body.action not in ("discard", "rebind"):
+            raise HTTPException(
+                409,
+                f"沙箱归属冲突（{ownership}）；可 discard 零删除，或 rebind 按现场重新绑定",
             )
         candidate = (
             _candidate_of(wt, binding)
@@ -3267,6 +3409,10 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     def tasks():
         return FileResponse(static_dir / "fw" / "tasks.html")
 
+    @app.get("/projects")
+    def projects_page():
+        return FileResponse(static_dir / "fw" / "projects.html")
+
     # 记忆面板页面（FW 新栈第二入口，025）：与 /tasks 同款伺服
     @app.get("/memory")
     def memory_page():
@@ -3286,6 +3432,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     # M2 验收靠 API（钉子②「归属是否隔离」）；项目设置 Web 页归 M4 宿主层（115 前端节同款理由）
 
     manifest = ProjectsManifest()
+    project_lock = threading.Lock()
 
     @app.get("/api/projects")
     def list_projects():
@@ -3296,25 +3443,33 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         """登记项目并建 learned 目录。拒登记本仓（repo_root==WORKSPACE_ROOT → 400）：
         本仓恒走全局记忆，双读入口会漂移（评审问题 6 裁定）。
         """
-        if manifest.get(body.name) is not None:
-            raise HTTPException(409, f"项目已登记：{body.name}")
-        try:
-            entry = manifest.register(body.name, body.repo_root, body.memory_mode, body.confirm_repo_write)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+        project_root = body.repo_root
+        if body.require_git_workspace:
+            binding, error = resolve_binding(project_root, "")
+            if binding is None:
+                raise HTTPException(400, error or "请选择 Git 仓库目录")
+            project_root = str(binding.repo_root)
+        with project_lock:
+            if manifest.get(body.name) is not None:
+                raise HTTPException(409, f"项目已登记：{body.name}")
+            try:
+                entry = manifest.register(body.name, project_root, body.memory_mode, body.confirm_repo_write)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
         return {"project": entry}
 
     @app.put("/api/projects/{name}")
     def update_project(name: str, body: UpdateProjectRequest):
         """切换 memory_mode；migrate=true 复制三桶到新址（复制不删源，045/064）。"""
-        if manifest.get(name) is None:
-            raise HTTPException(404, f"项目未登记：{name}")
-        try:
-            entry = manifest.update(
-                name, body.memory_mode, migrate=body.migrate, confirm_repo_write=body.confirm_repo_write
-            )
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+        with project_lock:
+            if manifest.get(name) is None:
+                raise HTTPException(404, f"项目未登记：{name}")
+            try:
+                entry = manifest.update(
+                    name, body.memory_mode, migrate=body.migrate, confirm_repo_write=body.confirm_repo_write
+                )
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
         return {"project": entry}
 
     # MCP 配置面板页面（FW 第五入口，106）：与四入口同款伺服

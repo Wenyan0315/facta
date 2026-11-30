@@ -43,15 +43,17 @@ export const fetchTaskBilling = (taskId) => get(`/api/tasks/${taskId}/billing`);
 export const fetchTaskWorktree = (taskId) => get(`/api/tasks/${taskId}/worktree`);
 export const fetchSubtasks = (taskId) => get(`/api/tasks/${taskId}/subtasks`);
 export const fetchSubtaskSummaries = () => get("/api/subtask-summaries");
-export const fetchSkills = () => get("/api/skills");
 export const fetchProjects = async () => (await get("/api/projects")).projects;
-export const fetchStatus = () => get("/api/status");
-export const fetchIdeContext = () => get("/api/ide/context");   // 空槽返回 null
 
 // ---- 写 ----
-export const createTask = (body) => post("/api/tasks", body);
 export const cancelTask = (taskId) => post(`/api/tasks/${taskId}/cancel`);
 export const resumeTask = (taskId, text = "") => post(`/api/tasks/${taskId}/resume`, { text });
+export const confirmTaskAcceptance = (task, criterionId, status) =>
+  post(`/api/tasks/${task.task_id}/acceptance/${encodeURIComponent(criterionId)}/confirm`, {
+    status,
+    expected_run_id: task.run_ids?.at(-1) || "",
+    expected_candidate: task.candidate || "",
+  });
 export const steerRun = (runId, text) => post(`/api/runs/${runId}/steer`, { text });
 export const confirmRun = (runId, approve) => post(`/api/runs/${runId}/confirm`, { approve });
 // P1 审批项（按项裁决，优先于旧布尔端点）：查询按 task/run 过滤；裁决幂等
@@ -70,7 +72,8 @@ export const decideApproval = (id, approved, args, target) =>
 // settle 带 candidate 钉预览版本（S2-3 候选比对，不一致后端回 409）；缺省不发该键
 export const settleTaskWorktree = (taskId, action, candidate) =>
   post(`/api/tasks/${taskId}/worktree`, { action, ...(candidate ? { candidate } : {}) });
-export const putProject = (name, body) => put(`/api/projects/${name}`, body);
+export const registerProject = (body) => post("/api/projects", body);
+export const putProject = (name, body) => put(`/api/projects/${encodeURIComponent(name)}`, body);
 // R5 PR4a：子任务恢复带 expected_attempt（CAS 防误操作）+ operation_id（幂等键）；
 // 409 = 另一操作进行中或状态已变 —— 调用方刷新列表后由人决定是否重试，不自动重发
 export const resumeSubtask = (taskId, subtaskId, expectedAttempt, operationId) =>
@@ -83,5 +86,3 @@ export const retrySubtask = (taskId, subtaskId, expectedAttempt, operationId) =>
     expected_attempt: expectedAttempt,
     operation_id: operationId,
   });
-// 107「发送时刻取走」语义只作用于 run 通道；任务创建不经它，故信箱靠显式 DELETE 清
-export const clearIdeContext = () => fetch("/api/ide/context", { method: "DELETE" }).then(unwrap);

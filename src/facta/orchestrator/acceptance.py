@@ -176,6 +176,9 @@ def _human_row(item: dict, task: Any, prior: list[dict]) -> dict:
     best = max(confirms, key=lambda r: r.get("at", 0.0))
     if current and best.get("candidate") != current:
         return _row(cid, STATUS_NOT_RUN, "候选已变化，需重新确认")
+    # 文字交付没有 Git 候选，用户确认的是上一次运行的输出。
+    if not current and best.get("run_id") and best["run_id"] not in task.run_ids[-1:]:
+        return _row(cid, STATUS_NOT_RUN, "交付已更新，需重新确认")
     return {
         **best,
         "detail": f"人工确认：{best.get('detail') or ''}".strip(),
@@ -263,6 +266,8 @@ def record_human_confirm(
         operation_id=uuid.uuid4().hex,
         candidate=str(task.candidate or ""),
     )
+    if task.run_ids:
+        row["run_id"] = task.run_ids[-1]
     task.acceptance_results.append(row)
     return row, ""
 

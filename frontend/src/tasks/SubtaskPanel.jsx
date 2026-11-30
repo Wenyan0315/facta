@@ -83,7 +83,10 @@ function collaborationSummary(items) {
   const cancelled = count("cancelled");
   const parts = [];
   if (completed) parts.push(`${completed} 个已完成`);
-  if (running) parts.push(`${running} 个执行中`);
+  const runningItems = items.filter((rec) => rec.status === "running");
+  if (running) {
+    parts.push(runningItems.length === 1 ? `正在处理 #${runningItems[0].ordinal}` : `${running} 个执行中`);
+  }
   if (queued) parts.push(`${queued} 个等待开始`);
   if (attention) parts.push(`${attention} 个需要处理`);
   if (cancelled) parts.push(`${cancelled} 个已取消`);

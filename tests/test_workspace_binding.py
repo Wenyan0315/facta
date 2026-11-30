@@ -27,7 +27,14 @@ from facta.memory.store import Session, SessionStore
 from facta.memory.todos import TodoStore
 from facta.orchestrator.agent import Agent
 from facta.orchestrator.assemble import AppContext, ensure_persona
-from facta.orchestrator.task import TASK_BLOCKED, TASK_DONE, TASK_FAILED, Task, TaskStore
+from facta.orchestrator.task import (
+    TASK_BLOCKED,
+    TASK_DONE,
+    TASK_FAILED,
+    TASK_QUEUED,
+    Task,
+    TaskStore,
+)
 from facta.server import app as app_mod
 from facta.server.app import create_app
 from facta.tools import worktree as wt_mod
@@ -595,3 +602,91 @@ def test_b13_metadata_conflict_preserved(git_repo, tmp_path):
     assert _git(git_repo, "branch", "--list", "other-branch") != ""
     r3 = client.post(f"/api/tasks/{task.task_id}/worktree", json={"action": "discard"})
     assert r3.json()["status"] == "conflict" and r3.json()["detail"] == r2.json()["detail"]
+
+
+# ---- IR-02：归属冲突前移 + 按现场重新绑定 ----
+
+
+def test_b14_unbound_sandbox_owned_when_workspace_is_linked_worktree(
+    git_repo, tmp_path, monkeypatch,
+):
+    """Facta 跑在 linked worktree 里时，无绑定沙箱归属应认公共仓库根。
+
+    回归：WORKSPACE_ROOT 曾是 worktree 目录，而 git worktree 归属主 checkout，
+    无绑定任务因此被误判「归属冲突」（真实任务 f05cb3db…）。
+    """
+    linked = tmp_path / "linked"
+    _git(git_repo, "worktree", "add", "-q", str(linked), "-b", "agent/linked")
+    monkeypatch.setattr(wt_mod, "WORKSPACE_ROOT", linked)
+    monkeypatch.setattr(wt_mod, "WORKTREES_DIR", tmp_path / "wts")
+    wt, err = create_worktree()
+    assert err == "" and wt.is_dir()
+    task = Task(task_id=uuid.uuid4().hex, goal="无绑定任务", status=TASK_DONE, worktree=str(wt))
+    assert app_mod._sandbox_owned(task, None, wt) == ""
+
+
+def test_b15_rebind_aligns_record_with_scene(git_repo, tmp_path):
+    """已冲突现场可「按现场重新绑定」，随后 discard 正常零残留。"""
+    baseline = _git(git_repo, "rev-parse", "HEAD")
+    wt, err = create_worktree(repo_root=git_repo, branch="agent/b15face", baseline=baseline)
+    assert err == "" and wt.is_dir()
+    _git(wt, "checkout", "-q", "-b", "other-branch")
+    task = Task(
+        task_id=uuid.uuid4().hex,
+        goal="重绑定",
+        status=TASK_DONE,
+        repo_root=_git(git_repo, "rev-parse", "--show-toplevel"),
+        target_branch="main",
+        baseline=baseline,
+        worktree=str(wt),
+        worktree_branch="agent/b15face",
+    )
+    TaskStore().save(task)
+    client = TestClient(create_app(_task_ctx(ScriptedLLM([]))))
+
+    scene = client.get(f"/api/tasks/{task.task_id}/worktree").json()
+    assert scene["state"] == "metadata_conflict"
+    assert "rebind" in scene["recovery"]
+    assert client.post(
+        f"/api/tasks/{task.task_id}/worktree", json={"action": "merge"}
+    ).status_code == 409
+
+    d = client.post(f"/api/tasks/{task.task_id}/worktree", json={"action": "rebind"}).json()
+    assert d["status"] == "rebound" and "other-branch" in d["detail"]
+    view = client.get(f"/api/tasks/{task.task_id}").json()
+    assert view["worktree_branch"] == "other-branch" and view["blocked_reason"] == ""
+
+    gone = client.post(f"/api/tasks/{task.task_id}/worktree", json={"action": "discard"}).json()
+    assert gone["status"] == "discarded" and gone["cleared"] is True
+    assert not wt.exists()
+    assert _git(git_repo, "branch", "--list", "other-branch") == ""
+
+
+def test_b16_ensure_worktree_blocks_foreign_repo_before_run(git_repo, tmp_path):
+    """归属校验前移到开工前：沙箱属于别的仓库 → blocked，不硬跑、不删现场。"""
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "b.txt").write_text("1\n", encoding="utf-8")
+    _git(other, "init", "-q", "-b", "main")
+    _git(other, "add", "-A")
+    _git(other, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")
+    foreign_wt, err = create_worktree(
+        repo_root=other, branch="agent/foreign", baseline=_git(other, "rev-parse", "HEAD"),
+    )
+    assert err == "" and foreign_wt.is_dir()
+    task = Task(
+        task_id=uuid.uuid4().hex,
+        goal="错仓任务",
+        status=TASK_QUEUED,
+        repo_root=_git(git_repo, "rev-parse", "--show-toplevel"),
+        target_branch="main",
+        baseline=_git(git_repo, "rev-parse", "HEAD"),
+        worktree=str(foreign_wt),
+        worktree_branch="agent/foreign",
+    )
+    store = TaskStore()
+    store.save(task)
+    kept, ok = app_mod._ensure_task_worktree(store, task)
+    assert kept is None and ok is False
+    assert task.status == TASK_BLOCKED and "归属校验未通过" in task.blocked_reason
+    assert foreign_wt.exists()

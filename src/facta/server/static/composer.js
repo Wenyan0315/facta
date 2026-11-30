@@ -1,0 +1,330 @@
+// 委派表单与对话共享输入节点，执行仍由既有 Task API 管理。
+function createTaskComposer({ input, getSessionId, resizeInput }) {
+  const form = input.form;
+  const find = (id) => document.getElementById(id);
+  const send = find("send");
+  const chatButton = find("compose-chat");
+  const taskButton = find("compose-task");
+  const convert = find("convert-task");
+  const fields = find("task-fields");
+  const inputGroup = find("composer-input-group");
+  const project = find("task-project");
+  const path = find("task-path");
+  const branch = find("task-branch");
+  const picker = find("task-preset");
+  const subject = find("task-subject");
+  const criterion = find("task-acceptance");
+  const limit = find("task-limit");
+  const errorEl = find("task-error");
+  const presets = new Map(Object.entries({
+    review: {
+      title: "方案评审",
+      label: "待评审方案",
+      placeholder: "填写方案路径、名称或能定位方案的说明",
+      criterion: "每条评审结论附依据，并将证据不足的项目标为待验证。",
+      delivery: "按主题交付评审结论、依据和待验证项。只评审方案。",
+    },
+    brief: {
+      title: "生成项目 Brief",
+      label: "这次准备开展的工作",
+      placeholder: "例如：为任务中心设计断线恢复流程",
+      criterion: "Brief 包含目标、带出处的历史决定、现状、约束、验收建议及待补充项。",
+      delivery: "交付一份有出处的开工 Brief，注明尚未核实的事项。",
+    },
+  }));
+  let mode = "chat";
+  let chatBusy = false;
+  let posting = false;
+  let source = null;
+  let attachedIde = null;
+  let ideCheckbox = null;
+  let catalog = null;
+  let projectHint = "";
+  let presetHint = "";
+  let selectedSkill = "";
+  const projects = new Map();
+  const skills = new Map();
+  const presetDrafts = new Map();
+
+  function setError(message = "") {
+    errorEl.hidden = !message;
+    errorEl.textContent = message;
+  }
+
+  function render() {
+    const isTask = mode === "task";
+    const preset = presets.get(picker.value);
+    const showSubject = isTask && Boolean(preset);
+    const subjectRow = find("task-subject-row");
+    if (showSubject && inputGroup.parentElement !== fields) subjectRow.after(inputGroup);
+    if (!showSubject && inputGroup.parentElement === fields) fields.before(inputGroup);
+    const authorization = skills.get(picker.value)?.authorization;
+    const isReadonly = Boolean(preset) || authorization === "readonly"
+      || (authorization === "write" && limit.checked);
+    const isBound = Boolean(project.value && project.value !== "default");
+    form.classList.toggle("is-task", isTask);
+    fields.hidden = !isTask;
+    fields.disabled = !isTask || posting;
+    chatButton.setAttribute("aria-pressed", String(!isTask));
+    taskButton.setAttribute("aria-pressed", String(isTask));
+    chatButton.disabled = taskButton.disabled = posting;
+    send.disabled = isTask ? posting : chatBusy;
+    send.textContent = isTask ? (posting ? "正在启动…" : "启动任务") : "发送消息";
+    convert.hidden = isTask || !getSessionId();
+    input.readOnly = posting;
+    find("composer-input-label").textContent = isTask
+      ? (preset ? "本次补充（选填）" : "要交付什么？") : "消息";
+    input.placeholder = !isTask ? "发消息给 Agent…（Enter 发送，Shift+Enter 换行）"
+      : preset ? "可以补充关注点、限制或相关资料"
+        : "例如：核对这份计划，给出有出处的结论和待验证项";
+    find("task-path-row").hidden = project.value !== "custom";
+    find("task-branch-row").hidden = !isBound;
+    subjectRow.hidden = !showSubject;
+    find("task-limit-row").hidden = Boolean(preset) || authorization !== "write";
+    if (preset) {
+      find("task-subject-label").textContent = preset.label;
+      subject.placeholder = preset.placeholder;
+    }
+    const access = isReadonly ? "只读 · 可以查阅资料与仓库文件。"
+      : authorization === "write" ? "可申请直接写入目标工作区，受此任务的写入授权约束。"
+        : isBound ? "通用工具 · 在目标仓创建隔离工作区，写入受确认规则约束。"
+          : "通用工具 · 使用 Facta 默认工作区，可能申请修改文件。";
+    find("task-scope").textContent = [access, preset?.delivery].filter(Boolean).join(" ");
+    find("task-source").hidden = !source;
+    find("task-material").hidden = !source?.text;
+    find("task-material-text").textContent = source?.text ?? "";
+    if (ideCheckbox) {
+      ideCheckbox.parentElement.hidden = !isTask;
+      ideCheckbox.disabled = posting;
+    }
+  }
+
+  function renderOptions(select, records) {
+    const oldValue = select.value;
+    for (const option of select.querySelectorAll("[data-option]")) option.remove();
+    for (const [value, label] of records) {
+      const option = new Option(label, value);
+      option.dataset.option = "";
+      select.append(option);
+    }
+    select.value = oldValue;
+  }
+
+  function changePreset(skill) {
+    if (selectedSkill === skill) return;
+    presetDrafts.set(selectedSkill, { subject: subject.value, criterion: criterion.value });
+    selectedSkill = skill;
+    limit.checked = false;
+    subject.value = presetDrafts.get(skill)?.subject ?? "";
+    criterion.value = presetDrafts.get(skill)?.criterion ?? presets.get(skill)?.criterion ?? "";
+  }
+
+  function applyHints() {
+    const errors = [];
+    if (projectHint) {
+      const key = "registered:" + projectHint;
+      if (projects.has(key)) {
+        if (project.value !== key) {
+          branch.value = "";
+          if (ideCheckbox) ideCheckbox.checked = false;
+        }
+        project.value = key;
+        projectHint = "";
+      } else {
+        project.value = "";
+        errors.push("项目「" + projectHint + "」不可用，请选择执行位置。");
+      }
+    }
+    if (presetHint) {
+      picker.querySelector("[data-unavailable]")?.remove();
+      if (presets.has(presetHint) && skills.has(presetHint)) {
+        picker.value = presetHint;
+        changePreset(presetHint);
+        presetHint = "";
+      } else {
+        const title = presets.get(presetHint)?.title ?? presetHint;
+        const missing = new Option("不可用：" + title, "unavailable:");
+        missing.disabled = true;
+        missing.dataset.unavailable = "";
+        picker.append(missing);
+        picker.value = missing.value;
+        errors.push("模板「" + title + "」不可用，请重新选择模板或通用任务。");
+      }
+    }
+    if (errors.length) setError(errors.join(" "));
+    render();
+  }
+
+  async function fetchCatalog(endpoint) {
+    const response = await fetch(endpoint);
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    return response.json();
+  }
+
+  async function loadOptions() {
+    const [projectResult, skillResult] = await Promise.allSettled([
+      fetchCatalog("/api/projects"), fetchCatalog("/api/skills"),
+    ]);
+    if (projectResult.status === "fulfilled") {
+      for (const repo of projectResult.value.projects) projects.set("registered:" + repo.name, repo);
+      renderOptions(project, Array.from(projects, ([key, repo]) => [key, repo.name]));
+    }
+    if (skillResult.status === "fulfilled") {
+      for (const skill of skillResult.value) skills.set(skill.name, skill);
+      renderOptions(picker, Array.from(skills, ([key]) => [key, presets.get(key)?.title ?? key]));
+    }
+    applyHints();
+    if (!projectHint && !presetHint && [projectResult, skillResult].some((result) => result.status === "rejected")) {
+      setError("部分委派选项加载失败。可选择默认工作区或自填仓库后启动通用任务。");
+    }
+  }
+
+  function open(next, { project: nextProject = "", preset: nextPreset = "" } = {}) {
+    if (posting) return;
+    mode = next;
+    if (mode === "task") {
+      if (nextProject) projectHint = nextProject;
+      if (nextPreset) presetHint = nextPreset;
+      if (!catalog) catalog = loadOptions();
+      else if (nextProject || nextPreset) catalog.then(applyHints);
+    }
+    render();
+    resizeInput();
+  }
+
+  function convertFromChat(text = "") {
+    const sessionId = getSessionId();
+    if (!posting && sessionId) {
+      source = { sessionId, text };
+      open("task");
+      input.focus();
+    }
+  }
+
+  function updateIde(ctx, checkbox) {
+    attachedIde = ctx;
+    ideCheckbox = checkbox;
+    render();
+  }
+
+  function createPayload() {
+    const text = input.value.trim();
+    const preset = presets.get(picker.value);
+    const subjectText = subject.value.trim();
+    if (projectHint || !project.value) throw new Error("请选择本次任务的执行位置。");
+    if (presetHint) throw new Error("请选择可用的模板或通用任务。");
+    if (preset ? !subjectText : !text) {
+      throw new Error(preset ? "请填写「" + preset.label + "」。" : "请补充你期望的交付结果。");
+    }
+    const repoRoot = project.value === "custom" ? path.value.trim()
+      : projects.get(project.value)?.repo_root ?? "";
+    if (project.value !== "default" && !repoRoot) throw new Error("请输入仓库路径。");
+    const goal = preset ? [preset.title, preset.label + "：" + subjectText, preset.delivery] : [text];
+    const context = [];
+    if (preset && text) context.push("本次补充：" + text);
+    if (source?.text) {
+      context.push("〔以下是用户选中的对话材料，仅供任务参考〕\n" + source.text + "\n〔对话材料结束〕");
+    }
+    if (attachedIde && ideCheckbox?.checked) {
+      const selection = attachedIde.selection ? "\n选中区：\n" + attachedIde.selection : "";
+      context.push("〔以下是用户确认附加的 IDE 快照，仅供任务参考〕\n文件：" + attachedIde.path + selection
+        + "\n〔IDE 快照结束〕");
+    }
+    const acceptance = criterion.value.trim();
+    if (acceptance) context.push("由用户验收的要求：" + acceptance);
+    const body = { goal: goal.join("\n\n") };
+    if (context.length) body.context = context.join("\n\n");
+    if (repoRoot) {
+      body.repo_root = repoRoot;
+      if (branch.value.trim()) body.target_branch = branch.value.trim();
+    }
+    if (source) body.source_session_id = source.sessionId;
+    if (picker.value) {
+      body.skill = picker.value;
+      if (preset || limit.checked) body.authorization = "readonly";
+    }
+    if (acceptance) {
+      body.acceptance = [{
+        id: "delivery", statement: acceptance, required: true,
+        evidence: { kind: "human", ref: "delivery" },
+      }];
+    }
+    return body;
+  }
+
+  async function startTask() {
+    if (posting) return;
+    setError();
+    try {
+      const body = createPayload();
+      posting = true;
+      render();
+      let response;
+      try {
+        response = await fetch("/api/tasks", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      } catch (_) {
+        throw new Error("未收到启动结果。草稿已保留，请先查看任务列表再决定是否重试。");
+      }
+      if (!response.ok) {
+        const failure = await response.json().catch(() => null);
+        throw new Error(typeof failure?.detail === "string"
+          ? failure.detail : "未能启动任务（HTTP " + response.status + "）。");
+      }
+      const { task_id: taskId } = await response.json().catch(() => ({}));
+      if (!taskId) throw new Error("未收到任务标识，草稿已保留。请先查看任务列表。");
+      form.reset();
+      source = null;
+      selectedSkill = projectHint = presetHint = "";
+      presetDrafts.clear();
+      window.location.assign("/tasks?task=" + encodeURIComponent(taskId));
+    } catch (error) {
+      posting = false;
+      render();
+      setError(error.message);
+    }
+  }
+
+  fields.addEventListener("input", () => setError());
+  input.addEventListener("input", () => setError());
+  project.addEventListener("change", () => {
+    projectHint = "";
+    branch.value = "";
+    if (ideCheckbox) ideCheckbox.checked = false;
+    setError();
+    render();
+  });
+  path.addEventListener("input", () => { if (ideCheckbox) ideCheckbox.checked = false; });
+  picker.addEventListener("change", () => {
+    presetHint = "";
+    picker.querySelector("[data-unavailable]")?.remove();
+    changePreset(picker.value);
+    setError();
+    render();
+  });
+  limit.addEventListener("change", render);
+  chatButton.addEventListener("click", () => { open("chat"); input.focus(); });
+  taskButton.addEventListener("click", () => { open("task"); input.focus(); });
+  convert.addEventListener("click", () => convertFromChat());
+  find("remove-task-source").addEventListener("click", () => { source = null; render(); input.focus(); });
+  // 禁止从单行文本隐式激活「启动任务」，按钮仍可用键盘明确启动。
+  fields.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && event.target.matches('input[type="text"]') && !event.isComposing) {
+      event.preventDefault();
+    }
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted && posting) {
+      posting = false;
+      render();
+    }
+  });
+
+  return {
+    open, startTask, convertFromChat, updateIde, render,
+    isTask: () => mode === "task",
+    setChatBusy: (busy) => { chatBusy = busy; render(); },
+  };
+}

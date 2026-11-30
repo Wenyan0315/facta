@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+import facta.server.app as app_mod
 from facta import __version__
 from facta.core.llm import ScriptedLLM
 from facta.core.telemetry import UsageLedger
@@ -74,6 +75,56 @@ def _make_ctx(reply: str = "你好！", llm=None, registry=None) -> AppContext:
 
 def _make_client(reply: str = "你好！") -> TestClient:
     return TestClient(create_app(_make_ctx(reply)))
+
+
+def test_web_project_registration_uses_task_git_root(tmp_path, wt_git_repo, monkeypatch):
+    monkeypatch.setattr("facta.projects.PROJECTS_DIR", tmp_path / "projects")
+    client = _make_client()
+    subdir = wt_git_repo / "docs"
+    subdir.mkdir(exist_ok=True)
+    outside_git = tmp_path / "plain"
+    outside_git.mkdir()
+
+    refused = client.post("/api/projects", json={
+        "name": "invalid",
+        "repo_root": str(outside_git),
+        "require_git_workspace": True,
+    })
+    assert refused.status_code == 400
+    assert client.get("/api/projects").json()["projects"] == []
+
+    registered = client.post("/api/projects", json={
+        "name": "文档项目",
+        "repo_root": str(subdir),
+        "require_git_workspace": True,
+    })
+    assert registered.status_code == 201
+    project = registered.json()["project"]
+    assert Path(project["repo_root"]) == wt_git_repo.resolve()
+    assert client.get("/api/projects").json()["projects"] == [project]
+
+    # Existing API consumers can still register a directory for memory only.
+    assert client.post("/api/projects", json={
+        "name": "legacy",
+        "repo_root": str(outside_git),
+    }).status_code == 201
+
+
+def test_task_can_link_source_conversation_without_reusing_it():
+    client = _make_client()
+    origin = client.post("/api/sessions").json()["id"]
+    created = client.post("/api/tasks", json={
+        "goal": "整理说明",
+        "source_session_id": origin,
+        "context": "仅供执行的附带材料",
+    })
+    assert created.status_code == 202
+    task = created.json()
+    assert task["session_id"] != origin
+    view = client.get(f"/api/tasks/{task['task_id']}").json()
+    assert view["source_session_id"] == origin
+    assert view["goal"] == "整理说明"
+    assert "context" not in view
 
 
 def _read_events(client, run_id: str) -> list[dict]:
@@ -200,6 +251,26 @@ def test_sync_run_timeout_must_be_positive():
     assert client.post("/api/runs/sync?timeout=-1", json={"text": "x"}).status_code == 422
 
 
+def test_sync_run_wait_budget_is_bounded(tmp_path, monkeypatch):
+    # IR-20261130-03：缺省不再无限等，且超过硬上限直接 422（422 先于落盘）
+    from facta.tools.context import ToolContext
+    from facta.tools.terminal import register_terminal_tools
+
+    registry = ToolRegistry()
+    register_terminal_tools(registry, ToolContext(notes_dir=tmp_path, workspace_root=tmp_path))
+    ctx = _make_ctx(llm=_confirm_llm("touch late.txt", "已执行"), registry=registry)
+    client = TestClient(create_app(ctx))
+
+    too_long = client.post("/api/runs/sync?timeout=1801", json={"text": "x"})
+    assert too_long.status_code == 422
+    assert app_mod.RUN_SYNC_DEFAULT_TIMEOUT <= app_mod.RUN_SYNC_MAX_TIMEOUT
+
+    monkeypatch.setattr(app_mod, "RUN_SYNC_DEFAULT_TIMEOUT", 0.5)
+    body = client.post("/api/runs/sync", json={"text": "干活"}).json()
+    assert body["timed_out"] is True
+    assert body["status"] == "waiting_approval"
+
+
 def test_messages_endpoint_filters_to_storyline():
     # 历史回放只讲故事线：system=人设、tool=中间产物、空 content 纯点菜轮都滤掉
     ctx = _make_ctx()
@@ -247,17 +318,17 @@ def test_tasks_page_serves_html():
 
 
 def test_graph_page_serves_html():
-    # 知识图谱面板（S7b）：第三入口真页面，含「知识图谱」标题
+    # 图谱沿用原路由，在工作台作为资料的关系视图。
     resp = _make_client().get("/graph")
     assert resp.status_code == 200
-    assert "知识图谱" in resp.text
+    assert "关系视图" in resp.text
 
 
 def test_notes_page_serves_html():
-    # 知识语料面板（042）：第四入口真页面，含「知识语料」标题
+    # 知识语料沿用原路由，在工作台由「资料」进入。
     resp = _make_client().get("/notes")
     assert resp.status_code == 200
-    assert "知识语料" in resp.text
+    assert "<title>资料 · Facta</title>" in resp.text
 
 
 # ---------- 会话收官（settle_session：补标题 → 增量固化 → 落盘） ----------

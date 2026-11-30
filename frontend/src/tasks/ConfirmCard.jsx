@@ -1,12 +1,6 @@
-// ConfirmCard（ADR 118 §3）：任务面板内的确认面——FW 站第一处确认 UI。
-//
-// 只在「任务卡展开 && 状态 waiting-approval」时挂载 ⇒ 订阅数 = 展开的待确认
-// 任务数，不常驻（118 §3 自我挑刺 2）。数据源是既有的 per-Run SSE：服务端断线
-// 重放语义保证「request 无对应 resolved 则重新弹窗」（run_store.py 注），所以
-// 这里的 fold 只需数事件——刷新页面/晚展开都不会漏掉那条待裁决。
-// 决策端点唯一：POST /api/runs/{id}/confirm（与聊天页同一个，语义不分裂）。
+// 旧式 Run 确认只承接没有持久审批 ID 的事件。有 ID 的确认由 ApprovalPanel 处理。
 import { useEffect, useState } from "preact/hooks";
-import { confirmRun, decideApproval } from "./api.js";
+import { confirmRun } from "./api.js";
 
 // kind → 授权文案（后端 skills.WRITE_AUTH_GUARD = "write-auth"，ADR 117 §3 +
 // 118 §3：写档任务首写停，批准后本任务后续写操作免停）。空 kind = 普通确认。
@@ -55,10 +49,7 @@ export default function ConfirmCard({ runId, onDecided }) {
     setBusy(true);
     setErr(null);
     try {
-      // P1 兼容：confirm.request 载荷新增 approval_id（加法键）。有审批项 id 时
-      // 优先走按项裁决端点（绑操作、幂等），旧布尔端点留给无 id 的旧事件/旧弹窗
-      if (pending.approval_id) await decideApproval(pending.approval_id, approve);
-      else await confirmRun(runId, approve);
+      await confirmRun(runId, approve);
       setPending(null);          // 乐观收卡；SSE 的 resolved 事件随后印证
       onDecided?.();
     } catch (e) {
@@ -68,7 +59,7 @@ export default function ConfirmCard({ runId, onDecided }) {
     }
   };
 
-  if (!pending) return <p class="muted detail-muted">事件流里没有待确认的操作。</p>;
+  if (!pending || pending.approval_id) return null;
   return (
     <div class="confirm-box" data-testid="confirm-card">
       <div class="confirm-title">需要你的确认</div>
