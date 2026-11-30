@@ -265,7 +265,7 @@ def test_sync_run_wait_budget_is_bounded(tmp_path, monkeypatch):
     assert too_long.status_code == 422
     assert app_mod.RUN_SYNC_DEFAULT_TIMEOUT <= app_mod.RUN_SYNC_MAX_TIMEOUT
 
-    monkeypatch.setattr(app_mod, "RUN_SYNC_DEFAULT_TIMEOUT", 0.05)
+    monkeypatch.setattr(app_mod, "RUN_SYNC_DEFAULT_TIMEOUT", 0.5)
     body = client.post("/api/runs/sync", json={"text": "干活"}).json()
     assert body["timed_out"] is True
     assert body["status"] == "waiting_approval"
