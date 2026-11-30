@@ -173,6 +173,15 @@ export default function App() {
     attention: scopeTasks.filter(needsAttention).length,
     done: scopeTasks.filter((task) => task.status === "done").length,
   };
+  // 筛选状态同步到 URL：刷新、前进后退与分享链接都保持用户选择。
+  const chooseFilter = (value) => {
+    setFilter(value);
+    const next = new URLSearchParams(window.location.search);
+    if (value === "all") next.delete("filter");
+    else next.set("filter", value);
+    const query = next.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+  };
   const visibleTasks = scopeTasks.filter((task) => {
     if (filter === "active") return isActive(task);
     if (filter === "attention") return needsAttention(task);
@@ -225,14 +234,7 @@ export default function App() {
                 key={value}
                 class={filter === value ? "is-active" : ""}
                 aria-pressed={filter === value}
-                onClick={() => {
-                  setFilter(value);
-                  const next = new URLSearchParams(window.location.search);
-                  if (value === "all") next.delete("filter");
-                  else next.set("filter", value);
-                  const query = next.toString();
-                  window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
-                }}
+                onClick={() => chooseFilter(value)}
               >
                 {label}
                 {value !== "all" && counts[value] ? <span>{counts[value]}</span> : null}
@@ -251,7 +253,7 @@ export default function App() {
         ) : visibleTasks.length === 0 ? (
           <div class="tc-filter-empty">
             <strong>这个筛选下没有任务</strong>
-            <button onClick={() => setFilter("all")}>查看全部任务</button>
+            <button onClick={() => chooseFilter("all")}>查看全部任务</button>
           </div>
         ) : (
           <div class="tc-task-list">
