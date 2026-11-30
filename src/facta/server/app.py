@@ -1434,6 +1434,22 @@ def _metadata_conflict(task: Task, wt: Path) -> str:
     return ""
 
 
+def _sandbox_repo(task: Task, binding: WorkspaceBinding | None) -> Path:
+    """归属锚点仓库：绑定仓库 > 任务记录仓库 > 工作区所属仓库。
+
+    IR-02：Facta 自身跑在 linked worktree 里时（如 Codex 副本），
+    WORKSPACE_ROOT 是 worktree 目录，而 git worktree 的归属仓库是它的公共
+    git 目录父级（主 checkout）。无绑定任务必须按公共根比对，否则每个
+    沙箱都会被误判成「归属冲突」。
+    """
+    if binding is not None:
+        return binding.repo_root
+    if task.repo_root:
+        return Path(task.repo_root)
+    common = wt_module._worktree_repo_root(wt_module.WORKSPACE_ROOT)
+    return common if common is not None else wt_module.WORKSPACE_ROOT
+
+
 def _sandbox_owned(task: Task, binding: WorkspaceBinding | None, wt: Path) -> str:
     """归属校验收口（P0-1）：持久记录与 Git 元数据一致才返回空=归属确认。
 
@@ -1443,7 +1459,7 @@ def _sandbox_owned(task: Task, binding: WorkspaceBinding | None, wt: Path) -> st
     调用方零删除、保留现场。记录分支缺省（无绑定旧任务）按创建约定
     agent/<目录名> 反推，与 _sandbox_cleared 同一口径。
     """
-    repo = binding.repo_root if binding is not None else wt_module.WORKSPACE_ROOT
+    repo = _sandbox_repo(task, binding)
     recorded = task.worktree_branch or f"agent/{wt.name}"
     if wt.is_dir():
         root = wt_module._worktree_repo_root(wt)
@@ -1550,10 +1566,11 @@ def _ensure_task_worktree(tasks: TaskStore, task: Task) -> tuple[Path | None, bo
     if task.worktree:
         wt = Path(task.worktree)
         if wt.is_dir():
-            conflict = _metadata_conflict(task, wt)
+            # IR-02：归属校验前移到开工前（不只等收口才暴露），冲突不硬跑。
+            conflict = _sandbox_owned(task, binding, wt)
             if conflict:
                 task.status = TASK_BLOCKED
-                task.blocked_reason = f"记录与 Git 元数据冲突（{conflict}），现场保留待人工裁决"
+                task.blocked_reason = f"沙箱归属校验未通过（{conflict}），现场保留待人工裁决"
                 tasks.save(task)
                 return None, False
             return wt, True
@@ -1591,6 +1608,14 @@ def _ensure_task_worktree(tasks: TaskStore, task: Task) -> tuple[Path | None, bo
         tasks.save(task)
         return None, False
     task.worktree = str(wt_dir)
+    # IR-02：创建后立即校验归属（记录仓库/实际归属/分支一次对齐），
+    # 不让「跑完才发现沙箱不属于记录仓库」的冲突流到收口阶段。
+    conflict = _sandbox_owned(task, binding, wt_dir)
+    if conflict:
+        task.status = TASK_BLOCKED
+        task.blocked_reason = f"新沙箱归属校验未通过（{conflict}），现场保留待人工裁决"
+        tasks.save(task)
+        return None, False
     tasks.save(task)
     return wt_dir, True
 
@@ -1629,7 +1654,7 @@ def _task_sandbox_closeout(tasks: TaskStore, task: Task, wt: Path | None) -> Non
 # ---- S2-3 settle 处置面（幂等/互斥/预览校验/清理重试）+ S1-5 恢复挂回 ----
 
 _APPLIED_STATUSES = ("merged", "empty", "discarded")   # 已应用的处置结果（幂等/互斥判据）
-_SETTLE_ACTIONS = ("merge", "discard", "reattach", "merge_direct")
+_SETTLE_ACTIONS = ("merge", "discard", "reattach", "merge_direct", "rebind")
 _DISPOSAL_ACTIONS = ("merge", "discard", "merge_direct")   # 互斥先到先得的集合
 
 
@@ -1640,7 +1665,7 @@ def _sandbox_cleared(task: Task) -> bool:
         return False
     binding = _task_binding(task)
     branch = task.worktree_branch or (f"agent/{wt.name}" if wt is not None else "")
-    repo = binding.repo_root if binding is not None else wt_module.WORKSPACE_ROOT
+    repo = _sandbox_repo(task, binding)
     return not (branch and _branch_exists(repo, branch))
 
 
@@ -1751,6 +1776,33 @@ def _discard_sandbox(task: Task, binding: WorkspaceBinding | None, wt: Path) -> 
     return "failed", err or "沙箱清理失败，残留仍在（可重试 discard）"
 
 
+def _rebind_sandbox(task: Task, wt: Path) -> tuple[str, str]:
+    """按现场重新绑定（IR-02）：对齐记录与实际归属，零删除。
+
+    只改身份字段（repo_root / worktree_branch）并清掉冲突原因，不替用户改
+    合入目标。原本有绑定的任务若跨仓库，目标分支与基线留在旧仓库会误导
+    合入——如实拒绝并保留现场，要求先人工处理，不伪造三元组。
+    """
+    if not wt.is_dir():
+        return "failed", "沙箱目录不存在，无法按现场重新绑定"
+    actual_repo = wt_module._worktree_repo_root(wt)
+    if actual_repo is None:
+        return "failed", "无法解析沙箱归属仓库（Git 元数据可能已损坏），现场保留"
+    actual_branch = _checked_out_branch(wt)
+    if not actual_branch:
+        return "failed", "无法解析沙箱实际检出分支（可能处于 detached HEAD），现场保留"
+    binding = _task_binding(task)
+    if binding is not None and binding.repo_root.resolve() != actual_repo.resolve():
+        return "failed", (
+            f"跨仓库重新绑定需人工确认目标分支与基线：记录仓库 {binding.repo_root}，"
+            f"实际仓库 {actual_repo}；现场保留，请先丢弃或重建任务"
+        )
+    task.repo_root = str(actual_repo)
+    task.worktree_branch = actual_branch
+    task.blocked_reason = ""
+    return "rebound", f"已按现场重新绑定：仓库 {actual_repo} / 分支 {actual_branch}"
+
+
 def _reattach_worktree(task: Task, binding: WorkspaceBinding | None) -> tuple[Path | None, str]:
     """恢复选项① 重建挂回（S1-5）：worktree_branch 重新检出成新沙箱目录。
 
@@ -1812,6 +1864,8 @@ def _settle_apply(task: Task, action: str, binding: WorkspaceBinding | None) -> 
     ("conflict", …)零删除（P0-1），落 disposition 后成为该 action 的一致重放结果。
     """
     wt = Path(task.worktree)
+    if action == "rebind":
+        return _rebind_sandbox(task, wt)
     if action == "discard":
         return _discard_sandbox(task, binding, wt)
     if action == "reattach":
@@ -1913,11 +1967,17 @@ def _worktree_view(task: Task) -> dict:
                 f"分支 {task.worktree_branch or '（无）'} 也不在）"
             )
         return d
-    conflict = _metadata_conflict(task, wt)
+    conflict = _sandbox_owned(task, binding, wt)
     if conflict:
-        d["state"] = "metadata_conflict"
+        # 元数据（分支）冲突与归属（仓库）冲突分开呈现，但恢复动作一致：
+        # 按现场重新绑定或零删除丢弃（IR-02）。
+        d["state"] = "metadata_conflict" if _metadata_conflict(task, wt) else "ownership_conflict"
         d["metadata_conflict"] = conflict
-        d["changes"] = f"（记录与 Git 元数据冲突：{conflict}；保留现场，请人工裁决）"
+        d["recovery"] = ["rebind", "discard"]
+        d["changes"] = (
+            f"（沙箱归属冲突：{conflict}；保留现场，"
+            "可 rebind 按现场重新绑定或 discard 零删除）"
+        )
         d["candidate"] = _candidate_of(wt, binding)
         return d
     cs = worktree_changes(wt, task.baseline, task.target_branch)
@@ -2924,7 +2984,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         if task.status in (TASK_QUEUED, TASK_RUNNING):
             raise HTTPException(409, "任务还在跑，收口会把脚下的沙箱抽走——等它停")
         if body.action not in _SETTLE_ACTIONS:
-            raise HTTPException(400, "action 只能是 merge / discard / reattach / merge_direct")
+            raise HTTPException(400, "action 只能是 merge / discard / reattach / merge_direct / rebind")
         disp = task.disposition
         if (
             disp is not None
@@ -2941,11 +3001,19 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         wt = Path(task.worktree)
         binding = _task_binding(task)
         conflict = _metadata_conflict(task, wt) if wt.is_dir() else ""
-        if conflict and body.action != "discard":
+        if conflict and body.action not in ("discard", "rebind"):
             raise HTTPException(
                 409,
                 f"记录与 Git 元数据冲突（{conflict}）；现场保留待人工裁决"
-                "（discard 同样按归属冲突拒绝）",
+                "（可 discard 零删除，或 rebind 按现场重新绑定）",
+            )
+        # IR-02：归属校验前移到合入/重建前——分属不同仓库的沙箱不得合入，
+        # 也不再等收口时才暴露；discard 自带零删除冲突响应，rebind 用于修复。
+        ownership = _sandbox_owned(task, binding, wt) if wt.is_dir() else ""
+        if ownership and body.action not in ("discard", "rebind"):
+            raise HTTPException(
+                409,
+                f"沙箱归属冲突（{ownership}）；可 discard 零删除，或 rebind 按现场重新绑定",
             )
         candidate = (
             _candidate_of(wt, binding)

@@ -200,6 +200,12 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
     }
   });
 
+  const rebindWt = () => act(async () => {
+    const result = await settleTaskWorktree(task.task_id, "rebind");
+    setSettleR(result);
+    setWt(null);
+    onChanged?.();
+  });
   const sendInstruction = (event) => {
     event.preventDefault();
     const text = steerText.trim();
@@ -227,6 +233,13 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
   const cleanupFailed = (settleR?.status === "merged" && settleR?.cleared === false)
     || /清理失败/.test(`${task.disposition?.status ?? ""}${task.disposition?.detail ?? ""}`);
   const canSettle = !["queued", "running", "waiting-approval"].includes(task.status) && !cancelling;
+  // IR-02：归属冲突需要「按现场重新绑定」这一条可执行恢复动作；冲突可能
+  // 来自任务记录、预览响应或本次操作的错误信息。
+  const canRebind = Boolean(
+    wt?.recovery?.includes("rebind")
+    || settleR?.status === "conflict"
+    || /归属冲突/.test(`${task.blocked_reason || ""}${err || ""}`),
+  );
   const hasMergeState = mergeStatus !== "none" || cleanupFailed || (task.worktree && canSettle);
   const acceptance = acceptanceChip(task);
   const needsAcceptance = awaitingAcceptance(task);
@@ -416,6 +429,9 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
                   </div>
                   <div class="tp-actions">
                     <button class="tp-btn" disabled={busy} onClick={loadWt}>{wt === null ? "查看改动" : "收起改动"}</button>
+                    {canRebind ? (
+                      <button class="tp-btn" disabled={busy} onClick={rebindWt}>按现场重新绑定</button>
+                    ) : null}
                     {stale ? (
                       <>
                         <button class="tp-btn" disabled>产物已变化，请重新核验</button>
