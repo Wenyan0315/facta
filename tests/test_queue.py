@@ -12,6 +12,7 @@
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -271,3 +272,31 @@ def test_resume_enqueues_with_next_text(monkeypatch):
     _wait_status(client, tid, "blocked")
     assert calls[-1][0] == tid
     assert calls[-1][1].startswith("[自动续跑]")
+
+
+def test_concurrent_resume_queues_only_once(monkeypatch):
+    """IR-20261130-04：并发 resume 只入队一次，第二个请求明确 409。
+
+    状态检查与置 queued 必须在同一把调度锁内；否则两个请求都能通过检查，
+    后者静默覆盖前者的补充说明（用户输入丢失且无提示）。
+    """
+    def fake_worker(ctx, store, tasks, task):
+        task.status = TASK_BLOCKED
+        tasks.save(task)
+
+    monkeypatch.setattr(app_mod, "_task_worker", fake_worker)
+    client = _make_client()
+    tid = client.post("/api/tasks", json={"goal": "并发恢复"}).json()["task_id"]
+    _wait_status(client, tid, "blocked")
+
+    # 入队后不再自动起线程，把竞争窗口留在「检查 → 置 queued」之间
+    monkeypatch.setattr(app_mod, "_maybe_start_queued", lambda *args, **kwargs: None)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        codes = list(pool.map(
+            lambda text: client.post(
+                f"/api/tasks/{tid}/resume", json={"text": text}
+            ).status_code,
+            ["说明甲", "说明乙"],
+        ))
+    assert sorted(codes) == [200, 409]
+    assert client.get(f"/api/tasks/{tid}").json()["status"] == "queued"

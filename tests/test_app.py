@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+import facta.server.app as app_mod
 from facta import __version__
 from facta.core.llm import ScriptedLLM
 from facta.core.telemetry import UsageLedger
@@ -248,6 +249,26 @@ def test_sync_run_timeout_must_be_positive():
     client = _make_client()
     assert client.post("/api/runs/sync?timeout=0", json={"text": "x"}).status_code == 422
     assert client.post("/api/runs/sync?timeout=-1", json={"text": "x"}).status_code == 422
+
+
+def test_sync_run_wait_budget_is_bounded(tmp_path, monkeypatch):
+    # IR-20261130-03：缺省不再无限等，且超过硬上限直接 422（422 先于落盘）
+    from facta.tools.context import ToolContext
+    from facta.tools.terminal import register_terminal_tools
+
+    registry = ToolRegistry()
+    register_terminal_tools(registry, ToolContext(notes_dir=tmp_path, workspace_root=tmp_path))
+    ctx = _make_ctx(llm=_confirm_llm("touch late.txt", "已执行"), registry=registry)
+    client = TestClient(create_app(ctx))
+
+    too_long = client.post("/api/runs/sync?timeout=1801", json={"text": "x"})
+    assert too_long.status_code == 422
+    assert app_mod.RUN_SYNC_DEFAULT_TIMEOUT <= app_mod.RUN_SYNC_MAX_TIMEOUT
+
+    monkeypatch.setattr(app_mod, "RUN_SYNC_DEFAULT_TIMEOUT", 0.05)
+    body = client.post("/api/runs/sync", json={"text": "干活"}).json()
+    assert body["timed_out"] is True
+    assert body["status"] == "waiting_approval"
 
 
 def test_messages_endpoint_filters_to_storyline():

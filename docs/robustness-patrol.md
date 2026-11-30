@@ -29,12 +29,14 @@
 - 触发：外部自动化/脚本漏传 timeout 并发多次调用普通同步端点。
 - 预期 vs 实际：预期有上限或默认超时；实际无限阻塞占用 FastAPI 默认线程池 worker，池满后其它 GET 全部排队。
 - 测试：`test_app.py:173` 覆盖到期返回 timed_out、`:195` 覆盖 timeout≤0 → 422；「未传 timeout 无限阻塞」与「缺上限」无测试。
+- 已修（2026-11-30，IR-20261130-03）：缺省 900s、硬上限 1800s，超限 422 且先于落盘；`tests/test_app.py::test_sync_run_wait_budget_is_bounded` 覆盖默认值与上限。
 
 ### H5. `resume_task` 缺幂等/准入门，可并起两个 worker
 - 位置：`src/facta/server/app.py:1057–1077`（状态检查与置 QUEUED 之间无锁，`:1058–1062`）
 - 触发：同一任务短时间内两次 resume（双击 / 客户端重试），或任务处于 queued 且 worker 尚未起 Run 的窗口。
 - 预期 vs 实际：预期每会话单 in-flight；实际两个 `_task_worker` 同时推进同一 `Task` 与同一 session，`run_ids/billing/continuations` 互相覆盖，后一个被 `create_if_idle` 拒绝后秒级空转重试，撞全局上限后落 blocked。
 - 测试：无并发 resume 用例；`test_app.py:1151` 只覆盖终态任务拒 resume。
+- 已修（2026-11-30，IR-20261130-04）：resume 的状态检查与置 queued 收进 `tasks.sched_lock`，并发只入队一次，第二个请求 409（不再静默覆盖补充说明）；`tests/test_queue.py::test_concurrent_resume_queues_only_once` 覆盖。
 
 ### H6. 黑名单真值源在 files 与 sandbox 两处消费语义不一致（围栏声明与执行脱节）
 - 位置：`src/facta/paths.py:116–125`（`BLACKLIST_DIRS` 含 `WORKTREES_DIR`）；`src/facta/tools/files.py:68`（`rel == banned or rel.startswith(banned + "/")` 相对比较）；`src/facta/tools/sandbox.py:158–160`（`root / d`，d 为绝对路径时 pathlib 直接返回 d）

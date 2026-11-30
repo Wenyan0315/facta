@@ -257,6 +257,11 @@ MANAGED_MCP_PATH = WORKSPACE_ROOT / "mcp_servers.json"
 # 少一段仍可读；半截代码会误导模型（缺了右半边的条件看起来像完整判断）。
 IDE_CONTEXT_MAX_CHARS = 8000
 
+# /api/runs/sync 等待预算（IR-20261130-03）：缺省有限，硬上限兜底。
+# 无上限时几个漏传 timeout 的请求就能长期占住线程池，表现为服务假死。
+RUN_SYNC_DEFAULT_TIMEOUT = 900.0
+RUN_SYNC_MAX_TIMEOUT = 1800.0
+
 # 注入界碑（S3/017）：IDE 上下文是「别人写的代码」，性质上属外部内容。
 # 免疫声明跟着数据走而不改 SYSTEM_PROMPT（061 裁定：正文 sha256 锁死不能
 # 改字，新数据源的免疫延伸写在新代码里——锁老文，加新文）。块头三件事
@@ -2329,8 +2334,9 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         阻塞到终态 → 返回 JSON」。复用同一 `_run_worker` 与 `create_if_idle`，
         唯一区别是请求线程 `wait` 在 `_settle_done`（076 的收官同步点）上。
 
-        `?timeout=<秒>` 是调用方自报的等待预算（默认 None = 无限等，081
-        原契约）。预算耗尽返回 200 + `timed_out: true` + 当时真实 `status`
+        `?timeout=<秒>` 是调用方自报的等待预算；缺省用服务端默认值，且不得超过
+        硬上限（IR-20261130-03：此前缺省无限等，几个请求就能占满线程池让服务
+        假死）。预算耗尽返回 200 + `timed_out: true` + 当时真实 `status`
         （`running`/`waiting_approval`——后者即「在等人工确认」）——
         **超时不取消**：后台 Run 继续跑，调用方拿 `run_id` 自行决定去路
         （订阅 events / cancel / confirm）。
@@ -2338,6 +2344,11 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         供外部自动化（Kimi Work 定时任务、CI）非交互驱动。阻塞不堵事件循环——
         FastAPI 同步端点跑默认线程池。
         """
+        budget = RUN_SYNC_DEFAULT_TIMEOUT if timeout is None else timeout
+        if budget > RUN_SYNC_MAX_TIMEOUT:
+            raise HTTPException(
+                422, f"timeout 不能超过 {RUN_SYNC_MAX_TIMEOUT:g} 秒（收到 {budget:g}）"
+            )
         _check_mode(body)   # 422 先于任何落盘：非法 mode 不留半截会话/Run
         sid = body.session_id
         if sid is None:
@@ -2358,7 +2369,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             },
             daemon=True,
         ).start()
-        settled = run._settle_done.wait(timeout=timeout)   # 阻塞到终态 + 收官（076 同步点）
+        settled = run._settle_done.wait(timeout=budget)   # 阻塞到终态 + 收官（076 同步点）
         return {
             "run_id": run.run_id,
             "session_id": sid,
@@ -2819,18 +2830,24 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             raise HTTPException(409, f"状态 {task.status} 不可恢复（只有 waiting-steer / blocked）")
         _require_session(task.session_id)   # 会话被删则无从续起，先挡（404）
         _require_writable(task.session_id)
-        task.cancel_requested = False
-        task.fuse_fired = False
-        task.blocked_reason = ""
-        task.continuations = 0
-        task.started_at = time.time()
-        task.cost_base = billing_totals(task).get("llm_cost", 0.0)
-        task.status = TASK_QUEUED
         text = body.text.strip()
         if not text:
             text = continue_message(ctx.store.load(task.session_id))
-        task.next_text = text
-        task_store.save(task)
+        # IR-04：状态检查与置 queued 放同一把调度锁内，防两个请求同时通过
+        # 检查后双入队、后者静默覆盖前者补充说明。第二个请求明确 409，
+        # 丢的是操作而不是用户输入。
+        with task_store.sched_lock:
+            if task.status not in (TASK_WAITING_STEER, TASK_BLOCKED):
+                raise HTTPException(409, "任务已被其他请求恢复，正在排队或执行")
+            task.cancel_requested = False
+            task.fuse_fired = False
+            task.blocked_reason = ""
+            task.continuations = 0
+            task.started_at = time.time()
+            task.cost_base = billing_totals(task).get("llm_cost", 0.0)
+            task.status = TASK_QUEUED
+            task.next_text = text
+            task_store.save(task)
         _maybe_start_queued(ctx, store, task_store)
         return _task_view(task)
 
