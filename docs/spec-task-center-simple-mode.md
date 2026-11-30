@@ -115,3 +115,17 @@ Run 数、Token、模型角色与流程标签。
   根因在默认工作区的归属判定，属「错仓」类风险，需单独立项核对默认 workspace 解析。
 
 测试：全量 `pytest` 1229 passed / 7 skipped；Chromium 11 passed；ruff、mypy、前端构建通过。
+
+## 10. 第一批复审修复记录（2026-11-30）
+
+依据外部复审（[task-center-simple-mode-follow-up-review-2026-11-30.md](task-center-simple-mode-follow-up-review-2026-11-30.md)）
+与内部评审 IR-20261130-01 / IR-20261130-05：
+
+| 问题 | 修复 |
+| --- | --- |
+| 未运行 / 跳过被写成「检查已通过」 | 仅当 `verifications` 非空且全部 `passed` 才写「检查已通过」；其余回显真实汇总（如「检查：1 通过 · 1 未运行」），失败仍在关注态 |
+| 有待处理任务时默认过滤掉其他任务 | 首次进入固定「全部」；筛选写入 URL，刷新与分享保持主动选择，SSE 不改用户筛选；待处理卡继续用 `needs-action` 强调 |
+| 待确认任务重复「待你处理」 | 标题只保留一个状态徽章；列表主按钮改为「去确认」 |
+
+测试：全量 `pytest` 1237 passed / 7 skipped；Chromium 19 passed（新增 8 条检查真值与筛选回归）；
+ruff、mypy、前端构建通过。复审 §6 的第二批事项不在本轮实施。

@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+import uuid
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -346,7 +347,8 @@ def test_delegate_task_confirm_approve_done(task_server, browser):
     page.wait_for_url("**/tasks?task=*")
 
     _wait_task_status(page, "waiting-approval")
-    assert page.query_selector('[data-testid="pending-badge"]') is not None
+    # 同一事实只表达一次：标题里只有一个「待你处理」状态徽章（IR-20261130-05）。
+    assert page.locator(".task-head .task-badge").all_inner_texts().count("待你处理") == 1
     page.reload()
     page.wait_for_selector('[data-testid="approval-approve"]')
     assert page.locator('[data-testid="approval-approve"]').count() == 1
@@ -413,6 +415,107 @@ def test_task_detail_hides_normal_states_and_fits_mobile(task_server, browser):
     text = others.inner_text()
     assert "无检查记录" in text and "未设置验收" in text
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.close()
+
+
+def _seed_task(root, goal: str, **fields) -> str:
+    """直接落盘一条任务快照：构造页面难以自然产生的状态组合。
+
+    格式与 TaskStore.save 一致（dataclass 字段），服务器 list() 每次都扫目录，
+    所以运行中写入即刻可见，不需要重启子进程。
+    """
+    task_id = uuid.uuid4().hex
+    now = time.time()
+    payload = {
+        "task_id": task_id, "goal": goal, "status": "done",
+        "created_at": now, "updated_at": now, **fields,
+    }
+    tasks_dir = root / "tasks"
+    tasks_dir.mkdir(parents=True, exist_ok=True)
+    (tasks_dir / f"{task_id}.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return task_id
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+@pytest.mark.parametrize(
+    ("results", "expected", "forbidden"),
+    [
+        (["passed", "passed"], "检查已通过", "未运行"),
+        (["passed", "not_run"], "检查：1 通过 · 1 未运行", "检查已通过"),
+        (["not_run"], "检查：1 未运行", "检查已通过"),
+        (["skipped"], "检查：1 跳过", "检查已通过"),
+        (["passed", "skipped"], "检查：1 通过 · 1 跳过", "检查已通过"),
+        ([], "无检查记录", "检查已通过"),
+    ],
+)
+def test_check_truth_never_writes_unrun_as_passed(
+    task_server, browser, results, expected, forbidden,
+):
+    """只有全部 passed 才写「检查已通过」；未运行 / 跳过 / 部分通过回显真实汇总。"""
+    base, repo = task_server
+    task_id = _seed_task(
+        repo.parent, "检查状态投影",
+        verifications=[{"name": f"检查{index}", "result": result}
+                       for index, result in enumerate(results)],
+    )
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={task_id}")
+    others = page.locator('[data-testid="task-other-states"]')
+    others.wait_for()
+    assert expected in others.inner_text()
+    assert forbidden not in page.locator('[data-testid="task-card"]').inner_text()
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_failed_check_stays_in_attention_chip(task_server, browser):
+    """失败检查保持关注态，并给出真实汇总（不与「通过」混写）。"""
+    base, repo = task_server
+    task_id = _seed_task(repo.parent, "检查失败仍在关注态", verifications=[
+        {"name": "构建", "result": "failed"},
+        {"name": "单测", "result": "passed"},
+    ])
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={task_id}")
+    chip = page.locator('[data-testid="tri-checks"]')
+    chip.wait_for()
+    text = chip.inner_text()
+    assert "1 失败" in text and "1 通过" in text
+    assert "检查已通过" not in page.locator('[data-testid="task-card"]').inner_text()
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_list_defaults_to_all_and_keeps_manual_filter(task_server, browser):
+    """默认显示全部任务；待处理任务靠样式突出；主动筛选在刷新后保持。"""
+    base, repo = task_server
+    root = repo.parent
+    running_id = _seed_task(root, "筛选默认值 · 执行中", status="running")
+    done_id = _seed_task(root, "筛选默认值 · 完成", status="done")
+    blocked_id = _seed_task(root, "筛选默认值 · 需要你", status="blocked")
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    all_btn = page.get_by_role("button", name="全部")
+    all_btn.wait_for()
+    assert all_btn.get_attribute("aria-pressed") == "true"
+    for task_id in (running_id, done_id, blocked_id):
+        assert page.locator(f'[data-task-id="{task_id}"]').count() == 1
+    blocked_card = page.locator(f'[data-testid="task-card"][data-task-id="{blocked_id}"]')
+    assert "needs-action" in (blocked_card.get_attribute("class") or "")
+
+    page.get_by_role("button", name="待你处理").click()
+    assert page.locator(f'[data-task-id="{running_id}"]').count() == 0
+    assert page.locator(f'[data-task-id="{blocked_id}"]').count() == 1
+
+    page.reload()
+    page.wait_for_selector(f'[data-task-id="{blocked_id}"]')
+    assert page.get_by_role("button", name="待你处理").get_attribute("aria-pressed") == "true"
+    assert page.locator(f'[data-task-id="{running_id}"]').count() == 0
+
+    page.get_by_role("button", name="全部").click()
+    page.wait_for_selector(f'[data-task-id="{running_id}"]')
     page.close()
 
 

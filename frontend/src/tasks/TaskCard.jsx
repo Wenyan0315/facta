@@ -216,6 +216,10 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
     [label, verifs.filter((item) => item.result === result).length]);
   const checkSummary = results.filter(([, count]) => count).map(([label, count]) => `${count} ${label}`).join(" · ");
   const failedChecks = verifs.some((item) => item.result === "failed");
+  // 只有「有记录且全部通过」才能写「检查已通过」；not_run / skipped / 部分通过
+  // 一律回显真实汇总（产品指导 §3：不得把未运行或跳过写成已通过）。
+  const allChecksPassed = verifs.length > 0
+    && verifs.every((item) => item.result === "passed");
   const mergeStatus = task.merge_status || "none";
   const mergeLabel = mergeStatus === "merged"
     ? `已合入${task.merge_commit ? ` ${shortSha(task.merge_commit)}` : ""}`
@@ -232,8 +236,12 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
   const otherStates = [];
   if (failedChecks) {
     stateChips.push({ key: "checks", label: "检查结果", value: checkSummary, cls: "failed" });
+  } else if (verifs.length === 0) {
+    otherStates.push("无检查记录");
+  } else if (allChecksPassed) {
+    otherStates.push("检查已通过");
   } else {
-    otherStates.push(verifs.length ? "检查已通过" : "无检查记录");
+    otherStates.push(checkSummary ? `检查：${checkSummary}` : "检查结果未知");
   }
   if (needsAcceptance || acceptance.cls === "failed") {
     stateChips.push({
@@ -256,7 +264,7 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
   const bound = task.repo_root || task.target_branch || task.baseline || task.worktree_branch || task.worktree;
   const execMode = task.exec_mode
     || (task.worktree ? "sandbox" : task.repo_root || task.skill ? "direct" : "default");
-  const primaryLabel = waitingApproval ? "继续处理"
+  const primaryLabel = waitingApproval ? "去确认"
     : task.status === "done" ? "查看任务"
       : task.status === "failed" ? "查看问题"
         : needsAcceptance ? "核对交付"
@@ -277,11 +285,6 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
           <Title class="task-title">{task.goal}</Title>
           {detail ? <span class="task-next">{cancelling ? "正在等待执行停止" : NEXT_ACTION[task.status] || "查看当前任务状态"}</span> : null}
         </TitleWrap>
-        {waitingApproval ? (
-          <span class="task-head-alerts">
-            <span class="task-badge tp-alert" data-testid="pending-badge">待你处理</span>
-          </span>
-        ) : null}
         {!detail ? <span class="task-caret" aria-hidden="true">›</span> : null}
       </Heading>
 

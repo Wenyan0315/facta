@@ -37,7 +37,9 @@ export default function App() {
   const [project, setProject] = useState(null);
   const [projectError, setProjectError] = useState("");
   const [error, setError] = useState(null);
-  const [filter, setFilter] = useState(null);
+  // 筛选写进 URL：刷新、前进后退和分享链接都保持用户主动选择（UED 指导 §8）。
+  const [filter, setFilter] = useState(() =>
+    FILTERS.some(([value]) => value === params.get("filter")) ? params.get("filter") : "all");
 
   const refreshSummaries = async () => {
     try {
@@ -171,11 +173,10 @@ export default function App() {
     attention: scopeTasks.filter(needsAttention).length,
     done: scopeTasks.filter((task) => task.status === "done").length,
   };
-  const selectedFilter = filter ?? (counts.attention ? "attention" : "all");
   const visibleTasks = scopeTasks.filter((task) => {
-    if (selectedFilter === "active") return isActive(task);
-    if (selectedFilter === "attention") return needsAttention(task);
-    if (selectedFilter === "done") return task.status === "done";
+    if (filter === "active") return isActive(task);
+    if (filter === "attention") return needsAttention(task);
+    if (filter === "done") return task.status === "done";
     return true;
   });
 
@@ -222,9 +223,16 @@ export default function App() {
             {FILTERS.map(([value, label]) => (
               <button
                 key={value}
-                class={selectedFilter === value ? "is-active" : ""}
-                aria-pressed={selectedFilter === value}
-                onClick={() => setFilter(value)}
+                class={filter === value ? "is-active" : ""}
+                aria-pressed={filter === value}
+                onClick={() => {
+                  setFilter(value);
+                  const next = new URLSearchParams(window.location.search);
+                  if (value === "all") next.delete("filter");
+                  else next.set("filter", value);
+                  const query = next.toString();
+                  window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+                }}
               >
                 {label}
                 {value !== "all" && counts[value] ? <span>{counts[value]}</span> : null}

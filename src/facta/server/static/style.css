@@ -904,8 +904,6 @@ body {
   .task-center .task-head-button > .task-badge:first-child { grid-column: 1; grid-row: 1 / span 2; }
   .task-heading { grid-column: 2; grid-row: 1; }
   .task-center .task-caret { grid-column: 3; grid-row: 1 / span 2; margin-left: 0; }
-  .task-head-alerts { display: flex; grid-column: 2; grid-row: 2; flex-wrap: wrap; gap: 5px; }
-  .task-head-alerts > .task-badge { margin-top: 0; }
   .task-center .task-title { font-size: 14px; }
   .task-next { font-size: 10px; }
   .task-context { gap: 5px; }
