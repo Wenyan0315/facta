@@ -349,6 +349,11 @@ def test_delegate_task_confirm_approve_done(task_server, browser):
     _wait_task_status(page, "waiting-approval")
     # 同一事实只表达一次：标题里只有一个「待你处理」状态徽章（IR-20261130-05）。
     assert page.locator(".task-head .task-badge").all_inner_texts().count("待你处理") == 1
+    # 手机端标题布局同样只保留一个徽章，且不产生横向溢出。
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert page.locator(".task-head .task-badge").all_inner_texts().count("待你处理") == 1
+    page.set_viewport_size({"width": 1280, "height": 720})
     page.reload()
     page.wait_for_selector('[data-testid="approval-approve"]')
     assert page.locator('[data-testid="approval-approve"]').count() == 1
@@ -488,7 +493,7 @@ def test_failed_check_stays_in_attention_chip(task_server, browser):
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
 def test_task_list_defaults_to_all_and_keeps_manual_filter(task_server, browser):
-    """默认显示全部任务；待处理任务靠样式突出；主动筛选在刷新后保持。"""
+    """默认显示全部任务；待处理任务靠样式突出；主动筛选在刷新与 SSE 后保持。"""
     base, repo = task_server
     root = repo.parent
     running_id = _seed_task(root, "筛选默认值 · 执行中", status="running")
@@ -513,6 +518,16 @@ def test_task_list_defaults_to_all_and_keeps_manual_filter(task_server, browser)
     page.wait_for_selector(f'[data-task-id="{blocked_id}"]')
     assert page.get_by_role("button", name="待你处理").get_attribute("aria-pressed") == "true"
     assert page.locator(f'[data-task-id="{running_id}"]').count() == 0
+
+    # SSE 推送一条新任务后，用户的筛选选择仍不被重置。
+    total_sel = ".tc-list-head > div:first-child > span"
+    before_total = page.locator(total_sel).inner_text()
+    _json_request(f"{base}/api/tasks", {"goal": "SSE 更新不重置筛选"})
+    page.wait_for_function(
+        "([sel, old]) => document.querySelector(sel)?.textContent !== old",
+        arg=[total_sel, before_total],
+    )
+    assert page.get_by_role("button", name="待你处理").get_attribute("aria-pressed") == "true"
 
     page.get_by_role("button", name="全部").click()
     page.wait_for_selector(f'[data-task-id="{running_id}"]')
