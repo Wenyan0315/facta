@@ -231,6 +231,10 @@ class KnowledgeBase:
         """
         if min_score is None:
             min_score = self.embedder.default_min_score
+        # H7（IR-20261201-13）：空/空白 query 直接返回空，不发起一次无意义的
+        # embedding 调用（真实 embedder 走网络，会产生费用与延迟）。
+        if not query.strip():
+            return []
         qvec = self.embedder.embed([query])[0]
         results = self.store.query(qvec, top_k)
         return [hit for hit in results if hit.score >= min_score]
