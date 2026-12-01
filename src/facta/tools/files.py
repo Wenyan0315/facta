@@ -66,7 +66,16 @@ def _resolve_in_workspace(path_str: str, *, root: Path = WORKSPACE_ROOT) -> Path
         if part in Path(rel).parts or rel.startswith(part):
             raise ValueError(f"敏感路径拒绝访问：{rel}")
     for banned in _BLACKLIST_DIRS:
-        if rel == banned or rel.startswith(banned + "/"):
+        # H6（IR-20261201-06）：数据根迁出 workspace 后条目是绝对路径，
+        # 与相对 rel 直接比永不命中。只做「按同一基准归一」——条目在 root
+        # 内就折成相对路径再比；边界本身不变（越界断言在 _resolve_in_workspace 前半段）。
+        banned_rel = banned
+        if Path(banned).is_absolute():
+            try:
+                banned_rel = Path(banned).relative_to(root).as_posix()
+            except ValueError:
+                continue   # 不在本工作区内：本函数管不到，交给沙箱侧
+        if rel == banned_rel or rel.startswith(banned_rel + "/"):
             raise ValueError(f"敏感目录拒绝访问：{rel}")
     return candidate
 

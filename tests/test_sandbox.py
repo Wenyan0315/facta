@@ -158,6 +158,23 @@ def test_profile_blacklist_covers_files_py():
     assert profile.rindex("(deny") > profile.rindex("(allow")
 
 
+def test_files_blacklist_normalizes_absolute_entries(tmp_path, monkeypatch):
+    """H6（IR-20261201-06）：数据根迁出 workspace 时条目是绝对路径。
+
+    只要求「同一基准归一比较」：workspace 内的绝对条目折成相对后仍被拒；
+    workspace 外的条目不受影响（越界断言本来就挡在更前面）。边界不变。
+    """
+    ws = tmp_path / "ws"
+    data = ws / "data"
+    (data / "notes").mkdir(parents=True)
+    (ws / "keep").mkdir()
+    monkeypatch.setattr(files_mod, "_BLACKLIST_DIRS", (str(data / "notes"),))
+
+    with pytest.raises(ValueError, match="敏感目录拒绝访问"):
+        files_mod._resolve_in_workspace("data/notes/a.md", root=ws)
+    assert files_mod._resolve_in_workspace("keep/a.md", root=ws) == (ws / "keep/a.md").resolve()
+
+
 def test_profile_memory_write_fence_single_source():
     """052：记忆写围栏三处（notes/learned/graph.json）都进 deny，且 files.py
     与 sandbox.py 用的是 paths.py 那一个对象——各写一份字面量就是 P1-3 的老病。"""
