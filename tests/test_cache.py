@@ -158,3 +158,40 @@ def test_cache_disabled():
     _ask(llm, "你好")
     _ask(llm, "你好")
     assert inner.attempts == 2
+
+
+def test_semantic_cache_concurrent_writes_respect_capacity():
+    """并发冒烟（巡检 M3）：ctx.llm 共享，多线程写语义缓存不崩且不超上限。
+
+    竞态本身的计数偏差无法用单测稳定复现；此用例锁住「不抛异常 + 条目数不越界」，
+    防止 `_entries_lock` 被回退成无锁实现。threshold 设为 1.1 → 永不命中，
+    每个请求都会入库，最大化 append/pop 交错。
+    """
+    import threading
+
+    class AnyEmbedder:
+        def embed(self, texts):
+            return [[1.0, 0.0] for _ in texts]
+
+    inner = CountingLLM()
+    cache = SemanticCacheLLM(
+        RobustLLM(inner, UsageLedger(), GatewayConfig(retries=0)),
+        AnyEmbedder(), UsageLedger(), threshold=1.1, max_entries=8,
+    )
+    errors: list[BaseException] = []
+
+    def worker(tag: int) -> None:
+        try:
+            for i in range(40):
+                cache.generate([Message(role="user", content=f"{tag}-{i}")])
+        except BaseException as exc:   # noqa: BLE001  # 收集线程内异常，主线程断言
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    assert len(cache._entries) <= 8

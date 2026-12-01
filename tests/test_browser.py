@@ -880,6 +880,42 @@ def test_task_card_spacing_holds_at_1440_width(task_server, browser):
     page.close()
 
 
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_detail_spacing_holds_at_1440_width(task_server, browser):
+    """详情页在 1440px 下同样无横向滚动、留白不漂移（IR-20261202-04）。"""
+    base, repo = task_server
+    task_id = _seed_task(
+        repo.parent, "详情页 1440 留白",
+        acceptance={
+            "items": [
+                {"id": "AC1", "statement": "第一条判据", "required": True, "evidence": {"kind": "human"}},
+            ],
+        },
+        acceptance_results=[{"criterion_id": "AC1", "status": "passed", "detail": "通过"}],
+    )
+
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    page.goto(f"{base}/tasks?task={task_id}")
+    card = page.locator(f'[data-testid="task-card"][data-task-id="{task_id}"]')
+    card.wait_for()
+    page.get_by_test_id("task-detail-delivery").wait_for()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    metrics = card.evaluate("""(el) => {
+      const own = getComputedStyle(el);
+      const detail = el.querySelector('.task-detail');
+      return {
+        padTop: parseFloat(own.paddingTop),
+        padBottom: parseFloat(own.paddingBottom),
+        detailTop: detail ? parseFloat(getComputedStyle(detail).marginTop) : 0,
+        bodySize: parseFloat(getComputedStyle(el).fontSize),
+      };
+    }""")
+    assert metrics["padTop"] <= 16 and metrics["padBottom"] <= 14
+    assert metrics["detailTop"] <= 12      # 详情区与主体同用 12px 档（style.css:866）
+    assert metrics["bodySize"] >= 13
+    page.close()
+
+
 @pytest.mark.parametrize("task_server", ["review"], indirect=True)
 def test_review_preset_without_project_previews_readonly_scope(task_server, browser):
     """权限预览不能因未选项目就消失：默认工作区也要写明只读权限。

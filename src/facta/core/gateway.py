@@ -549,6 +549,9 @@ class SemanticCacheLLM(LLM):
         # (查询向量, 回复) 线性扫描——教学规模 64 条以内，简单就是性能
         self._entries: list[tuple[list[float], Message]] = []
         self._max_entries = max_entries
+        # 巡检 M3：ctx.llm 是全进程共享实例，任务 worker 线程会并发读写
+        # 同一个语义缓存；与 RobustLLM._cache_lock 同款最小锁，只护条目表
+        self._entries_lock = threading.Lock()
 
     def generate(
         self, messages: list[Message], tools: list[dict] | None = None
@@ -569,9 +572,7 @@ class SemanticCacheLLM(LLM):
 
         # 只有真正走了真模型的回复才入库；超上限时淘汰最老一条
         if qvec is not None:
-            self._entries.append((qvec, reply))
-            if len(self._entries) > self._max_entries:
-                self._entries.pop(0)
+            self._remember(qvec, reply)
             # 存进条目的对象绝不外流（同精确档的缓存污染教训）
             return replace(reply)
         return reply
@@ -610,14 +611,22 @@ class SemanticCacheLLM(LLM):
         # 流耗尽才拼得出完整回复，此时才入库（entries 存的仍是本体，
         # 这里刚拼出来的对象没有被消费层引用，无缓存污染面——与外流通道隔离）
         if qvec is not None:
-            self._entries.append((qvec, merge_stream_chunks(iter(collected))))
+            self._remember(qvec, merge_stream_chunks(iter(collected)))
+
+    def _remember(self, qvec: list[float], reply: Message) -> None:
+        """写入条目并维持上限（并发安全，巡检 M3）。"""
+        with self._entries_lock:
+            self._entries.append((qvec, reply))
             if len(self._entries) > self._max_entries:
                 self._entries.pop(0)
 
     def _best_match(self, qvec: list[float]) -> Message | None:
         best: Message | None = None
         best_score = -1.0
-        for vec, reply in self._entries:
+        # 快照后离线比较：锁只圈住「取一份一致的条目表」，相似度计算不占锁
+        with self._entries_lock:
+            entries = list(self._entries)
+        for vec, reply in entries:
             score = cosine_similarity(qvec, vec)
             if score > best_score:
                 best_score = score
