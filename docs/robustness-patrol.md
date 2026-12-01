@@ -60,6 +60,9 @@
 ### H9. `__main__.py` 会话 create/load 顺序疑点【待证实，不计入已证实清单】
 - 位置：`src/facta/__main__.py:62`、`:94`
 - 说明：子 agent 提出 `ctx.store.latest() or ctx.store.create(Session())` 可能使 heal/settle 作用在未落盘的空会话上，但未能读完 `memory/store.py` 的 latest/create/load 实现，按纪律保留为待证实疑点，供后续复核。
+- **已关闭（2026-12-01）**：不成立。`SessionStore.create` 内部 `save_session` 立即落盘（`memory/store.py:324-331`），
+  `latest()` 只返回 `list_metas()` 里已有文件（`:353-356`），随后 `load()` 读的就是刚写的文件；
+  不落盘的空会话无从产生，heal/settle 作用对象一定已落盘。
 
 ---
 
