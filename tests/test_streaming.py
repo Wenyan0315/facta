@@ -152,6 +152,24 @@ def test_merge_interleaved_multi_tool_calls_preserves_order():
     assert reply.tool_calls[1]["arguments"] == '{"x": 2}'
 
 
+def test_merge_without_index_falls_back_to_single_slot_known_limitation():
+    """已知限制（巡检 M1，2026-12-02）：碎片全部缺省 index 时会被并入同一个 slot。
+
+    真实 deepseek-chat 样本每片都带 index（0..N-1），未复现缺省形态，
+    故不为此改归并规则；本用例把当前退化行为钉住，防止无声变化。
+    若将来接入不返回 index 的中转商，应改为「有 id 按 id、无 id 续上一片」。
+    """
+    no_index = [
+        StreamChunk(tool_calls=[{"index": None, "id": "call_a", "name": "get_weather", "arguments": '{"city":"北'}]),
+        StreamChunk(tool_calls=[{"index": None, "id": None, "name": None, "arguments": '京"}'}]),
+        StreamChunk(tool_calls=[{"index": None, "id": "call_b", "name": "get_weather", "arguments": '{"city":"上'}]),
+        StreamChunk(tool_calls=[{"index": None, "id": None, "name": None, "arguments": '海"}'}]),
+    ]
+    reply = merge_stream_chunks(iter(no_index))
+    assert len(reply.tool_calls) == 1
+    assert reply.tool_calls[0]["arguments"] == '{"city":"北京"}{"city":"上海"}'   # 退化：两调用被拼到一起
+
+
 def test_merge_takes_usage_from_last_chunk():
     chunks = iter(
         [

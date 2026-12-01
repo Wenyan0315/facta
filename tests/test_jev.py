@@ -58,8 +58,14 @@ def test_route_direct_single_tool_complex():
 
 def test_route_unknown_choice_treated_as_no_route():
     # 选项空间封闭的防御：Jev 返回不认识的串 → None（当没有路由）
-    r = _router(FakeJev(["自造选项"]), ["get_current_time"])
+    # 巡检 M2：未知选项不算路由成功——否则故障率被掩盖、熔断计数被复位
+    ledger = UsageLedger()
+    r = ScenarioRouter(
+        FakeJev(["自造选项"]), {"get_current_time": "工具说明"}, ledger=ledger   # type: ignore[arg-type]
+    )
     assert r.route("你好") is None
+    assert ledger.jev_calls == 0
+    assert ledger.jev_degradations == 1
 
 
 def test_state_text_contains_user_message_and_tool_names():

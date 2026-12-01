@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import time
@@ -28,7 +29,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from facta.core.llm import LLM
+from facta.core.llm import LLM, PROVIDERS
 from facta.core.telemetry import UsageLedger
 from facta.memory.store import Session
 from facta.orchestrator.loop import RunResult, run_turn
@@ -41,6 +42,19 @@ EVALS_SKILLS_DIR = Path(__file__).parent / "skills"
 # judge 契约：(case, answer) -> (score, reason)。score=0 记失败（只加不减），
 # 其余分数只作解释性评语——「硬断言失败时 judge 不能给出总体通过」（R3）。
 Judge = Callable[[dict, str], tuple[int, str]]
+
+
+def configured_model(provider: str) -> str:
+    """provider 的生效模型名（结果绑定用，IR-20261202-01）。
+
+    与 OpenAICompatibleLLM 同源：{PREFIX}_MODEL 环境变量可覆盖配置表默认值。
+    不传 --model 时用它填结果文件，避免模型名只能从文件名反推。
+    """
+    cfg = PROVIDERS.get(provider)
+    if not cfg:
+        return ""
+    prefix = str(cfg["prefix"])
+    return os.environ.get(f"{prefix}_MODEL", str(cfg["model"]))
 
 
 def skill_digest(skill_path: Path) -> str:
@@ -332,7 +346,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     doc = evaluate(
         skill_path, cases_path,
-        provider=args.provider, model=args.model,
+        provider=args.provider, model=args.model or configured_model(args.provider),
         llm=llm, registry=registry,
         results_dir=results_dir,
         ledger=ledger,

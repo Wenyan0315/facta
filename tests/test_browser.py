@@ -848,6 +848,38 @@ def test_task_card_vertical_spacing_is_tightened(task_server, browser):
     page.close()
 
 
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_card_spacing_holds_at_1440_width(task_server, browser):
+    """1440px 宽屏：无横向滚动，留白仍为 8 / 12 两档，字号不被挤压（第五批队列 1）。"""
+    base, repo = task_server
+    task_id = _seed_task(repo.parent, "1440 宽屏留白")
+
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    page.goto(f"{base}/tasks")
+    card = page.locator(f'[data-testid="task-card"][data-task-id="{task_id}"]')
+    card.wait_for()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    metrics = card.evaluate("""(el) => {
+      const own = getComputedStyle(el);
+      const context = el.querySelector('.task-context');
+      const actions = el.querySelector('.task-actions-main');
+      return {
+        padTop: parseFloat(own.paddingTop),
+        padBottom: parseFloat(own.paddingBottom),
+        contextTop: context ? parseFloat(getComputedStyle(context).marginTop) : 0,
+        actionsTop: actions ? parseFloat(getComputedStyle(actions).marginTop) : 0,
+        titleSize: parseFloat(getComputedStyle(el.querySelector('.task-title')).fontSize),
+        listGap: parseFloat(getComputedStyle(el.parentElement).rowGap),
+      };
+    }""")
+    assert metrics["padTop"] <= 16 and metrics["padBottom"] <= 14
+    assert metrics["contextTop"] <= 8
+    assert metrics["actionsTop"] <= 12
+    assert metrics["listGap"] <= 12
+    assert metrics["titleSize"] >= 14
+    page.close()
+
+
 @pytest.mark.parametrize("task_server", ["review"], indirect=True)
 def test_review_preset_without_project_previews_readonly_scope(task_server, browser):
     """权限预览不能因未选项目就消失：默认工作区也要写明只读权限。
