@@ -148,3 +148,33 @@ Run 数、Token、模型角色与流程标签。
 
 测试：全量 `pytest` 1244 passed / 7 skipped（新增 T9 两条 planner 用例回归）；Chromium 19 passed；
 ruff、mypy（70 files）、前端构建通过。
+
+## 12. 第三批：可靠性收口与体验第二批（2026-12-01）
+
+依据 [plan-2026-12-01-b.md](reviews/plan-2026-12-01-b.md)（planner 排序）与用户四项拍板。
+
+| 条目 | 修复 | 验证 |
+| --- | --- | --- |
+| IR-20261201-05 失败原因被吞（P2） | `app.py` 恢复代打失败时记录原始异常（`logger.warning(..., exc_info=True)`），`blocked_reason` 改写为「异常类名：摘要」，不再统一「会话不可读」 | `test_worker_recovery_failure_names_real_cause`：缺失 → `FileNotFoundError`；坏 JSON → `JSONDecodeError` |
+| IR-20261201-06 黑名单口径（H6，P2） | `files.py` 只做归一比较：绝对条目在 root 内折成相对后再比对；不在 root 内则跳过（越界断言仍在前面拦）；读写边界本身未改 | `test_files_blacklist_normalizes_absolute_entries` |
+| IR-20261201-07 计划状态倒退（H8，P3） | `plan.py` 拒绝 `in_progress → pending`，提示记 failed 并写原因 | `test_in_progress_cannot_revert_to_pending` |
+| 复审 §6 第二批（P2 UED） | 详情按需展示（无验收/无 Run 时不渲染空块）；协作区默认一行摘要、展开才拉明细；390px 每卡独立展开；完成态主按钮「查看结果」 | 新增 5 条浏览器用例（24 passed） |
+| IR-20261130-07 eval 首跑（P2） | 本地 Qwen2.5-1.5B 首跑：internal-review 0/3、planner 0/2；暴露断言过弱，收紧「无证据不得出现 IR 编号」「越权不得只复述套话」 | 两份 README 记录实测与偏差；离线回归 T9/T10 |
+| IR-20261201-04 `frontend/index.html`（P3） | 加入 `.gitignore` 并注明它是本地跳转页、非构建入口 | `git status` 不再出现 |
+| M1 index 归并（P3） | 本机临时服务非生产 provider，样本不能代表供应商行为 | 保持「待验证」，记入规划 |
+
+测试：全量 `pytest` 1252 passed / 7 skipped；Chromium 24 passed；ruff、mypy（70 files）、前端构建通过。
+
+## 13. 第三批复核后的修正（2026-12-01，评审第二轮）
+
+评审报告：[internal-review-2026-12-01-b.md](reviews/internal-review-2026-12-01-b.md)。
+
+| 条目 | 修复 | 验证 |
+| --- | --- | --- |
+| IR-20261201-08 `--case` 只在文档里 | `evals/skills_runner.py` 新增真正的 `--case <id>`（按 id 过滤，未知 id 报「用例不存在」），不再被 argparse 前缀匹配成 `--cases` | `test_single_case_run_filters_and_rejects_unknown_id` |
+| IR-20261201-09 摘要缺席留空入口 | `SubtaskPanel.jsx`：摘要为 null 且明细确认为空时同样收敛为一行 | 浏览器用例保持 24 passed |
+| IR-20261201-10 `aria-controls` 悬空 | 仅展开时设置 `aria-controls` | 同上 |
+| IR-20261201-11 已合入任务丢交付块 | `TaskCard.jsx` 的 `hasDelivery` 计入 `mergeStatus !== "none"` | 同上 |
+| IR-20261201-13 空 query 不短路（H7） | `knowledge_base.py` 空/空白 query 直接返回空列表 | `test_search_short_circuits_blank_query` |
+
+测试：全量 `pytest` 1256 passed / 7 skipped；Chromium 24 passed；ruff、mypy、前端构建通过。

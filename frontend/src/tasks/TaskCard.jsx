@@ -249,7 +249,9 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
   const hasDelivery = Boolean(
     task.acceptance
     || (Array.isArray(task.acceptance_results) && task.acceptance_results.length)
-    || task.worktree,
+    || task.worktree
+    // 已合入/已丢弃但沙箱已收口的任务同样有交付事实（合入提交号在验收区里）
+    || mergeStatus !== "none",
   );
   const hasRuns = myRuns.length > 0;
   // 详情四态只默认展示「需要关注」的事实；完成/未设置/未合入收进一行次要文案，

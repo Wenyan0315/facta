@@ -159,3 +159,12 @@ def test_empty_dir_raises(tmp_path):
     kb = KnowledgeBase(CountingEmbedder())
     with pytest.raises(FileNotFoundError):
         sync_notes(kb, tmp_path)  # 空目录 = 环境事故，不给「清空全库」的机会
+
+
+def test_search_short_circuits_blank_query():
+    """H7（IR-20261201-13）：空/空白 query 不发起 embedding 调用。"""
+    embedder = CountingEmbedder()
+    kb = KnowledgeBase(embedder)
+    assert kb.search("") == []
+    assert kb.search("   \n\t") == []
+    assert embedder.embed_calls == 0
