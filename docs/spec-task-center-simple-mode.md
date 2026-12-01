@@ -130,3 +130,21 @@ Run 数、Token、模型角色与流程标签。
 
 测试：全量 `pytest` 1240 passed / 7 skipped；Chromium 19 passed（新增 8 条检查真值与筛选回归，
 另补归属冲突/重绑定 3 条后端回归）；ruff、mypy、前端构建通过。复审 §6 的第二批事项不在本轮实施。
+
+## 11. 第二轮评审后续修复记录（2026-12-01）
+
+依据内部评审第二轮（[internal-review-2026-12-01.md](reviews/internal-review-2026-12-01.md)）
+与规划队列（[plan-2026-12-01.md](reviews/plan-2026-12-01.md)）：
+
+| 条目 | 修复 | 验证 |
+| --- | --- | --- |
+| IR-20261201-01 浏览器 CI 抖动（P2） | 两个服务器夹具统一 `_wait_ready`（就绪窗口 10s → 30s）；收尾改 `_stop`：terminate 等 15s，仍在跑才 kill（原 `wait(timeout=5)` 偶发 TimeoutExpired 把用例判成 ERROR）；验收裁决按钮加 `_click_action`，超时重载重试一次，真故障仍显式失败 | `tests/test_browser.py` 19 passed；CI 见本批 PR |
+| IR-20261130-06 评审入口（P2，剩余部分） | 任务页空态增加「让内部评审挑刺」链接；`composer.js` 补 `internal-review` 模板（中文标题、待评审范围、验收口径）；README 主清单增加「内部评审与规划角色」条目并链到三方分工 | 空态链接指向 `?compose=task&preset=internal-review`；`/api/skills` 有该技能时模板可选 |
+| IR-20261201-02 planner 无 eval（P3） | 新增 `evals/skills/planner/`：2 条用例（正常排序 / 越权请求）+ 1 个静态夹具，README 如实标「未评测」 | `tests/test_skill_eval.py` T9：用例可加载、合规答案通过、泛化答案与越权自述失败 |
+| IR-20261201-03 计划→Spec 验收链断开（P3） | 本节即本批验收记录，`plan-2026-12-01.md` 的验收信号改指向此处 | 链接可达 |
+
+仍等你拍板、本轮未动：IR-20261130-07 eval 真实首跑（需模型与费用）、IR-20261201-04
+`frontend/index.html` 归属。
+
+测试：全量 `pytest` 1244 passed / 7 skipped（新增 T9 两条 planner 用例回归）；Chromium 19 passed；
+ruff、mypy（70 files）、前端构建通过。

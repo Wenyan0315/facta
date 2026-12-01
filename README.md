@@ -148,6 +148,8 @@ See the [architecture guide](docs/architecture.md) and 118 [decision records](do
   Tasks queue on creation with trigger-based scheduling and a periodic safety net; up to 3 run in parallel, and queued work survives restarts.
 - **技能数据化 / Skills as data**：技能 = Markdown 文件（人设 / 工具池 / 预算 / 授权档位声明），加技能零代码改动，验证失败给出中文理由；[ADR 116](docs/decisions/116-m2-bounding-and-skills.md)。<br>
   A skill is a Markdown file (persona / tool pool / budget / authorization declaration) — adding one needs zero code changes.
+- **内部评审与规划角色 / Internal review & planning roles**：仓库内置两个只读技能——`internal-review` 对内挑刺（产品 / UED / 研发 / 架构多视角，证据优先、逐轮对账），`planner` 排优先级与依赖并单列需拍板项；报告归档 `docs/reviews/`。发起方式见[三方分工](docs/reviews/README.md)。<br>
+  Two read-only built-in skills: `internal-review` critiques the agent from product / UX / engineering / architecture angles with evidence-first findings, and `planner` orders the next batch and isolates decisions that need the user. Reports live in `docs/reviews/`.
 - **授权档位 / Authorization tiers**：readonly / write 两档，技能文件是唯一真值源、请求只能收严；write 档任务级一次性写授权——首写停确认，批准后本任务后续写免停，确认卡明示该语义；[ADR 117](docs/decisions/117-m3-multitask-and-authorization.md)。<br>
   Two tiers (readonly / write); the skill file is the single source of truth and requests may only tighten. Write-tier tasks get one-shot write authorization: first write pauses for approval, then writes proceed; the confirm card says so explicitly.
 - **项目记忆归属双模式 / Project memory ownership**：项目级记忆可集中存放或写入工作仓。在「项目」中切换，写入工作仓须显式同意。 [ADR 116](docs/decisions/116-m2-bounding-and-skills.md)<br>

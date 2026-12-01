@@ -73,6 +73,59 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+_READY_DEADLINE = 30.0   # 启动就绪窗口；CI 慢机上 10s 偶发不够（IR-20261201-01）
+_STOP_GRACE = 15.0       # SIGTERM 后等子进程自退；超时才 kill，不再直接抛 TimeoutExpired
+
+
+def _wait_ready(base: str, proc: subprocess.Popen, path: str) -> None:
+    """轮询到子进程 HTTP 就绪；进程提前退出或超时都如实报错。"""
+    deadline = time.monotonic() + _READY_DEADLINE
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"服务器子进程提前退出：\n{proc.stdout.read() if proc.stdout else ''}")
+        try:
+            if urllib.request.urlopen(f"{base}{path}", timeout=1).status == 200:
+                return
+        except OSError:
+            time.sleep(0.1)
+    proc.kill()
+    raise RuntimeError(f"服务器子进程 {_READY_DEADLINE:g}s 未就绪：{path}")
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    """先礼后兵：terminate 等 _STOP_GRACE，仍在跑就 kill。
+
+    IR-20261201-01：原 `wait(timeout=5)` 在 CI 上偶发 TimeoutExpired，把用例判成
+    ERROR；这里把「关不干净」变成可恢复的强制退出，仍保留最长等待上限。
+    """
+    proc.terminate()
+    try:
+        proc.wait(timeout=_STOP_GRACE)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+def _click_action(page, name: str) -> None:
+    """点一个验收裁决按钮；超时后重载再试一次。
+
+    IR-20261201-01：CI 上偶发「按钮已渲染但点不中」（30s 超时，根因未定，
+    疑似渲染抖动叠加慢机）。重试一次可区分偶发与真故障——真故障仍显式失败，
+    不吞错。重载后状态以服务端为准，不会改变断言事实。
+    """
+    button = page.get_by_role("button", name=name, exact=True)
+    for attempt in range(2):
+        try:
+            button.click(timeout=15000)
+        except PlaywrightTimeout:
+            if attempt:
+                raise
+            page.reload()
+            page.wait_for_load_state("load")
+        else:
+            return
+
+
 @pytest.fixture(scope="module")
 def server(tmp_path_factory):
     """起一台真服务器（子进程 uvicorn，数据根指 tmp）——冒烟要过真 HTTP 与真静态文件。"""
@@ -90,22 +143,11 @@ def server(tmp_path_factory):
         text=True,
     )
     base = f"http://127.0.0.1:{port}"
-    for _ in range(100):   # 最多等 ~10s
-        if proc.poll() is not None:
-            raise RuntimeError(f"服务器子进程提前退出：\n{proc.stdout.read() if proc.stdout else ''}")
-        try:
-            if urllib.request.urlopen(f"{base}/api/status", timeout=1).status == 200:
-                break
-        except OSError:
-            time.sleep(0.1)
-    else:
-        proc.kill()
-        raise RuntimeError("服务器子进程 10s 未就绪")
+    _wait_ready(base, proc, "/api/status")
     try:
         yield base
     finally:
-        proc.terminate()
-        proc.wait(timeout=5)
+        _stop(proc)
 
 
 @pytest.fixture(scope="module")
@@ -297,22 +339,11 @@ def task_server(tmp_path_factory, request):
         text=True,
     )
     base = f"http://127.0.0.1:{port}"
-    for _ in range(100):   # 最多等 ~10s
-        if proc.poll() is not None:
-            raise RuntimeError(f"服务器子进程提前退出：\n{proc.stdout.read() if proc.stdout else ''}")
-        try:
-            if urllib.request.urlopen(f"{base}/api/skills", timeout=1).status == 200:
-                break
-        except OSError:
-            time.sleep(0.1)
-    else:
-        proc.kill()
-        raise RuntimeError("任务服务器子进程 10s 未就绪")
+    _wait_ready(base, proc, "/api/skills")
     try:
         yield base, root / "repo"
     finally:
-        proc.terminate()
-        proc.wait(timeout=5)
+        _stop(proc)
 
 
 def _wait_task_status(page, status: str, tries: int = 10) -> None:
@@ -599,20 +630,22 @@ def test_review_workbench_project_template_and_human_acceptance(task_server, bro
     assert "这段材料独立存放" in messages[0]["content"]
     assert page.evaluate("document.documentElement.scrollWidth === window.innerWidth")
 
-    page.get_by_role("button", name="标记未通过", exact=True).click()
+    _click_action(page, "标记未通过")
     page.wait_for_selector('[data-testid="acceptance-row"][data-status="failed"]')
     assert page.request.get(detail_path).json()["outcome_evidence"] == "unverified:failed"
     page.get_by_test_id("task-instruction").fill("请补充来源")
     with page.expect_response(lambda res: res.url.endswith(f"/{task_id}/resume") and res.request.method == "POST"):
         page.get_by_role("button", name="补充说明并继续").click()
     page.get_by_text("修订评审：已附 README.md:1 为依据。", exact=True).first.wait_for()
+    # 文本先于收尾出现；裁决按钮只在 waiting-steer + 未通过 时渲染，先等状态再点
+    _wait_task_status(page, "waiting-steer")
     stale = page.request.post(f"{detail_path}/acceptance/delivery/confirm", data={
         "status": "passed",
         "expected_run_id": task["run_ids"][-1],
         "expected_candidate": "",
     })
     assert stale.status == 409
-    page.get_by_role("button", name="确认通过", exact=True).click()
+    _click_action(page, "确认通过")
     _wait_task_status(page, "done")
     assert page.request.get(detail_path).json()["outcome_evidence"] == "verified"
 

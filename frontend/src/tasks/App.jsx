@@ -247,7 +247,11 @@ export default function App() {
           <div class="tc-first-task">
             <strong>{projectName ? "该项目暂无任务" : "还没有任务"}</strong>
             {!projectError ? (
-              <p><a href={composeHref + "&preset=review"}>从只读方案评审开始</a></p>
+              <p>
+                <a href={composeHref + "&preset=review"}>从只读方案评审开始</a>
+                {"，或"}
+                <a href={composeHref + "&preset=internal-review"}>让内部评审挑刺</a>
+              </p>
             ) : null}
           </div>
         ) : visibleTasks.length === 0 ? (
