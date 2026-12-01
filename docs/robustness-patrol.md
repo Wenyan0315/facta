@@ -48,12 +48,14 @@
 - 触发：`query=""` 或纯空白，经 `tools/notes.py:277` 与 `:315` 的 `ctx.kb.search(query, top_k=3)` 生产链路可达。
 - 预期 vs 实际：预期零成本返回空列表；实际对真实语义 embedder 发起一次网络 embedding 调用（费用 + 延迟，可能以 API 报错收场）。
 - 测试：test_sync / test_graph / test_vector_store 均无空 query 用例。
+- 已修（2026-12-01，IR-20261201-13）：空/空白 query 直接返回空列表，不发起 embedding；`tests/test_sync.py::test_search_short_circuits_blank_query` 覆盖。
 
 ### H8. `plan.py` 的 `update_step` 不校验状态迁移
 - 位置：`src/facta/memory/plan.py`（约 168–195 行）
 - 触发：步骤当前为 pending 时传入非终态值，或由 in_progress 回退到 pending。
 - 预期 vs 实际：预期只允许 pending→in_progress→终态、终态不可回退；实际只校验「旧是终态则拒」「新是终态需带 note」，非终态之间的迁移不受约束，可反复改。
 - 证据强度：test_plan.py（45KB）本轮未读，是否已有测试锁定未确认。
+- 已修（2026-12-01，IR-20261201-07）：拒绝 `in_progress → pending`；`tests/test_plan.py::test_in_progress_cannot_revert_to_pending` 覆盖。
 
 ### H9. `__main__.py` 会话 create/load 顺序疑点【待证实，不计入已证实清单】
 - 位置：`src/facta/__main__.py:62`、`:94`
