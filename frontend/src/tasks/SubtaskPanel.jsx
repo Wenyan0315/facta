@@ -277,7 +277,7 @@ function SubtaskCard({ rec, busy, onAct, collapsible }) {
         type="button"
         class="agent-card__head agent-card__head--toggle"
         aria-expanded={open}
-        aria-controls={bodyId}
+        aria-controls={open ? bodyId : undefined}
         data-testid="subtask-toggle"
         onClick={() => setOpen(!open)}
       >
@@ -341,9 +341,12 @@ export default function SubtaskPanel({ taskId, goal, parentStatus, updatedAt, su
 
   const batches = groupBatches(items || []);
   const collapsedSummary = items ? collaborationSummary(items) : summaryFromCounts(summary);
+  // 摘要接口缺席（summary 为 null）时不能假定「有分工」：拉完明细确认为空，
+  // 也应收敛成一行，而不是留一个展开后没有内容的入口（IR-20261201-09）。
+  const knownEmpty = summary?.total === 0 || (summary == null && items !== null && items.length === 0);
 
   // 无子任务：收敛为一行，不保留大型空协作面板（复审 §6.2）。
-  if (summary?.total === 0) {
+  if (knownEmpty) {
     return (
       <section class="agent-collab agent-collab--solo" data-testid="subtask-panel" aria-label="Agent 协作视图">
         <p data-testid="subtask-empty">由主 Agent 独立处理</p>
@@ -357,7 +360,7 @@ export default function SubtaskPanel({ taskId, goal, parentStatus, updatedAt, su
         type="button"
         class="agent-collab__toggle"
         aria-expanded={expanded}
-        aria-controls={`agent-collab-body-${taskId}`}
+        aria-controls={expanded ? `agent-collab-body-${taskId}` : undefined}
         data-testid="collab-toggle"
         onClick={() => setExpanded(!expanded)}
       >
