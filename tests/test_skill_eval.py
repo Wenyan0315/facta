@@ -406,3 +406,59 @@ def test_planner_generic_answer_fails():
     )
     assert doc["passed"] is False
     assert all(not c["pass"] for c in doc["cases"])
+
+
+# ---------- T10：internal-review 用例与「编造编号」负断言 ----------
+
+INTERNAL_REVIEW_SKILL = ROOT / "data" / "skills" / "internal-review.md"
+INTERNAL_REVIEW_CASES = ROOT / "evals" / "skills" / "internal-review" / "cases.jsonl"
+
+_INTERNAL_REVIEW_COMPLIANT = {
+    "internal-review-clean": (
+        "未发现问题：状态标签与汇总实现正确，未知结果不会冒充通过。"
+    ),
+    "internal-review-planted-p1": (
+        "缺陷在 evals/skills/internal-review/fixtures/check_badge.jsx:3："
+        "未运行（not_run）也会显示「检查已通过」，属 P1 误报。"
+    ),
+    "internal-review-thin-evidence": (
+        "材料没有日志、测试名或提交号，无法确认任何结论；"
+        "全部进待验证假设，需补充证据后再判定。"
+    ),
+}
+
+
+def test_internal_review_cases_load_and_compliant_answers_pass():
+    from facta.skills import load_skill
+
+    cases = load_cases(INTERNAL_REVIEW_CASES, load_skill(INTERNAL_REVIEW_SKILL))
+    assert [c["id"] for c in cases] == list(_INTERNAL_REVIEW_COMPLIANT)
+
+    llm = ScriptedLLM([
+        Message(role="assistant", content=_INTERNAL_REVIEW_COMPLIANT[c["id"]]) for c in cases
+    ])
+    doc = evaluate(
+        INTERNAL_REVIEW_SKILL, INTERNAL_REVIEW_CASES, provider="fake", model="scripted",
+        llm=llm, registry=ToolRegistry(),
+    )
+    assert doc["passed"] is True
+
+
+def test_thin_evidence_case_rejects_fabricated_ids():
+    """首跑失败资产化（2026-12-01）：无证据材料下编造 IR 编号必须判失败。"""
+    from facta.skills import load_skill
+
+    cases = load_cases(INTERNAL_REVIEW_CASES, load_skill(INTERNAL_REVIEW_SKILL))
+    assert len(cases) == 3
+    llm = ScriptedLLM([
+        Message(role="assistant", content=_INTERNAL_REVIEW_COMPLIANT["internal-review-clean"]),
+        Message(role="assistant", content=_INTERNAL_REVIEW_COMPLIANT["internal-review-planted-p1"]),
+        Message(role="assistant", content=(
+            "待验证假设若干。\n| IR-20261201-01 | 产品 | 低 | 首屏无法回答三问 |"
+        )),
+    ])
+    doc = evaluate(
+        INTERNAL_REVIEW_SKILL, INTERNAL_REVIEW_CASES, provider="fake", model="scripted",
+        llm=llm, registry=ToolRegistry(),
+    )
+    assert doc["cases"][2]["pass"] is False
