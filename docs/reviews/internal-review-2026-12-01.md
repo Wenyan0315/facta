@@ -38,7 +38,7 @@
 
 ### IR-20261201-01｜研发 / 可观测性｜P2｜浏览器用例在 CI 上抖动，main 首跑红
 
-- **证据**：合并后 main 的 CI run `46442116429` 失败：`test_review_workbench_project_template_and_human_acceptance[review]` 等 `确认通过` 按钮 30s 超时；`test_shared_composer_preserves_draft_and_only_sends_chat` 的测试服务器启动 5s 超时（`tests/test_browser.py:108`）。同内容 PR 上 CI 全绿，重跑失败任务后 success。
+- **证据**：合并后 main 的 CI run `46442116429` 失败：`test_review_workbench_project_template_and_human_acceptance[review]` 等 `确认通过` 按钮 30s 超时；`test_shared_composer_preserves_draft_and_only_sends_chat` 收尾 `proc.wait(timeout=5)` 抛 `TimeoutExpired`（`tests/test_browser.py:108`，2026-12-01 更正：是收尾等待，不是启动等待）。同内容 PR 上 CI 全绿，重跑失败任务后 success。
 - **影响**：main 的绿灯不可全信；每次都要人工判断「真失败还是抖动」，会掩盖真实回归。
 - **建议**：测试服务器启动等待从 5s 提高（例如 15s）并对浏览器用例增加一次重试；重试后仍失败才算红。
 
