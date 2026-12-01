@@ -14,6 +14,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -30,6 +31,7 @@ from facta.orchestrator.task import (
     TASK_BLOCKED,
     TASK_CANCELLED,
     TASK_DONE,
+    TASK_FAILED,
     TASK_QUEUED,
     TASK_RUNNING,
     TASK_WAITING_STEER,
@@ -272,6 +274,30 @@ def test_resume_enqueues_with_next_text(monkeypatch):
     _wait_status(client, tid, "blocked")
     assert calls[-1][0] == tid
     assert calls[-1][1].startswith("[自动续跑]")
+
+
+def test_worker_recovery_failure_names_real_cause(tmp_path, monkeypatch):
+    """IR-20261201-05：代打失败的原因要能区分，不能一律写「会话不可读」。"""
+    monkeypatch.setattr(app_mod, "_fuse_guard", lambda *args, **kwargs: None)
+    monkeypatch.setattr(app_mod, "_maybe_start_queued", lambda *args, **kwargs: None)
+    sessions = SessionStore(tmp_path / "sessions")
+    tasks = TaskStore(tmp_path / "tasks")
+    ctx = SimpleNamespace(store=sessions)   # 只用到 store；worker 在加载失败处返回
+
+    missing = tasks.create(goal="恢复缺会话", session_id="20260101-000000", next_text="")
+    missing.status = TASK_RUNNING
+    app_mod._task_worker(ctx, None, tasks, missing)
+    assert missing.status == TASK_FAILED
+    assert "FileNotFoundError" in missing.blocked_reason
+    assert "20260101-000000" in missing.blocked_reason
+
+    (tmp_path / "sessions").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "sessions" / "20260101-000001.json").write_text("{坏 JSON", encoding="utf-8")
+    broken = tasks.create(goal="恢复坏会话", session_id="20260101-000001", next_text="")
+    broken.status = TASK_RUNNING
+    app_mod._task_worker(ctx, None, tasks, broken)
+    assert broken.status == TASK_FAILED
+    assert "JSONDecodeError" in broken.blocked_reason
 
 
 def test_concurrent_resume_queues_only_once(monkeypatch):

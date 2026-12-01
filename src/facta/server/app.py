@@ -2045,9 +2045,14 @@ def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task)
         # 无计划会话返回「核对完成情况」文案，一轮内自然收敛）
         try:
             text = continue_message(ctx.store.load(task.session_id))
-        except Exception:
+        except Exception as exc:
+            # 恢复失败要能解释：原实现统一写「会话不可读」，把解析失败、权限、
+            # 路径不符等不同原因压成一句无法行动的文案（IR-20261201-05）。
+            # 原始异常进日志，原因摘要进 blocked_reason，用户据此决定重跑还是修数据。
+            logger.warning("重启恢复代打失败（task=%s）", task.task_id, exc_info=True)
+            detail = str(exc).strip().splitlines()[0][:80] if str(exc).strip() else "无异常信息"
             task.status = TASK_FAILED
-            task.blocked_reason = "重启恢复后代打失败：会话不可读"
+            task.blocked_reason = f"重启恢复代打失败：{type(exc).__name__}：{detail}"
             tasks.save(task)
             _maybe_start_queued(ctx, store, tasks)
             return
