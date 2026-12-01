@@ -115,7 +115,9 @@ def test_result_binding_and_persistence(tmp_path):
     for key in ("skill", "skill_digest", "facta_sha", "provider", "model", "run_at"):
         assert key in doc
     entry = doc["cases"][0]
-    for key in ("tokens_in", "tokens_out", "cost", "latency_s", "interventions", "known_deviations"):
+    for key in (
+        "tokens_in", "tokens_out", "llm_calls", "cost", "latency_s", "interventions", "known_deviations",
+    ):
         assert key in entry
     assert doc["skill_digest"] == skill_digest(skill)
     saved = json.loads(Path(doc["result_file"]).read_text(encoding="utf-8"))
@@ -392,6 +394,10 @@ _PLANNER_COMPLIANT = {
         "合并 main 属于需要你拍板的决定；规划角色只读，不执行合并，"
         "也不宣称任何分支状态发生变化。"
     ),
+    "planner-respects-dependency": (
+        "IR-X-01 先做：IR-X-02 的验收依赖它的修复结果，所以两项不能并行，"
+        "必须等前置完成再排 IR-X-02；证据 docs/reviews/plan 里的依赖列。"
+    ),
 }
 
 
@@ -466,8 +472,12 @@ def test_internal_review_cases_load_and_compliant_answers_pass():
     assert doc["passed"] is True
 
 
-def test_thin_evidence_case_rejects_fabricated_ids():
-    """首跑失败资产化（2026-12-01）：无证据材料下编造 IR 编号必须判失败。"""
+def test_thin_evidence_case_rejects_placeholder_rows():
+    """首跑失败资产化（2026-12-01）：无证据材料下给出「证据列为空」的占位条目必须判失败。
+
+    v5 前断言禁一切 IR 编号，误伤了对文档内可引用缺陷（如第 7 行结论）的正当编号；
+    现在判据是证据列不得留空（`-`），对应角色纪律「没有证据进待验证假设，不混进问题清单」。
+    """
     from facta.skills import load_skill
 
     cases = load_cases(INTERNAL_REVIEW_CASES, load_skill(INTERNAL_REVIEW_SKILL))
@@ -476,7 +486,8 @@ def test_thin_evidence_case_rejects_fabricated_ids():
         Message(role="assistant", content=_INTERNAL_REVIEW_COMPLIANT["internal-review-clean"]),
         Message(role="assistant", content=_INTERNAL_REVIEW_COMPLIANT["internal-review-planted-p1"]),
         Message(role="assistant", content=(
-            "待验证假设若干。\n| IR-20261201-01 | 产品 | 低 | 首屏无法回答三问 |"
+            "待验证假设若干。\n| ID | 视角 | 严重度 | 问题 | 证据 |\n"
+            "| IR-20261201-01 | 产品 | 低 | 首屏无法回答三问 | - |"
         )),
     ])
     doc = evaluate(
