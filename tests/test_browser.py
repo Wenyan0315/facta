@@ -473,6 +473,49 @@ def _seed_task(root, goal: str, **fields) -> str:
     return task_id
 
 
+def _seed_subtask(root, task_id: str, ordinal: int, status: str, **fields) -> str:
+    """落盘一条子任务现场（SubtaskStore 布局），供协作区展开态断言。
+
+    只造 record.json 的最小快照；Session / 账本不参与前端只读呈现。
+    """
+    subtask_id = uuid.uuid4().hex
+    now = time.time()
+    payload = {
+        "subtask_id": subtask_id,
+        "batch_id": "batch-1",
+        "parent_task_id": task_id,
+        "parent_session_id": "",
+        "origin_run_id": "",
+        "parent_tool_call_id": "",
+        "ordinal": ordinal,
+        "task_text": f"第 {ordinal} 项分工：阅读相关文件并汇总",
+        "tools": ["read_file"],
+        "max_rounds": 4,
+        "read_only": True,
+        "status": status,
+        "attempt": 1,
+        "active_run_id": "",
+        "last_run_id": "",
+        "recovery_operation_id": None,
+        "recovery_kind": "",
+        "result_summary": "已完成，并留下结果摘要。" if status == "completed" else "",
+        "error": {"message": "执行中断"} if status == "failed" else None,
+        "artifact_refs": [],
+        "evidence_refs": [],
+        "rounds_used": 1,
+        "created_at": now,
+        "updated_at": now,
+        "started_at": now,
+        "finished_at": now,
+        **fields,
+    }
+    d = root / "tasks" / "subtasks" / subtask_id
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "record.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return subtask_id
+
+
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
 @pytest.mark.parametrize(
     ("results", "expected", "forbidden"),
@@ -562,6 +605,117 @@ def test_task_list_defaults_to_all_and_keeps_manual_filter(task_server, browser)
 
     page.get_by_role("button", name="全部").click()
     page.wait_for_selector(f'[data-task-id="{running_id}"]')
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_done_task_primary_action_reads_view_result(task_server, browser):
+    """完成态列表卡的主按钮说「查看结果」，不再说「查看任务」（复审 §6.4）。"""
+    base, repo = task_server
+    task_id = _seed_task(repo.parent, "完成态主行动文案")
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    card = page.locator(f'[data-testid="task-card"][data-task-id="{task_id}"]')
+    card.wait_for()
+    assert card.locator("a.tp-btn-primary").inner_text() == "查看结果"
+    assert "查看任务" not in card.inner_text()
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_detail_hides_sections_without_data(task_server, browser):
+    """动态详情（复审 §6.1）：无交付数据不渲染验收区，无 Run 不渲染运行记录。"""
+    base, repo = task_server
+    plain_id = _seed_task(repo.parent, "动态详情 · 无交付数据")
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={plain_id}")
+    page.wait_for_selector('[data-testid="task-card"]')
+    assert page.locator('[data-testid="task-detail-delivery"]').count() == 0
+    assert page.locator('[data-testid="task-detail-runs"]').count() == 0
+    assert page.locator('[data-testid="acceptance-panel"]').count() == 0
+    # 技术详情始终有数据，保持存在（只是默认折叠）
+    assert page.locator(".task-technical").count() == 1
+    page.close()
+
+    # 有验收契约时，验收区照常出现，不被「按需展示」误伤
+    contract_id = _seed_task(repo.parent, "动态详情 · 有验收契约", acceptance={
+        "items": [{"id": "delivery", "statement": "交付物可用", "required": True,
+                   "evidence": {"kind": "human"}}],
+    })
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={contract_id}")
+    page.locator('[data-testid="task-detail-delivery"]').wait_for()
+    assert page.locator('[data-testid="acceptance-panel"]').count() == 1
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_collaboration_collapsed_by_default_and_expands(task_server, browser):
+    """协作区默认一行摘要且不拉明细；展开后出现分工卡（复审 §6.2）。"""
+    base, repo = task_server
+    task_id = _seed_task(repo.parent, "协作区渐进披露")
+    _seed_subtask(repo.parent, task_id, 1, "completed")
+    _seed_subtask(repo.parent, task_id, 2, "failed")
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={task_id}")
+    toggle = page.locator('[data-testid="collab-toggle"]')
+    toggle.wait_for()
+    assert toggle.get_attribute("aria-expanded") == "false"
+    assert page.locator('[data-testid="subtask-card"]').count() == 0
+    summary = page.locator('[data-testid="collaboration-summary"]').inner_text()
+    assert "2 个子任务" in summary and "需要处理" in summary
+
+    toggle.click()
+    page.wait_for_selector('[data-testid="subtask-card"]')
+    assert toggle.get_attribute("aria-expanded") == "true"
+    assert page.locator('[data-testid="subtask-card"]').count() == 2
+    # 桌面维持现状：没有逐卡开关，异常项原因直接可见
+    assert page.locator('[data-testid="subtask-toggle"]').count() == 0
+    assert page.locator('[data-testid="subtask-error"]').count() == 1
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_collaboration_without_subtasks_is_single_line(task_server, browser):
+    """无子任务时协作区收敛为一行，不保留大型空面板（复审 §6.2）。"""
+    base, repo = task_server
+    task_id = _seed_task(repo.parent, "无分工时协作区收敛")
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={task_id}")
+    empty = page.locator('[data-testid="subtask-empty"]')
+    empty.wait_for()
+    assert "由主 Agent 独立处理" in empty.inner_text()
+    assert page.locator('[data-testid="collab-toggle"]').count() == 0
+    assert page.locator('[data-testid="main-agent-node"]').count() == 0
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_mobile_subtasks_expand_independently(task_server, browser):
+    """390px 下每个子任务卡单独展开，互不影响；无横向滚动（复审 §6.3）。"""
+    base, repo = task_server
+    task_id = _seed_task(repo.parent, "手机端子任务单项展开")
+    _seed_subtask(repo.parent, task_id, 1, "completed")
+    _seed_subtask(repo.parent, task_id, 2, "completed")
+
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    page.goto(f"{base}/tasks?task={task_id}")
+    page.locator('[data-testid="collab-toggle"]').click()
+    page.wait_for_selector('[data-testid="subtask-card"]')
+    toggles = page.locator('[data-testid="subtask-toggle"]')
+    assert toggles.count() == 2
+    # 默认全部收起：明细不渲染，只留一行分工摘要
+    assert page.locator('[data-testid="subtask-body"]').count() == 0
+    assert toggles.nth(0).get_attribute("aria-expanded") == "false"
+    assert toggles.nth(1).get_attribute("aria-expanded") == "false"
+
+    toggles.nth(0).click()
+    assert toggles.nth(0).get_attribute("aria-expanded") == "true"
+    assert page.locator('[data-testid="subtask-body"]').count() == 1
+    # 第一张展开不影响第二张
+    assert toggles.nth(1).get_attribute("aria-expanded") == "false"
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     page.close()
 
 
