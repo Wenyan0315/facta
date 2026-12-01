@@ -297,6 +297,17 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
         : needsAcceptance ? "核对交付"
           : resumable ? "继续处理"
           : task.status === "running" ? "查看进展" : "查看任务";
+  // IR-20261201-16：「调整方向」折叠成一行后，提示区与主按钮相邻，服务端的
+  // blocked_reason 与本次操作错误会并排成两条红字。合并成一处：blocked_reason
+  // 来自服务端、带具体位置与归属信息，优先保留；操作错误只在它缺席时补位，
+  // 两者内容不同才附在同一块的括号里，同一事实不重复说两遍。
+  const redHint = (() => {
+    const blocked = (task.blocked_reason || "").trim();
+    const failure = (err || "").trim();
+    if (!blocked) return failure;
+    if (!failure || blocked.includes(failure) || failure.includes(blocked)) return blocked;
+    return `${blocked}（本次操作：${failure}）`;
+  })();
   const Heading = detail ? "div" : "a";
   const Title = detail ? "h1" : "span";
   const TitleWrap = detail ? "div" : "span";
@@ -334,8 +345,6 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
           </span>
         ) : null}
       </div>
-
-      {task.blocked_reason && detail ? <div class="tp-blocked task-blocked">{task.blocked_reason}</div> : null}
 
       {detail ? (
         <>
@@ -382,6 +391,11 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
           ))}
         </div>
       ) : null}
+      {detail && redHint ? (
+        // 只有本次操作刚失败时才用 role="alert"（读屏即时播报）；
+        // 页面加载就存在的 blocked_reason 不当作新告警打断读屏。
+        <div class="tp-err task-blocked" data-testid="task-red-hint" role={err ? "alert" : undefined}>{redHint}</div>
+      ) : null}
       <div class="task-actions-main">
         {!detail ? <a class="tp-btn tp-btn-primary" href={taskHref}>{primaryLabel}</a> : null}
         {detail && task.session_id ? (
@@ -391,7 +405,6 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
           <a class="tp-btn" href={`/?session=${encodeURIComponent(task.source_session_id)}`}>查看原对话</a>
         ) : null}
       </div>
-      {err ? <div class="tp-err" role="alert">{err}</div> : null}
 
       {detail ? (
         <div class="tp-detail task-detail">

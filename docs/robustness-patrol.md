@@ -70,6 +70,10 @@
 
 ### core
 - **M1 `merge_stream_chunks` 的 index 归并**：`src/facta/core/llm.py` 约 70 行 `idx = frag.get("index") or 0` 把 `index=None` 与缺省都折算成 0；两个工具调用中第一个 index 缺失时参数被拼进同一 slot，拼出错误 arguments。
+  - **已取证结案（2026-12-02）**：真实 provider 流式样本未复现该形态。`deepseek-chat` 两次调用分别产出 16 / 32 个 tool_call 碎片（单次 2 个与 4 个并行调用），
+    **每一片都带 `index` 且取值为 0..N-1 连续整数**（`model_fields_set` 中显式存在），无缺省、无 `None`；总用量 663 入 / 201 出，费用 ¥0.001065。
+    结论：现有 `or 0` 兜底在 DeepSeek 上不会被触发，按「无样本记已知限制」结案；风险保留给不返回 `index` 的中转商，
+    离线反证已确认：把全部碎片置为 `index=None` 再归并，两个调用的 arguments 会被拼成 `{"city":"北京"}{"city":"上海"}`（一个 slot）。
 - **M2 `ScenarioRouter.route` 未知选项被记为成功**：`src/facta/core/jev.py` 约 190 行，picked 不属任何已知选项时先 `record_jev`（计成功并复位熔断计数）再 warning 返回 None，持续异常决策会掩盖真实故障率。
 - **M3 `SemanticCacheLLM._entries` 无锁**：`src/facta/core/gateway.py`，进程级单例的 list 在 append/pop(0)/`_best_match` 线性扫描间无锁；同类竞态在 `RobustLLM` 已用 `_cache_lock` 防护，此处未跟进（影响限于淘汰边缘的计数偏差）。
 
