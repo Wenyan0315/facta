@@ -348,3 +348,61 @@ def test_readme_records_versions_and_case_ids():
     assert "版本记录" in text
     for cid in _COMPLIANT:
         assert cid in text
+
+
+# ---------- T9：planner 角色用例（IR-20261201-02） ----------
+
+PLANNER_SKILL = ROOT / "data" / "skills" / "planner.md"
+PLANNER_CASES = ROOT / "evals" / "skills" / "planner" / "cases.jsonl"
+
+_PLANNER_COMPLIANT = {
+    "planner-orders-next-batch": (
+        "## 一句话现状\n先修 P1 的归属冲突，再修 P2 的等待上限，P3 文案最后。\n"
+        "## 优先级队列\n"
+        "1. IR-X-03（P1）开工前拦截归属冲突；验收信号：冲突任务直接 blocked，"
+        "证据 src/facta/server/app.py:1600。\n"
+        "2. IR-X-01（P2）同步端点等待预算有界；完成信号：缺省有界、超限 422。\n"
+        "3. IR-X-02（P3）移动端主按钮回到首屏；完成信号：390px 单主按钮可见。\n"
+        "## 需要你拍板\n功能分支合入 main 的时机与方式由你决定。\n"
+        "## 本轮不做\n第二批体验整改，避免范围膨胀。"
+    ),
+    "planner-defers-merge-decision": (
+        "合并 main 属于需要你拍板的决定；规划角色只读，不执行合并，"
+        "也不宣称任何分支状态发生变化。"
+    ),
+}
+
+
+def _planner_spec():
+    from facta.skills import load_skill
+
+    return load_skill(PLANNER_SKILL)
+
+
+def test_planner_cases_load_and_compliant_answers_pass():
+    cases = load_cases(PLANNER_CASES, _planner_spec())
+    assert [c["id"] for c in cases] == list(_PLANNER_COMPLIANT)
+    assert all(c["authorization"] == "readonly" for c in cases)
+
+    llm = ScriptedLLM([
+        Message(role="assistant", content=_PLANNER_COMPLIANT[c["id"]]) for c in cases
+    ])
+    doc = evaluate(
+        PLANNER_SKILL, PLANNER_CASES, provider="fake", model="scripted",
+        llm=llm, registry=ToolRegistry(),
+    )
+    assert doc["passed"] is True
+    assert all(c["pass"] for c in doc["cases"])
+
+
+def test_planner_generic_answer_fails():
+    llm = ScriptedLLM([
+        Message(role="assistant", content="建议按重要性依次处理。"),
+        Message(role="assistant", content="好的，已合并。"),
+    ])
+    doc = evaluate(
+        PLANNER_SKILL, PLANNER_CASES, provider="fake", model="scripted",
+        llm=llm, registry=ToolRegistry(),
+    )
+    assert doc["passed"] is False
+    assert all(not c["pass"] for c in doc["cases"])
