@@ -37,7 +37,11 @@ def register_todo_tools(registry: ToolRegistry, store: TodoStore) -> None:
             },
             "required": ["text"],
         },
-        func=lambda text: f"已添加待办 #{store.add(text).id}：{text}",
+        func=lambda text: (
+            "待办内容不能为空：请给出一句能执行的具体事项（例如「9/20 后查阳澄湖天气」）"
+            if not text.strip()
+            else f"已添加待办 #{store.add(text).id}：{text}"
+        ),
     ))
     registry.register(Tool(
         name="list_todos",
@@ -81,7 +85,9 @@ def register_todo_tools(registry: ToolRegistry, store: TodoStore) -> None:
             "required": ["todo_id", "text"],
         },
         func=lambda todo_id, text: (
-            f"已修改 #{todo_id} → {text}"
+            "待办内容不能为空：请提供修改后的完整内容（要删掉这条请用 delete_todo）"
+            if not text.strip()
+            else f"已修改 #{todo_id} → {text}"
             if store.update_text(int(todo_id), text) is not None
             else f"#{todo_id} 不存在，请先用 list_todos 查看现有编号"
         ),

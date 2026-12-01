@@ -29,9 +29,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -249,6 +251,17 @@ def needs_confirm(command: str) -> bool:
     return _confirm_rule(command) is not None
 
 
+def _kill_group(proc: subprocess.Popen, posix: bool) -> None:
+    """杀掉命令所在进程组（POSIX）/ 直接子进程（Windows）。"""
+    if posix:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            proc.kill()
+    else:
+        proc.kill()
+
+
 def _run_command(command: str, *, root: Path = WORKSPACE_ROOT) -> str:
     """跑一条 shell 命令，返回 exit code + 合并输出（截断）。
 
@@ -259,23 +272,40 @@ def _run_command(command: str, *, root: Path = WORKSPACE_ROOT) -> str:
     048 沙箱：有后端时改为 argv 形式（sandbox-exec -p profile /bin/sh -c
     command，shell=False——shell 语义由围栏内的 sh 承担）；无后端降级
     走原 shell=True 路径，行为与从前完全一致。
+
+    巡检 M7：POSIX 下子进程进独立进程组（start_new_session），超时连同
+    孙进程整组 SIGKILL——只杀直接子进程会留下后台任务继续跑。Windows
+    没有进程组语义，退化为 kill 直接子进程（已知限制）。
     """
     argv, _backend = wrap_command(command, root=root)
+    posix = os.name == "posix"
+    proc = subprocess.Popen(
+        argv if argv is not None else command,
+        shell=argv is None,
+        cwd=root,
+        env=_sanitized_env(),   # 072 丁案：子进程拿不到秘密，/proc/environ 读了也是空的
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",   # 命令吐非 UTF-8 字节（grep 二进制库等）不能让整轮炸
+        start_new_session=posix,
+    )
     try:
-        proc = subprocess.run(
-            argv if argv is not None else command,
-            shell=argv is None,
-            cwd=root,
-            env=_sanitized_env(),   # 072 丁案：子进程拿不到秘密，/proc/environ 读了也是空的
-            capture_output=True,
-            text=True,
-            errors="replace",   # 命令吐非 UTF-8 字节（grep 二进制库等）不能让整轮炸
-            timeout=TIMEOUT_SECONDS,
-            check=False,   # 非零退出码是回传给模型的信息，不是异常
-        )
+        stdout, stderr = proc.communicate(timeout=TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
+        _kill_group(proc, posix)
+        # 收尸：进程组已杀，管道应很快关闭；再卡住就放弃等待，不让工具线程吊死
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.communicate(timeout=5)
         return f"错误：命令超时（>{TIMEOUT_SECONDS}s），已终止。命令：{command[:200]}"
-    output = (proc.stdout or "") + (proc.stderr or "")
+    except KeyboardInterrupt:
+        # 独立进程组不再收到终端的 Ctrl-C（M7 的副作用）：手动整组杀掉再抛，
+        # 否则用户中断会留下后台命令继续跑。
+        _kill_group(proc, posix)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.communicate(timeout=5)
+        raise
+    output = (stdout or "") + (stderr or "")
     truncated = ""
     if len(output) > MAX_OUTPUT_CHARS:
         truncated = f"……（输出共 {len(output)} 字，截断为前 {MAX_OUTPUT_CHARS} 字）"

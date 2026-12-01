@@ -97,6 +97,9 @@
 
 ### tools
 - **M7 `_run_command` 超时只杀直接子进程**：`src/facta/tools/terminal.py:257–270` 用 `subprocess.run(..., timeout=...)`，无 `Popen` / `start_new_session` / `killpg`；`sh -c "cmd &"` 一类孙进程在超时后残留（`:273` 分支只返回超时字符串）。test_terminal.py:287 只断言输出含「超时」，不检查孙进程存活性。
+  - **已修（2026-12-02，循环第七轮）**：改 `Popen` + `communicate(timeout)`，POSIX 用 `start_new_session=True` +
+    超时 `os.killpg(..., SIGKILL)` 整组杀；Windows 退化为 `proc.kill()`（已知限制，按拍板只做 POSIX 用例）。
+    `tests/test_terminal.py::test_run_command_timeout_kills_grandchildren` 用 `sh -c 'sleep 2; touch marker'` 验证孙进程不残留。
 - **M8 `_spawn_step` 缺 try/finally 兜底**：`src/facta/tools/spawn.py:330–342`，先 `board.update_step(step_id,"in_progress")` 再调 `spawn_subagent`；后者抛非预期异常（非返回 RunResult.FAILED 的路径）时步骤永久停在 in_progress，只能靠 finish_plan 的悬空检查兜住。test_spawn_step.py 无该用例。
 - **M9 sandbox 的 .env 遮蔽是 wrap 时枚举**：`src/facta/tools/sandbox.py:178–192` 用 `root.glob(".env*") + root.rglob(".env")` 生成遮蔽清单，命令执行期间新建的 .env 不在围栏内（docstring 亦自述）。
 - **M10 `write_note` 不建父目录**：`src/facta/tools/notes.py` 约 265 行，`path.write_text` 前无 `mkdir(parents=True)`，notes_dir 不存在时只能返回「写入失败」，首次在空工作区使用时无法建库。
