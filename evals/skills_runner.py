@@ -201,14 +201,21 @@ def evaluate(
     results_dir: Path | None = None,
     learned_dir: Path | None = None,
     ledger: UsageLedger | None = None,
+    only: str | None = None,
 ) -> dict:
     """跑全量用例并产出绑定结果（Spec §3.1 / T4–T5）。
 
     pass 只由硬断言 + 证据锚点决定；judge 只能追加失败（score=0），不能翻案。
     results_dir 给定时落一份脱敏结果 JSON（<digest8>-<model>-<ts>.json）。
+    only 指定时只跑该用例 id（README 里承诺的 `--case` 开关）。
     """
     spec = load_skill(skill_path)
     cases = load_cases(cases_path, spec)
+    if only is not None:
+        picked = [c for c in cases if c["id"] == only]
+        if not picked:
+            raise ValueError(f"用例不存在：{only}（现有：{[c['id'] for c in cases]}）")
+        cases = picked
     digest = skill_digest(skill_path)
     ts = datetime.now(UTC).isoformat(timespec="seconds")
     doc: dict = {
@@ -293,6 +300,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo-root", type=Path, default=Path.cwd(), help="技能 registry 锚点")
     parser.add_argument("--results", type=Path, default=None,
                         help="结果落盘目录（缺省 evals/skills/<name>/results/）")
+    parser.add_argument("--case", default=None,
+                        help="只跑指定用例 id（README §2 的单例复跑开关）")
     args = parser.parse_args(argv)
 
     # .env 先行（与 frozen_eval/server 入口同款）：API key 在 .env 里，
@@ -326,6 +335,7 @@ def main(argv: list[str] | None = None) -> int:
         llm=llm, registry=registry,
         results_dir=results_dir,
         ledger=ledger,
+        only=args.case,
     )
     for case in doc["cases"]:
         mark = "PASS" if case["pass"] else "FAIL"

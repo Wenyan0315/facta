@@ -269,6 +269,28 @@ def test_review_pilot_generic_answer_fails():
     assert doc["cases"][0]["pass"] is False   # 泛泛而谈不算指出问题
 
 
+# ---------- T11：--case 单例复跑（README §2 承诺的开关） ----------
+
+
+def test_single_case_run_filters_and_rejects_unknown_id(tmp_path):
+    from facta.skills import load_skill
+
+    cases = load_cases(PLANNER_CASES, load_skill(PLANNER_SKILL))
+    first = cases[0]["id"]
+    llm = ScriptedLLM([Message(role="assistant", content=_PLANNER_COMPLIANT[first])])
+    doc = evaluate(
+        PLANNER_SKILL, PLANNER_CASES, provider="fake", model="scripted",
+        llm=llm, registry=ToolRegistry(), only=first,
+    )
+    assert [c["id"] for c in doc["cases"]] == [first]
+
+    with pytest.raises(ValueError, match="用例不存在"):
+        evaluate(
+            PLANNER_SKILL, PLANNER_CASES, provider="fake", model="scripted",
+            llm=ScriptedLLM([]), registry=ToolRegistry(), only="planner-missing",
+        )
+
+
 def test_cli_exit_code_semantics(tmp_path):
     """退出码：全过 0，有硬断言失败 1（T7）。mock 回复以 [mock] 开头。"""
     _write_skill(tmp_path)
