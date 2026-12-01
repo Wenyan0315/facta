@@ -3,6 +3,10 @@
 // 首层只回答四个问题：主 Agent 要做什么、拆成了哪些分工、每项进展如何、结果是什么。
 // Run / operation / attempt 等排障信息仍完整保留，但收进每项的「技术详情」。
 // 操作契约不变：resume/retry 携带 expected_attempt（CAS）+ operation_id（幂等键）。
+//
+// 渐进披露（复审 §6.2）：默认只占一行摘要，用户主动展开才拉取并展示完整分工；
+// 没有子任务时收敛为一行「由主 Agent 独立处理」，不留大型空协作面板。
+// 手机端（复审 §6.3）：每张子任务卡单独展开、互不影响，桌面维持全部展开。
 import { useEffect, useState } from "preact/hooks";
 import { fetchSubtasks, resumeSubtask, retrySubtask } from "./api.js";
 
@@ -32,6 +36,8 @@ const PARENT_STATUS_ZH = {
   failed: "主任务未完成",
   cancelled: "主任务已取消",
 };
+// 手机断点与 style.css 的 700px 任务页断点一致
+const MOBILE_QUERY = "(max-width: 700px)";
 
 const shortId = (id) => (id ? String(id).slice(0, 8) : "—");
 const displayValue = (value) => {
@@ -74,23 +80,54 @@ function groupBatches(items) {
   return [...groups.entries()];
 }
 
-function collaborationSummary(items) {
-  const count = (status) => items.filter((rec) => rec.status === status).length;
-  const completed = count("completed");
-  const running = count("running");
-  const queued = count("queued");
-  const attention = count("failed") + count("interrupted");
-  const cancelled = count("cancelled");
+// 摘要只陈述计数，不复制任务书或错误详情（完整内容展开后再拉）。
+function countsSummary({ total = 0, completed = 0, running = 0, queued = 0, attention = 0, cancelled = 0, runningOrdinal = null }) {
   const parts = [];
   if (completed) parts.push(`${completed} 个已完成`);
-  const runningItems = items.filter((rec) => rec.status === "running");
   if (running) {
-    parts.push(runningItems.length === 1 ? `正在处理 #${runningItems[0].ordinal}` : `${running} 个执行中`);
+    parts.push(running === 1 && runningOrdinal != null ? `正在处理 #${runningOrdinal}` : `${running} 个执行中`);
   }
   if (queued) parts.push(`${queued} 个等待开始`);
   if (attention) parts.push(`${attention} 个需要处理`);
   if (cancelled) parts.push(`${cancelled} 个已取消`);
-  return `主 Agent 将任务拆成 ${items.length} 个子任务${parts.length ? `：${parts.join("，")}` : ""}。`;
+  return `主 Agent 将任务拆成 ${total} 个子任务${parts.length ? `：${parts.join("，")}` : ""}。`;
+}
+
+function collaborationSummary(items) {
+  const count = (status) => items.filter((rec) => rec.status === status).length;
+  const runningItems = items.filter((rec) => rec.status === "running");
+  return countsSummary({
+    total: items.length,
+    completed: count("completed"),
+    running: runningItems.length,
+    queued: count("queued"),
+    attention: count("failed") + count("interrupted"),
+    cancelled: count("cancelled"),
+    runningOrdinal: runningItems.length === 1 ? runningItems[0].ordinal : null,
+  });
+}
+
+// 协作区默认收起时的摘要直接取列表已聚合好的计数，避免为一行文案先拉全量分工。
+function summaryFromCounts(summary) {
+  if (!summary?.total) return "由主 Agent 独立处理。";
+  return countsSummary(summary);
+}
+
+// 手机端才启用「一次展开一个子任务」；桌面端继续完整展示（复审 §6.3）。
+function useMobileLayout() {
+  const [mobile, setMobile] = useState(() => (
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(MOBILE_QUERY).matches
+      : false
+  ));
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return undefined;
+    const query = window.matchMedia(MOBILE_QUERY);
+    const onChange = (event) => setMobile(event.matches);
+    query.addEventListener?.("change", onChange);
+    return () => query.removeEventListener?.("change", onChange);
+  }, []);
+  return mobile;
 }
 
 function AgentMark() {
@@ -152,22 +189,27 @@ function TechnicalDetails({ rec }) {
   );
 }
 
-function SubtaskCard({ rec, busy, onAct }) {
+function SubtaskCard({ rec, busy, onAct, collapsible }) {
   const action = actionFor(rec);
   const pending = recoveryPending(rec);
   const error = rec.error?.message || rec.error?.code || "执行失败，但没有返回错误详情。";
-  return (
-    <article class="agent-card" data-testid="subtask-card" data-status={rec.status}>
-      <div class="agent-card__head">
-        <div class="agent-card__identity">
-          <span class="agent-card__number">{String(rec.ordinal ?? "—").padStart(2, "0")}</span>
-          <span>子 Agent #{rec.ordinal ?? "—"}</span>
-        </div>
-        <span class={`task-badge ${STATUS_CLS[rec.status] || "pending"}`}>
-          {STATUS_ZH[rec.status] || rec.status || "未知状态"}
-        </span>
-      </div>
+  // 手机端失败 / 中断项默认展开：异常优先，别让用户再点一次才看到原因。
+  const [open, setOpen] = useState(() => rec.status === "failed" || rec.status === "interrupted");
 
+  const head = (
+    <>
+      <div class="agent-card__identity">
+        <span class="agent-card__number">{String(rec.ordinal ?? "—").padStart(2, "0")}</span>
+        <span>子 Agent #{rec.ordinal ?? "—"}</span>
+      </div>
+      <span class={`task-badge ${STATUS_CLS[rec.status] || "pending"}`}>
+        {STATUS_ZH[rec.status] || rec.status || "未知状态"}
+      </span>
+    </>
+  );
+
+  const body = (
+    <>
       <div class="agent-card__assignment">
         <span class="agent-card__label">负责事项</span>
         <p>{rec.task_text || "未记录任务书"}</p>
@@ -215,15 +257,49 @@ function SubtaskCard({ rec, busy, onAct }) {
       ) : null}
 
       <TechnicalDetails rec={rec} />
+    </>
+  );
+
+  if (!collapsible) {
+    return (
+      <article class="agent-card" data-testid="subtask-card" data-status={rec.status}>
+        <div class="agent-card__head">{head}</div>
+        {body}
+      </article>
+    );
+  }
+
+  const bodyId = `subtask-body-${rec.subtask_id}`;
+  return (
+    <article class={`agent-card agent-card--collapsible${open ? " is-open" : ""}`}
+      data-testid="subtask-card" data-status={rec.status}>
+      <button
+        type="button"
+        class="agent-card__head agent-card__head--toggle"
+        aria-expanded={open}
+        aria-controls={bodyId}
+        data-testid="subtask-toggle"
+        onClick={() => setOpen(!open)}
+      >
+        {head}
+        <span class="task-caret" aria-hidden="true">{open ? "▾" : "▸"}</span>
+      </button>
+      {open ? (
+        <div class="agent-card__body" id={bodyId} data-testid="subtask-body">{body}</div>
+      ) : (
+        <p class="agent-card__peek">{rec.task_text || "未记录任务书"}</p>
+      )}
     </article>
   );
 }
 
-export default function SubtaskPanel({ taskId, goal, parentStatus, updatedAt, onChanged }) {
+export default function SubtaskPanel({ taskId, goal, parentStatus, updatedAt, summary = null, onChanged }) {
   const [items, setItems] = useState(null);
+  const [expanded, setExpanded] = useState(false);
   const [busyId, setBusyId] = useState(null);
   const [err, setErr] = useState(null);
   const [note, setNote] = useState(null);
+  const mobile = useMobileLayout();
 
   const load = async () => {
     try {
@@ -237,8 +313,13 @@ export default function SubtaskPanel({ taskId, goal, parentStatus, updatedAt, on
 
   useEffect(() => {
     setNote(null);
-    load();
   }, [taskId, updatedAt]);
+
+  // 默认收起时不拉全量分工；用户展开后再按需加载（复审 §6.2）。
+  useEffect(() => {
+    if (expanded) load();
+    // 依赖只放真实数据键：load 每次渲染都是新函数，不能进依赖数组。
+  }, [taskId, updatedAt, expanded]);
 
   const act = async (rec, kind) => {
     setBusyId(rec.subtask_id);
@@ -259,72 +340,99 @@ export default function SubtaskPanel({ taskId, goal, parentStatus, updatedAt, on
   };
 
   const batches = groupBatches(items || []);
+  const collapsedSummary = items ? collaborationSummary(items) : summaryFromCounts(summary);
+
+  // 无子任务：收敛为一行，不保留大型空协作面板（复审 §6.2）。
+  if (summary?.total === 0) {
+    return (
+      <section class="agent-collab agent-collab--solo" data-testid="subtask-panel" aria-label="Agent 协作视图">
+        <p data-testid="subtask-empty">由主 Agent 独立处理</p>
+      </section>
+    );
+  }
+
   return (
     <section class="agent-collab" data-testid="subtask-panel" aria-label="Agent 协作视图">
-      <div class="agent-collab__header">
-        <div>
-          <h3>Agent 协作</h3>
-          <p>看清主 Agent 如何分工，以及每个子 Agent 带回了什么结果。</p>
-        </div>
-        {items?.length ? <span class="agent-collab__count">{items.length} 项分工</span> : null}
-      </div>
+      <button
+        type="button"
+        class="agent-collab__toggle"
+        aria-expanded={expanded}
+        aria-controls={`agent-collab-body-${taskId}`}
+        data-testid="collab-toggle"
+        onClick={() => setExpanded(!expanded)}
+      >
+        <span class="agent-collab__toggle-main">
+          <strong>Agent 协作</strong>
+          <span data-testid="collaboration-summary">{collapsedSummary}</span>
+        </span>
+        {summary?.total ? <span class="agent-collab__count">{summary.total} 项分工</span> : null}
+        <span class="task-caret" aria-hidden="true">{expanded ? "▾" : "▸"}</span>
+      </button>
 
-      {err ? <div class="tp-err" role="alert">{err}</div> : null}
-      {note ? <div class="agent-collab__notice" role="status" data-testid="subtask-note">{note}</div> : null}
+      {expanded ? (
+        <div class="agent-collab__body" id={`agent-collab-body-${taskId}`}>
+          {err ? <div class="tp-err" role="alert">{err}</div> : null}
+          {note ? <div class="agent-collab__notice" role="status" data-testid="subtask-note">{note}</div> : null}
 
-      <MainAgent goal={goal} status={parentStatus} empty={!items?.length} />
+          <MainAgent goal={goal} status={parentStatus} empty={!items?.length} />
 
-      {items === null ? (
-        <div class="agent-loading" role="status">正在读取分工与执行状态…</div>
-      ) : items.length === 0 ? (
-        <div class="agent-empty" data-testid="subtask-empty">
-          <div class="agent-empty__connector" aria-hidden="true" />
-          <strong>当前由主 Agent 独立处理</strong>
-          <p>拆分协作后，这里会显示每个子 Agent 的分工、进度和交付结果。</p>
-        </div>
-      ) : (
-        <>
-          <div class="agent-collab__summary" data-testid="collaboration-summary">
-            {collaborationSummary(items)}
-          </div>
-          <div class="agent-delegate" aria-hidden="true">
-            <span>拆解任务 · 分派给子 Agent</span>
-          </div>
-          <div class="agent-batches">
-            {batches.map(([batchId, records], batchIndex) => {
-              const readOnly = records.filter((rec) => rec.read_only).length;
-              return (
-                <section class="agent-batch" key={batchId} aria-label={`第 ${batchIndex + 1} 批并行分工`}>
-                  <div class="agent-batch__header">
-                    <div>
-                      <span class="agent-batch__kicker">第 {batchIndex + 1} 批</span>
-                      <h4>并行分工</h4>
-                    </div>
-                    <span>{records.length} 项子任务{readOnly ? ` · ${readOnly} 项只读` : ""}</span>
-                  </div>
-                  <div class={`agent-batch__grid ${records.length === 1 ? "is-single" : ""}`}>
-                    {records.map((rec) => (
-                      <div class="agent-branch" key={rec.subtask_id}>
-                        <SubtaskCard rec={rec} busy={busyId === rec.subtask_id} onAct={act} />
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              );
-            })}
-          </div>
-          <div class="agent-return">
-            <span class="agent-return__line" aria-hidden="true" />
-            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false">
-              <path d="M10 16V4m0 0L5 9m5-5 5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-            <div>
-              <strong>结果返回主 Agent</strong>
-              <span>汇总各项交付，决定继续、补充分工或结束任务。</span>
+          {items === null ? (
+            <div class="agent-loading" role="status">正在读取分工与执行状态…</div>
+          ) : items.length === 0 ? (
+            <div class="agent-empty" data-testid="subtask-empty">
+              <strong>当前由主 Agent 独立处理</strong>
+              <p>拆分协作后，这里会显示每个子 Agent 的分工、进度和交付结果。</p>
             </div>
-          </div>
-        </>
-      )}
+          ) : (
+            <>
+              <div class="agent-collab__summary">
+                {collaborationSummary(items)}
+              </div>
+              <div class="agent-delegate" aria-hidden="true">
+                <span>拆解任务 · 分派给子 Agent</span>
+              </div>
+              <div class="agent-batches">
+                {batches.map(([batchId, records], batchIndex) => {
+                  const readOnly = records.filter((rec) => rec.read_only).length;
+                  return (
+                    <section class="agent-batch" key={batchId} aria-label={`第 ${batchIndex + 1} 批并行分工`}>
+                      <div class="agent-batch__header">
+                        <div>
+                          <span class="agent-batch__kicker">第 {batchIndex + 1} 批</span>
+                          <h4>并行分工</h4>
+                        </div>
+                        <span>{records.length} 项子任务{readOnly ? ` · ${readOnly} 项只读` : ""}</span>
+                      </div>
+                      <div class={`agent-batch__grid ${records.length === 1 ? "is-single" : ""}`}>
+                        {records.map((rec) => (
+                          <div class="agent-branch" key={rec.subtask_id}>
+                            <SubtaskCard
+                              rec={rec}
+                              busy={busyId === rec.subtask_id}
+                              onAct={act}
+                              collapsible={mobile}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  );
+                })}
+              </div>
+              <div class="agent-return">
+                <span class="agent-return__line" aria-hidden="true" />
+                <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false">
+                  <path d="M10 16V4m0 0L5 9m5-5 5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <div>
+                  <strong>结果返回主 Agent</strong>
+                  <span>汇总各项交付，决定继续、补充分工或结束任务。</span>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      ) : null}
     </section>
   );
 }

@@ -567,6 +567,19 @@ body {
   border: 1px solid #dbe3ec; border-radius: 999px; font-size: 12px;
 }
 .agent-collab__summary { margin: 16px auto 0; max-width: 680px; color: #334155; font-size: 13px; line-height: 1.7; text-align: center; }
+/* 渐进披露（复审 §6.2）：默认一行摘要，展开后才出现完整分工。 */
+.agent-collab--solo { padding: 14px 16px; }
+.agent-collab--solo p { margin: 0; color: #475569; font-size: 12px; line-height: 1.6; }
+.agent-collab__toggle {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px;
+  padding: 0; color: inherit; background: transparent; border: 0;
+  font: inherit; text-align: left; cursor: pointer;
+}
+.agent-collab__toggle-main { display: flex; flex: 1; flex-direction: column; gap: 3px; min-width: 0; }
+.agent-collab__toggle-main strong { color: var(--text); font-size: 15px; line-height: 1.4; }
+.agent-collab__toggle-main > span { color: #64748b; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.agent-collab__toggle .task-caret { flex: none; color: #64748b; }
+.agent-collab__body { margin-top: 12px; }
 .agent-collab__notice {
   margin-top: 12px; padding: 10px 12px; color: #1e40af; background: #eff6ff;
   border: 1px solid #bfdbfe; border-radius: 8px; font-size: 13px; line-height: 1.6;
@@ -610,6 +623,17 @@ body {
 .agent-card[data-status="failed"], .agent-card[data-status="interrupted"] { border-color: #fecaca; }
 .agent-card[data-status="completed"] { border-color: #bbf7d0; }
 .agent-card__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+/* 手机端每张子任务卡单独展开（复审 §6.3）：头行变成真实按钮，桌面端不受影响。 */
+.agent-card__head--toggle {
+  width: 100%; min-height: 44px; padding: 0; color: inherit; background: transparent;
+  border: 0; font: inherit; text-align: left; cursor: pointer;
+}
+.agent-card__head--toggle:focus-visible { outline: 3px solid rgba(47, 111, 237, 0.3); outline-offset: 2px; border-radius: 6px; }
+.agent-card__peek {
+  margin: 8px 0 0; color: #64748b; font-size: 12px; line-height: 1.5;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.agent-card__body { min-width: 0; }
 .agent-card__identity { display: flex; align-items: center; gap: 8px; color: #475569; font-size: 12px; font-weight: 650; }
 .agent-card__number {
   display: grid; place-items: center; width: 28px; height: 28px; color: #334155;

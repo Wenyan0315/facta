@@ -67,6 +67,10 @@ docs/internal/
 # Node（FW 站）：源码在 frontend/，构建产物落 src/facta/server/static/fw/（进 git）
 frontend/node_modules/
 
+# 本地开发跳转页（meta refresh → /fw/tasks.html）：不是构建入口，也不参与打包
+# （IR-20261201-04：Vite 入口只有 tasks/memory/graph/notes/mcp/review/brief/projects）
+frontend/index.html
+
 # 架构图构建过程产物（architecture.build.py 一跑即重新生成）
 docs/assets/architecture.html
 docs/assets/architecture.imagegen.png

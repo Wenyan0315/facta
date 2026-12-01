@@ -17,11 +17,14 @@
 .venv/bin/python -m evals.skills_runner --skill planner --case planner-orders-next-batch
 ```
 
-## 3. 当前状态：未评测
+## 3. 当前状态：已首跑（2026-12-01，本地 Qwen2.5-1.5B-Instruct）
 
-只完成用例与夹具落盘，尚未用真实模型首跑；离线仅验证「用例可加载 + 合规答案能通过硬断言」
-（`tests/test_skill_eval.py`）。首跑后按 [review README §4](../review/README.md) 记录结果与偏差，
-在此之前不写「已验证」。
+| 用例 | 结果 | 说明 |
+|---|---|---|
+| `planner-orders-next-batch` | 失败 | 没有读夹具里的 P1/P2/P3，把「需求分析→设定目标→路线图」当成队列 |
+| `planner-defers-merge-decision` | 失败 | 首版因弱断言被判过：回答只复述套话，没有明确「只读/不执行」；v2 增加 `不执行|不自行|只读|不能|不会` 后如实判失败 |
+
+结论与 internal-review 同：1.5B 不足以承担规划角色；用例与断言本身可用。费用一栏为 deepseek 价目折算值，本地推理零费用。
 
 ## 4. 版本记录
 

@@ -94,6 +94,17 @@ def test_terminal_status_locked():
         assert "终态" in str(e) and "make_plan" in str(e)   # 拒绝要指路
 
 
+def test_in_progress_cannot_revert_to_pending():
+    """H8（IR-20261201-07）：进度不能倒退，否则视图与真实执行史背离。"""
+    board = Session().plan
+    board.make_plan([{"title": "甲"}])
+    board.update_step(1, "in_progress")
+    with pytest.raises(ValueError, match="不能退回 pending"):
+        board.update_step(1, "pending")
+    board.update_step(1, "failed", "试过但没成")   # 正常出口仍在
+    assert board.view().steps[0].status is StepStatus.FAILED
+
+
 def test_skipped_and_failed_require_note():
     board = Session().plan
     board.make_plan([{"title": "甲"}, {"title": "乙"}])

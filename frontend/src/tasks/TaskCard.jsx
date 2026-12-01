@@ -243,6 +243,15 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
   const hasMergeState = mergeStatus !== "none" || cleanupFailed || (task.worktree && canSettle);
   const acceptance = acceptanceChip(task);
   const needsAcceptance = awaitingAcceptance(task);
+  // 动态详情（复审 §6.1）：没有交付数据就不渲染「验收与产物」，没有 Run 就不渲染
+  // 「运行记录」——避免整页都是可折叠区块、点开却是空的。空事实仍由上面的
+  // 「其他状态」一行如实说明（无检查记录 / 未设置验收）。
+  const hasDelivery = Boolean(
+    task.acceptance
+    || (Array.isArray(task.acceptance_results) && task.acceptance_results.length)
+    || task.worktree,
+  );
+  const hasRuns = myRuns.length > 0;
   // 详情四态只默认展示「需要关注」的事实；完成/未设置/未合入收进一行次要文案，
   // 避免每次打开任务都铺一块同权重的大网格（简单模式 Spec §4）。
   const stateChips = [];
@@ -278,7 +287,7 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
   const execMode = task.exec_mode
     || (task.worktree ? "sandbox" : task.repo_root || task.skill ? "direct" : "default");
   const primaryLabel = waitingApproval ? "去确认"
-    : task.status === "done" ? "查看任务"
+    : task.status === "done" ? "查看结果"
       : task.status === "failed" ? "查看问题"
         : needsAcceptance ? "核对交付"
           : resumable ? "继续处理"
@@ -415,7 +424,8 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
             </section>
           ) : null}
 
-          <details class="task-detail-section" open={TERMINAL.includes(task.status) || needsAcceptance || acceptance.cls === "failed"}>
+          {hasDelivery ? (
+          <details class="task-detail-section" data-testid="task-detail-delivery" open={TERMINAL.includes(task.status) || needsAcceptance || acceptance.cls === "failed"}>
             <summary>
               <span><strong>验收与产物</strong><small>检查交付依据、沙箱改动与合入状态</small></span>
               <span class={`task-badge ${acceptance.cls}`}>{acceptance.label}</span>
@@ -456,22 +466,24 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
               ) : null}
             </div>
           </details>
+          ) : null}
 
           <SubtaskPanel
             taskId={task.task_id}
             goal={task.goal}
             parentStatus={task.status}
+            summary={subtaskSummary}
             updatedAt={`${task.updated_at}-${subtaskSummary?.updated_at || 0}`}
             onChanged={onChanged}
           />
 
-          <details class="task-detail-section">
+          {hasRuns ? (
+          <details class="task-detail-section" data-testid="task-detail-runs">
             <summary>
               <span><strong>运行记录</strong><small>查看主 Agent 的 Run、计划与过程事件</small></span>
               <span>{myRuns.length} 条</span>
             </summary>
             <div class="task-detail-section__body">
-              {myRuns.length === 0 ? <p class="task-section-empty">尚无 Run，任务可能在排队，或创建于旧服务进程。</p> : null}
               {myRuns.map((run) => (
                 <div class="tp-run" key={run.run_id}>
                   <button class="task-run-head" onClick={() => setOpenRun(openRun === run.run_id ? null : run.run_id)}>
@@ -485,6 +497,7 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
               ))}
             </div>
           </details>
+          ) : null}
 
           <details class="task-detail-section">
             <summary>
