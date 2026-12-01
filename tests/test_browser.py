@@ -745,11 +745,15 @@ def test_steer_panel_collapsed_until_expanded(task_server, browser):
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
-def test_acceptance_rows_put_failed_outcomes_first(task_server, browser):
-    """验收明细失败项置顶、通过项在后；同档保持契约原 ordinal 顺序（稳定排序）。"""
+def test_acceptance_rows_follow_server_order(task_server, browser):
+    """验收明细按服务端返回顺序渲染，前端不再重排（IR-20261201-15）。
+
+    顺序的唯一真值源是服务端：契约 items 与 acceptance_results 都按 ordinal 返回，
+    界面顺序 = API 顺序，后续导出/分享不会出现两套顺序。
+    """
     base, repo = task_server
     task_id = _seed_task(
-        repo.parent, "验收失败项排序",
+        repo.parent, "验收顺序以服务端为准",
         acceptance={
             "items": [
                 {"id": "AC1", "statement": "第一条", "required": True, "evidence": {"kind": "human"}},
@@ -771,11 +775,45 @@ def test_acceptance_rows_put_failed_outcomes_first(task_server, browser):
     rows.first.wait_for()
     assert rows.count() == 3
     statuses = [rows.nth(index).get_attribute("data-status") for index in range(3)]
-    assert statuses == ["failed", "passed", "passed"]
-    # 失败状态不只靠颜色：徽章必须有「失败」文字，读屏同样可读
-    assert "失败" in rows.nth(0).inner_text()
-    # 同档通过项保持原有先后（AC1 仍在 AC3 前）
-    assert "AC1" in rows.nth(1).inner_text() and "AC3" in rows.nth(2).inner_text()
+    # 服务端按契约 ordinal 返回：AC1 / AC2 / AC3，失败项不前置
+    assert statuses == ["passed", "failed", "passed"]
+    assert "AC1" in rows.nth(0).inner_text()
+    assert "AC2" in rows.nth(1).inner_text() and "失败" in rows.nth(1).inner_text()
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_blocked_reason_and_action_error_share_one_hint(task_server, browser):
+    """冲突/失败时只有一处红色提示（IR-20261201-16）。
+
+    blocked_reason（服务端、带位置）与本次操作错误不同时并列两条红字；
+    合并后仍保留服务端那条，操作错误进同一块的括号里。
+    """
+    base, repo = task_server
+    task_id = _seed_task(
+        repo.parent, "单一红色提示",
+        status="waiting-steer",
+        blocked_reason="归属冲突：现场保留待人工裁决",
+    )
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={task_id}")
+    hint = page.get_by_test_id("task-red-hint")
+    hint.wait_for()
+    assert "归属冲突" in hint.inner_text()
+
+    # 制造一次操作错误：该快照没有会话，点「补充说明并继续」会失败（404）
+    page.get_by_test_id("steer-toggle").click()
+    page.get_by_test_id("task-instruction").fill("继续处理")
+    page.get_by_role("button", name="补充说明并继续").click()
+    page.wait_for_function(
+        "() => (document.querySelector('[data-testid=task-red-hint]')?.textContent || '').includes('本次操作')"
+    )
+    assert page.locator('[data-testid="task-red-hint"]').count() == 1
+    card = page.locator(f'[data-testid="task-card"][data-task-id="{task_id}"]')
+    assert card.locator('[role="alert"]').count() == 1
+    text = page.get_by_test_id("task-red-hint").inner_text()
+    assert "归属冲突" in text and "本次操作" in text
     page.close()
 
 

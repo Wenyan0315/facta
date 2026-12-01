@@ -33,23 +33,9 @@ const KIND_ZH = {
   human: "人工",
 };
 
-// 复审第二批：验收明细里失败 / 未通过的判据排在前面，通过项在后；
-// 同档保持契约里原有的判据顺序（稳定排序）。只调整展示顺序，不改后端返回。
-const ROW_RANK = { failed: 0, insufficient_evidence: 1, not_run: 1 };
-
-function sortByOutcome(items, byId) {
-  return items
-    .map((item, index) => ({ item, index }))
-    .sort((left, right) => {
-      const rank = (entry) => {
-        const status = byId.get(entry.item.id)?.status;
-        if (status === "passed") return 3;
-        return ROW_RANK[status] ?? 2;
-      };
-      return rank(left) - rank(right) || left.index - right.index;
-    })
-    .map((entry) => entry.item);
-}
+// IR-20261201-15：顺序以服务端为唯一真值源——契约 `items` 与
+// `acceptance_results` 都由服务端按契约 ordinal 返回，前端按返回顺序逐条渲染，
+// 不再在展示层重排（只有一套顺序，API 读数与界面读数一致，导出也不会分叉）。
 
 // 验收结论（三态分列里的「验收结果」）：只读 outcome_evidence，不自行推导
 export function acceptanceChip(task) {
@@ -79,7 +65,6 @@ export default function AcceptancePanel({ task, onChanged }) {
   const results = Array.isArray(task.acceptance_results) ? task.acceptance_results : [];
   const items = contract?.items || [];
   const byId = new Map(results.map((r) => [r.criterion_id, r]));
-  const orderedItems = sortByOutcome(items, byId);
   const chip = acceptanceChip(task);
   const pending = chip.label === "未完成";
   const awaiting = awaitingAcceptance(task);
@@ -139,7 +124,7 @@ export default function AcceptancePanel({ task, onChanged }) {
 
       {error ? <p class="tp-err" role="alert">{error}</p> : null}
       {showRows
-        ? orderedItems.map((item) => {
+        ? items.map((item) => {
             const row = byId.get(item.id) || {};
             const status = row.status;
             const canDecide = awaiting && item.evidence?.kind === "human" && status && status !== "passed";
