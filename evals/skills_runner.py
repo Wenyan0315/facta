@@ -251,6 +251,7 @@ def evaluate(
             "answer": run["answer"][:2000],
             "tokens_in": usage.get("tokens_in", 0),
             "tokens_out": usage.get("tokens_out", 0),
+            "llm_calls": usage.get("llm_calls", 0),
             "cost": usage.get("llm_cost", 0.0),
             "latency_s": run["latency_s"],
             "interventions": 0,
@@ -339,7 +340,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     for case in doc["cases"]:
         mark = "PASS" if case["pass"] else "FAIL"
-        print(f"[{mark}] {case['id']}  latency={case['latency_s']}s cost={case['cost']:.4f}")
+        print(
+            f"[{mark}] {case['id']}  latency={case['latency_s']}s calls={case['llm_calls']}"
+            f" tokens_in={case['tokens_in']} tokens_out={case['tokens_out']} cost={case['cost']:.4f}"
+        )
         for check in case["hard"]:
             if not check["ok"]:
                 print(f"    硬断言未过：{check['assertion']}")
