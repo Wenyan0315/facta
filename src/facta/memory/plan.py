@@ -192,6 +192,13 @@ class PlanState:
             raise ValueError(
                 f"步骤 #{step_id} 已是终态 {old.status.value}，不可再改；计划有变请走 make_plan 修订"
             )
+        # H8（IR-20261201-07）：只允许 pending → in_progress → 终态。
+        # 缺这条时 in_progress 可退回 pending，进度视图会倒退，掌舵判断失真。
+        if old.status is StepStatus.IN_PROGRESS and new is StepStatus.PENDING:
+            raise ValueError(
+                f"步骤 #{step_id} 已开始（in_progress），不能退回 pending；"
+                "没做成请记 failed 并写明原因"
+            )
         if new.is_terminal and not note.strip():
             raise ValueError(f"终态 {new.value} 必须带 note（结果/跳过理由/失败原因）")
 
