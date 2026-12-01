@@ -136,6 +136,19 @@ def test_finish_rejects_dangling_steps_then_archives():
     assert board.view() is None   # 无活跃 → 投影不注入
 
 
+def test_finish_rejects_empty_summary():
+    """巡检 M5：收官总结为空/纯空白时拒绝，计划留在 active（声明要入史）。"""
+    board = Session().plan
+    board.make_plan([{"title": "甲"}])
+    board.update_step(1, "done", "好")
+    for empty in ("", "   "):
+        with pytest.raises(ValueError, match="收官总结不能为空"):
+            board.finish_plan(empty)
+    assert board.active is not None
+    board.finish_plan("甲完成")
+    assert board.active is None
+
+
 def test_make_plan_after_finish_starts_fresh_create():
     board = Session().plan
     board.make_plan([{"title": "甲"}])

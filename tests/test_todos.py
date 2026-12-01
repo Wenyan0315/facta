@@ -113,6 +113,18 @@ def test_update_text_keeps_status(tmp_path):
     assert store.update_text(99, "x") is None
 
 
+def test_empty_text_rejected_on_add_and_update(tmp_path):
+    """巡检 M6：空/纯空白内容不得写入，已有条目不被改成空文本。"""
+    store = _store(tmp_path)
+    t = store.add("原文本")
+    for empty in ("", "   "):
+        with pytest.raises(ValueError, match="待办内容不能为空"):
+            store.add(empty)
+        with pytest.raises(ValueError, match="待办内容不能为空"):
+            store.update_text(t.id, empty)
+    assert [x.text for x in _store(tmp_path).list()] == ["原文本"]   # 落盘未变
+
+
 def test_list_filters_pending(tmp_path):
     store = _store(tmp_path)
     store.add("没做的")

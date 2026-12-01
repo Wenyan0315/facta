@@ -85,8 +85,15 @@
 
 ### memory
 - **M4 `PlanState.create` 可重复创建**：`src/facta/memory/plan.py` 约 135 行，事件史会出现多个 `plan.created`，`view()` 每次遇到 created 整体覆盖旧步骤；board 层挡住了实际路径，但 PlanState 作为公开单元缺校验。
+  - **登记为已知限制（2026-12-02，拍板）**：唯一变更入口 `PlanBoard.make_plan` 只在 `active is None` 时新建 `PlanState` 再 `create`，
+    同一 state 上不存在第二次 `create` 的生产路径。按「理论风险不加复杂度」不加校验，`PlanState.create` docstring 已写明。
 - **M5 `PlanState` 无终态闸**：`finish` 后仍可 `revise`/`update_step`（约 202 行）；终态不可改只落在 board 层（active 置 None），状态层未落实；`finish` 也不校验 summary 非空。
+  - **部分已修 + 部分登记（2026-12-02）**：`finish` 空/纯空白 summary 现抛 `ValueError`（可经 `finish_plan` 生产路径触达），
+    `tests/test_plan.py::test_finish_rejects_empty_summary` 覆盖。终态后仍可 revise/update_step 按「board 层收口」登记为已知限制：
+    `finish_plan` 后 `active` 置 None，`update_step` 与 `revise` 都走不到归档 state。
 - **M6 `TodoStore.update_text` 不校验空文本**：`src/facta/memory/todos.py` 约 100 行，空串会写入并落盘；tests/test_todos.py 无空文本用例。
+  - **已修（2026-12-02）**：`add` / `update_text` 共用 `_require_text`，空/纯空白抛 `ValueError`；
+    `tests/test_todos.py::test_empty_text_rejected_on_add_and_update` 覆盖（含落盘未变）。
 
 ### tools
 - **M7 `_run_command` 超时只杀直接子进程**：`src/facta/tools/terminal.py:257–270` 用 `subprocess.run(..., timeout=...)`，无 `Popen` / `start_new_session` / `killpg`；`sh -c "cmd &"` 一类孙进程在超时后残留（`:273` 分支只返回超时字符串）。test_terminal.py:287 只断言输出含「超时」，不检查孙进程存活性。
