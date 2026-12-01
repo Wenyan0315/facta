@@ -804,7 +804,7 @@ body {
 }
 .tc-filters button.is-active { color: #1d2939; background: #fff; box-shadow: 0 1px 3px rgba(16, 24, 40, 0.1); font-weight: 650; }
 .tc-filters button > span { display: grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; color: #b42318; background: #fee4e2; border-radius: 999px; font-size: 9px; }
-.tc-task-list { display: flex; flex-direction: column; gap: 14px; }
+.tc-task-list { display: flex; flex-direction: column; gap: 12px; }
 .tc-first-task, .tc-filter-empty { padding: 28px; color: #667085; background: #fff; border: 1px dashed #d0d5dd; border-radius: 12px; text-align: center; }
 .tc-first-task strong, .tc-filter-empty strong { color: #344054; font-size: 14px; }
 .tc-first-task p { margin: 7px 0 0; font-size: 12px; }
@@ -814,9 +814,10 @@ body {
 
 .task-center .tp-actions { margin-top: 14px; }
 
-/* 任务卡：首层信息密度服务于判断，不再平铺所有数据库字段。 */
+/* 任务卡：首层信息密度服务于判断，不再平铺所有数据库字段。
+   复审 §6.5：内容变轻后纵向留白再收紧一档，组间距统一为 8 / 12 两档。 */
 .task-center .task-item {
-  position: relative; min-width: 0; padding: 18px 20px 16px; overflow: hidden;
+  position: relative; min-width: 0; padding: 16px 20px 14px; overflow: hidden;
   background: #fff; border: 1px solid #e1e6ec; border-radius: 13px;
   box-shadow: 0 2px 5px rgba(16, 24, 40, 0.025);
 }
@@ -834,16 +835,16 @@ body {
 .task-center h1.task-title { margin: 0; font-size: clamp(17px, 2vw, 22px); }
 .task-next { color: #667085; font-size: 11px; font-weight: 400; line-height: 1.55; }
 .task-center .task-caret { flex: none; align-self: center; margin-left: 2px; color: #98a2b3; }
-.task-context { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 12px 0 0; color: #98a2b3; font-size: 10px; }
+.task-context { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 8px 0 0; color: #98a2b3; font-size: 10px; }
 .task-context > i { width: 2px; height: 2px; background: #c4cbd4; border-radius: 50%; }
 .task-context__sandbox { margin-left: auto; padding: 2px 7px; color: #027a48; background: #ecfdf3; border-radius: 999px; }
 .task-context__subtasks { color: #475467; }
 .task-outcomes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 10px; color: #475467; font-size: 12px; }
 .task-outcomes .is-failed { color: #b42318; }
-.task-state-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); gap: 1px; margin-top: 15px; background: #eaecf0; border: 1px solid #eaecf0; border-radius: 9px; overflow: hidden; }
-.task-state-others { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 10px 0 0; color: #667085; font-size: 11px; line-height: 1.6; }
+.task-state-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); gap: 1px; margin-top: 12px; background: #eaecf0; border: 1px solid #eaecf0; border-radius: 9px; overflow: hidden; }
+.task-state-others { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 8px 0 0; color: #667085; font-size: 11px; line-height: 1.6; }
 .task-state-others button { padding: 2px 0; color: #245dcc; background: transparent; border: 0; cursor: pointer; font-size: 11px; }
-.task-state { position: relative; min-width: 0; min-height: 65px; padding: 11px 12px; background: #fff; }
+.task-state { position: relative; min-width: 0; min-height: 58px; padding: 9px 12px; background: #fff; }
 .task-state > span, .task-state > strong { display: block; }
 .task-state > span { color: #98a2b3; font-size: 9px; font-weight: 650; }
 .task-state > strong { margin-top: 6px; color: #475467; font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
@@ -853,27 +854,35 @@ body {
 .task-state > strong.is-waiting-approval, .task-state > strong.is-waiting-steer { color: #b54708; }
 .task-state > button { padding: 4px 0; color: #245dcc; background: transparent; border: 0; cursor: pointer; font-size: 11px; }
 .task-state > small { color: #b42318; font-size: 9px; }
-.task-actions-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+.task-actions-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .task-actions-main .tp-btn-primary { min-width: 92px; min-height: 42px; }
 .task-stop-button { color: #667085; border-color: transparent !important; background: transparent; }
 .task-stop-button:hover:not(:disabled) { color: #b42318; background: #fef3f2; }
 .task-updated { margin-left: auto; color: #98a2b3; font-size: 10px; }
 .task-blocked { padding: 10px 12px; background: #fff7ed; border-radius: 7px; color: #9a3412; }
-.task-checks { margin-top: 10px; }
+.task-checks { margin-top: 8px; }
 
 /* 展开后的分区：用户任务优先，工程排障靠后。 */
-.task-center .task-detail { margin-top: 18px; padding-top: 0; border-top: 1px solid #e4e7ec; }
-.task-steer-panel { margin-top: 16px; padding: 14px; background: #f5f8ff; border: 1px solid #dbe7ff; border-radius: 9px; }
-.task-steer-panel > div:first-child { display: flex; align-items: baseline; gap: 9px; }
-.task-steer-panel strong { color: #344054; font-size: 12px; }
-.task-steer-panel span { color: #667085; font-size: 10px; }
-.task-steer-panel__controls { display: flex; gap: 8px; margin-top: 10px; }
+.task-center .task-detail { margin-top: 12px; padding-top: 0; border-top: 1px solid #e4e7ec; }
+/* 调整方向 / 补充说明：默认一行，展开后才渲染输入区（复审 §6.1）。 */
+.task-steer { margin-top: 12px; background: #f5f8ff; border: 1px solid #dbe7ff; border-radius: 9px; overflow: hidden; }
+.task-steer__toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+  min-height: 40px; padding: 8px 12px; color: inherit; background: transparent; border: 0;
+  cursor: pointer; font: inherit; text-align: left;
+}
+.task-steer__toggle-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 9px; min-width: 0; }
+.task-steer__toggle strong { color: #344054; font-size: 12px; }
+.task-steer__toggle small { color: #667085; font-size: 10px; }
+.task-steer-panel { margin-top: 0; padding: 0 12px 12px; background: transparent; border: 0; }
+.task-steer-panel__label { display: block; color: #667085; font-size: 10px; }
+.task-steer-panel__controls { display: flex; gap: 8px; margin-top: 8px; }
 .task-steer-panel .tp-steer { min-height: 40px; padding: 8px 10px; background: #fff; }
 .task-steer-panel > button { margin-top: 8px; }
-.task-result { margin-top: 14px; padding: 12px; color: #475467; background: #f8fafc; border-radius: 8px; font-size: 12px; }
+.task-result { margin-top: 12px; padding: 12px; color: #475467; background: #f8fafc; border-radius: 8px; font-size: 12px; }
 .task-result p { margin: 7px 0 0; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .task-stop { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 12px; color: #667085; font-size: 11px; }
-.task-detail .agent-collab { margin-top: 16px; box-shadow: none; }
+.task-detail .agent-collab { margin-top: 12px; box-shadow: none; }
 .task-detail-section { margin-top: 12px; background: #fff; border: 1px solid #e1e6ec; border-radius: 10px; }
 .task-detail-section > summary {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 62px;
@@ -921,7 +930,7 @@ body {
   .tc-list-head { align-items: flex-start; flex-direction: column; gap: 10px; }
   .tc-filters { width: 100%; }
   .tc-filters button { flex: 1; justify-content: center; min-height: 40px; padding: 6px; }
-  .task-center .task-item { padding: 15px 14px 14px; border-radius: 11px; }
+  .task-center .task-item { padding: 13px 14px 12px; border-radius: 11px; }
   .task-center .task-head-button {
     display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 8px;
   }
@@ -937,7 +946,8 @@ body {
   .task-actions-main { gap: 6px; }
   .task-actions-main .tp-btn { min-height: 44px; padding: 9px 11px; font-size: 12px; }
   .task-updated { flex-basis: 100%; margin: 3px 0 0; }
-  .task-steer-panel > div:first-child { flex-direction: column; gap: 4px; }
+  .task-steer__toggle { min-height: 44px; }
+  .task-steer__toggle-main { flex-direction: column; gap: 1px; }
   .task-steer-panel__controls { flex-direction: column; }
   .task-steer-panel__controls .tp-steer { flex: 0 1 auto; width: 100%; min-height: 44px; }
   .task-detail-section > summary { padding: 11px; }

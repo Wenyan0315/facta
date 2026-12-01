@@ -178,3 +178,18 @@ ruff、mypy（70 files）、前端构建通过。
 | IR-20261201-13 空 query 不短路（H7） | `knowledge_base.py` 空/空白 query 直接返回空列表 | `test_search_short_circuits_blank_query` |
 
 测试：全量 `pytest` 1256 passed / 7 skipped；Chromium 24 passed；ruff、mypy、前端构建通过。
+
+## 14. 循环第三轮：复审 §6 剩余项与 H9 结案（2026-12-01）
+
+依据 [internal-review-2026-12-01-b.md](reviews/internal-review-2026-12-01-b.md) §6 与
+[plan-2026-12-01-c.md](reviews/plan-2026-12-01-c.md)。
+
+| 条目 | 修复 | 验证 |
+| --- | --- | --- |
+| 复审 §6.1 调整方向按需展开 | 任务详情里的「调整方向 / 补充说明」默认收起为一行（真实 button + `aria-expanded`），展开才渲染表单；输入框标签统一为「说明内容」 | `test_steer_panel_collapsed_until_expanded`（含 390px 无横滚） |
+| 复审 §6.3 失败项排序 | `AcceptancePanel` 展示层稳定排序：失败 → 未运行/证据不足 → 其他 → 通过；不改后端返回 | `test_acceptance_rows_put_failed_outcomes_first` |
+| 复审 §6.5 卡片留白收紧 | 组间距统一收敛到 8/12px 两档，手机卡片 padding 收紧，字号不变 | `test_task_card_vertical_spacing_is_tightened` |
+| H9 会话 create/load 顺序【待证实】 | **不成立，已关闭**：`SessionStore.create` 立即落盘（`memory/store.py:324-331`），`latest()` 只取自已有文件，`load()` 读的是刚写的文件 | 巡检台账已写结案理由，无代码改动 |
+| IR-20261201-14 新克隆无默认入口 | README 增「前端开发」段：说明 `frontend/index.html` 已忽略、构建入口是子页面，`npm run dev` 后访问 `/tasks.html` | 文档 |
+
+测试：全量 `pytest` 1259 passed / 7 skipped；Chromium 27 passed；ruff、mypy（70 files）、前端构建通过。

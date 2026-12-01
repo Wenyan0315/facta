@@ -210,6 +210,24 @@ data/               # 语料与运行时数据（notes/learned.example 入库，
 
 Assembly follows a "single source of truth": CLI, Web and the GitHub bot all build through dependency injection in [orchestrator/assemble.py](src/facta/orchestrator/assemble.py), with conditional assembly (no key → no router; no vector store → no RAG tools).
 
+### 前端开发 / Frontend dev
+
+`frontend/index.html` 只是本机的跳转页（meta refresh → `/fw/tasks.html`），已在 `.gitignore` 中，
+不是构建入口、也不随仓库分发。Vite 构建入口是 `tasks/memory/graph/notes/mcp/review/brief/projects.html`，
+产物落在 `src/facta/server/static/fw/`（入库）。
+
+`frontend/index.html` is only a local redirect page (meta refresh → `/fw/tasks.html`); it is gitignored,
+not a build entry, and not shipped. Vite builds `tasks/memory/graph/notes/mcp/review/brief/projects.html`
+into `src/facta/server/static/fw/` (tracked).
+
+新克隆后跑开发服务器，根路径没有入口页——直接打开子页面即可：
+
+```bash
+cd frontend && npm install && npm run dev     # 然后访问 /tasks.html
+```
+
+On a fresh clone the dev server root has no index page — open a subpage directly (`/tasks.html`).
+
 ---
 
 ## 文档导航 / Documentation
