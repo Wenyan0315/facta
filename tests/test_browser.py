@@ -719,6 +719,97 @@ def test_mobile_subtasks_expand_independently(task_server, browser):
     page.close()
 
 
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_steer_panel_collapsed_until_expanded(task_server, browser):
+    """调整方向 / 补充说明默认收起为一行，真实按钮展开后才渲染输入区（复审 §6.1）。"""
+    base, repo = task_server
+    task_id = _seed_task(repo.parent, "调整方向按需展开", status="waiting-steer")
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={task_id}")
+    toggle = page.locator('[data-testid="steer-toggle"]')
+    toggle.wait_for()
+    assert toggle.get_attribute("aria-expanded") == "false"
+    assert "补充说明" in toggle.inner_text()
+    # 收起态不渲染输入框：整块只有一行标题与说明
+    assert page.get_by_test_id("task-instruction").count() == 0
+
+    toggle.click()
+    assert toggle.get_attribute("aria-expanded") == "true"
+    page.get_by_test_id("task-instruction").wait_for()
+
+    # 390px 展开后仍无横向滚动（输入区与按钮纵向堆叠）。
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_acceptance_rows_put_failed_outcomes_first(task_server, browser):
+    """验收明细失败项置顶、通过项在后；同档保持契约原 ordinal 顺序（稳定排序）。"""
+    base, repo = task_server
+    task_id = _seed_task(
+        repo.parent, "验收失败项排序",
+        acceptance={
+            "items": [
+                {"id": "AC1", "statement": "第一条", "required": True, "evidence": {"kind": "human"}},
+                {"id": "AC2", "statement": "第二条", "required": True, "evidence": {"kind": "human"}},
+                {"id": "AC3", "statement": "第三条", "required": True, "evidence": {"kind": "human"}},
+            ],
+        },
+        acceptance_results=[
+            {"criterion_id": "AC1", "status": "passed", "detail": "通过"},
+            {"criterion_id": "AC2", "status": "failed", "detail": "未通过"},
+            {"criterion_id": "AC3", "status": "passed", "detail": "通过"},
+        ],
+    )
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={task_id}")
+    page.locator('[data-testid="acceptance-toggle"]').click()
+    rows = page.locator('[data-testid="acceptance-row"]')
+    rows.first.wait_for()
+    assert rows.count() == 3
+    statuses = [rows.nth(index).get_attribute("data-status") for index in range(3)]
+    assert statuses == ["failed", "passed", "passed"]
+    # 失败状态不只靠颜色：徽章必须有「失败」文字，读屏同样可读
+    assert "失败" in rows.nth(0).inner_text()
+    # 同档通过项保持原有先后（AC1 仍在 AC3 前）
+    assert "AC1" in rows.nth(1).inner_text() and "AC3" in rows.nth(2).inner_text()
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_card_vertical_spacing_is_tightened(task_server, browser):
+    """卡片纵向留白收紧到 8 / 12 两档，但不压字号与点击目标（复审 §6.5）。"""
+    base, repo = task_server
+    task_id = _seed_task(repo.parent, "卡片留白收紧")
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    card = page.locator(f'[data-testid="task-card"][data-task-id="{task_id}"]')
+    card.wait_for()
+    metrics = card.evaluate("""(el) => {
+      const own = getComputedStyle(el);
+      const context = el.querySelector('.task-context');
+      const actions = el.querySelector('.task-actions-main');
+      return {
+        padTop: parseFloat(own.paddingTop),
+        padBottom: parseFloat(own.paddingBottom),
+        contextTop: context ? parseFloat(getComputedStyle(context).marginTop) : 0,
+        actionsTop: actions ? parseFloat(getComputedStyle(actions).marginTop) : 0,
+        titleSize: parseFloat(getComputedStyle(el.querySelector('.task-title')).fontSize),
+        listGap: parseFloat(getComputedStyle(el.parentElement).rowGap),
+      };
+    }""")
+    assert metrics["padTop"] <= 16 and metrics["padBottom"] <= 14
+    assert metrics["contextTop"] <= 8       # 标题与上下文同组，取 8px 档
+    assert metrics["actionsTop"] <= 12      # 主行动前取 12px 档
+    assert metrics["listGap"] <= 12
+    assert metrics["titleSize"] >= 14       # 收紧留白不得挤压文字
+    page.close()
+
+
 @pytest.mark.parametrize("task_server", ["review"], indirect=True)
 def test_review_preset_without_project_previews_readonly_scope(task_server, browser):
     """权限预览不能因未选项目就消失：默认工作区也要写明只读权限。
@@ -787,6 +878,8 @@ def test_review_workbench_project_template_and_human_acceptance(task_server, bro
     _click_action(page, "标记未通过")
     page.wait_for_selector('[data-testid="acceptance-row"][data-status="failed"]')
     assert page.request.get(detail_path).json()["outcome_evidence"] == "unverified:failed"
+    # 调整方向面板默认收起：先展开再填说明（复审第二批 §6.1）。
+    page.get_by_test_id("steer-toggle").click()
     page.get_by_test_id("task-instruction").fill("请补充来源")
     with page.expect_response(lambda res: res.url.endswith(f"/{task_id}/resume") and res.request.method == "POST"):
         page.get_by_role("button", name="补充说明并继续").click()

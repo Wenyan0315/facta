@@ -138,6 +138,9 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
   const [settleR, setSettleR] = useState(null);
   const [stale, setStale] = useState(false);
   const [checksOpen, setChecksOpen] = useState(false);
+  // 调整方向 / 补充说明默认收起为一行（复审 §6.1）：用户主动展开才渲染输入区，
+  // 避免每次打开详情都铺一块输入面板；默认焦点仍留在当前进展上。
+  const [steerOpen, setSteerOpen] = useState(false);
 
   const taskHref = "/tasks?" + new URLSearchParams({
     task: task.task_id,
@@ -393,30 +396,45 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
       {detail ? (
         <div class="tp-detail task-detail">
           {steerable || resumable ? (
-            <form class="task-steer-panel" onSubmit={sendInstruction}>
-              <div>
-                <label for={`instruction-${task.task_id}`}><strong>{resumable ? "补充说明" : "调整方向"}</strong></label>
-                <span>{resumable ? "任务将带着这条说明重新排队。" : "指令将在下一次模型调用前生效。"}</span>
-              </div>
-              <div class="task-steer-panel__controls">
-                <input
-                  id={`instruction-${task.task_id}`}
-                  class="tp-steer"
-                  data-testid="task-instruction"
-                  placeholder="例如：优先检查恢复回执是否落盘"
-                  value={steerText}
-                  disabled={busy}
-                  onInput={(event) => setSteerText(event.target.value)}
-                />
-                <button type="submit" class="tp-btn tp-btn-primary" disabled={busy || !steerText.trim()}>
-                  {resumable ? "补充说明并继续" : "发送指令"}
-                </button>
-              </div>
-              {resumable ? (
-                <button type="button" class="tp-btn tp-btn-mini" disabled={busy || !!steerText.trim()}
-                  onClick={() => act(() => resumeTask(task.task_id))}>直接继续</button>
+            <section class="task-steer" data-testid="task-steer">
+              <button
+                type="button"
+                class="task-steer__toggle"
+                aria-expanded={steerOpen}
+                aria-controls={steerOpen ? `steer-panel-${task.task_id}` : undefined}
+                data-testid="steer-toggle"
+                onClick={() => setSteerOpen(!steerOpen)}
+              >
+                <span class="task-steer__toggle-main">
+                  <strong>{resumable ? "补充说明" : "调整方向"}</strong>
+                  <small>{resumable ? "任务将带着这条说明重新排队。" : "指令将在下一次模型调用前生效。"}</small>
+                </span>
+                <span class="task-caret" aria-hidden="true">{steerOpen ? "▾" : "▸"}</span>
+              </button>
+              {steerOpen ? (
+                <form class="task-steer-panel" id={`steer-panel-${task.task_id}`} onSubmit={sendInstruction}>
+                  <label class="task-steer-panel__label" for={`instruction-${task.task_id}`}>说明内容</label>
+                  <div class="task-steer-panel__controls">
+                    <input
+                      id={`instruction-${task.task_id}`}
+                      class="tp-steer"
+                      data-testid="task-instruction"
+                      placeholder="例如：优先检查恢复回执是否落盘"
+                      value={steerText}
+                      disabled={busy}
+                      onInput={(event) => setSteerText(event.target.value)}
+                    />
+                    <button type="submit" class="tp-btn tp-btn-primary" disabled={busy || !steerText.trim()}>
+                      {resumable ? "补充说明并继续" : "发送指令"}
+                    </button>
+                  </div>
+                  {resumable ? (
+                    <button type="button" class="tp-btn tp-btn-mini" disabled={busy || !!steerText.trim()}
+                      onClick={() => act(() => resumeTask(task.task_id))}>直接继续</button>
+                  ) : null}
+                </form>
               ) : null}
-            </form>
+            </section>
           ) : null}
 
           <ApprovalPanel task={task} legacyRunId={waitingApproval ? lastRunId : null} onDecided={onChanged} />
