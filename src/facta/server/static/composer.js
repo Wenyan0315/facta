@@ -31,6 +31,13 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
       criterion: "Brief 包含目标、带出处的历史决定、现状、约束、验收建议及待补充项。",
       delivery: "交付一份有出处的开工 Brief，注明尚未核实的事项。",
     },
+    "internal-review": {
+      title: "内部评审挑刺",
+      label: "要评审的范围",
+      placeholder: "例如：任务中心与队列调度的最近一批改动",
+      criterion: "每条结论附文件:行号或测试名；无证据的进待验证假设，不写成已确认故障。",
+      delivery: "按产品/UED/研发/架构等视角交付问题清单、严重度与下轮三件事。只评审，不改代码。",
+    },
   }));
   let mode = "chat";
   let chatBusy = false;
