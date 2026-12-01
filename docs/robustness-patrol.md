@@ -79,6 +79,9 @@
     未知选项改记 `record_jev_degradation` + `_on_failure`，计入熔断失败计数。
     `tests/test_jev.py::test_route_unknown_choice_treated_as_no_route` 断言 `jev_calls == 0`、`jev_degradations == 1`。
 - **M3 `SemanticCacheLLM._entries` 无锁**：`src/facta/core/gateway.py`，进程级单例的 list 在 append/pop(0)/`_best_match` 线性扫描间无锁；同类竞态在 `RobustLLM` 已用 `_cache_lock` 防护，此处未跟进（影响限于淘汰边缘的计数偏差）。
+  - **已修（2026-12-02，循环第五轮）**：`assemble.py:346` 的语义缓存挂在 `ctx.llm` 上，任务 worker 线程共享同一实例，
+    属可确定的并发共享状态而非纯理论风险。新增 `_entries_lock`：写入/淘汰收进 `_remember()`，`_best_match` 先快照再离线比较。
+    `tests/test_cache.py::test_semantic_cache_concurrent_writes_respect_capacity`（8 线程 × 40 次）锁住「不崩 + 不超上限」。
 
 ### memory
 - **M4 `PlanState.create` 可重复创建**：`src/facta/memory/plan.py` 约 135 行，事件史会出现多个 `plan.created`，`view()` 每次遇到 created 整体覆盖旧步骤；board 层挡住了实际路径，但 PlanState 作为公开单元缺校验。
@@ -124,6 +127,8 @@
 ---
 
 ## 三、低危问题
+
+> **本轮决定（2026-12-02，拍板）**：L 类不做全量清理——立项成本高于收益；只随相关模块改动顺手修。
 
 - **L1 缓存返回浅拷贝**：`core/gateway.py` 的 `RobustLLM.generate` 缓存命中分支 `replace(cached)` 是浅拷贝，`tool_calls` 列表与缓存共享引用，调用方原地修改会污染缓存。
 - **L2 `_breaker_blocks` 表达含糊**：`core/jev.py` 末行 `return self._half_open and False` 恒为 False，靠副作用放行，逻辑等价但易误读。
