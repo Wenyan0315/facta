@@ -916,6 +916,52 @@ def test_task_detail_spacing_holds_at_1440_width(task_server, browser):
     page.close()
 
 
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_long_goal_at_1440_wraps_without_squeezing_actions(task_server, browser):
+    """长任务名 + 多按钮在 1440 下换行不挤压（第七批队列 1）。"""
+    base, repo = task_server
+    long_goal = (
+        "核对导出顺序归属并把服务端作为唯一真值源同时补齐宽屏留白与折叠区提示合并的完整验收说明，"
+        "并把冲突提示合并后仍保留带具体位置的那一条，确保长任务名在宽屏下换行而不挤压操作按钮"
+    )
+    task_id = _seed_task(
+        repo.parent, long_goal,
+        status="waiting-steer",
+        worktree=str(repo.parent / "wt-long-title"),
+        session_id="sess-long-title",
+        source_session_id="sess-origin",
+    )
+
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    page.goto(f"{base}/tasks?task={task_id}")
+    card = page.locator(f'[data-testid="task-card"][data-task-id="{task_id}"]')
+    card.wait_for()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    layout = card.evaluate("""(el) => {
+      const title = el.querySelector('.task-title');
+      const head = el.querySelector('.task-head');
+      const actions = el.querySelector('.task-actions-main');
+      const buttons = [...actions.querySelectorAll('.tp-btn')];
+      const overlaps = buttons.some((a, i) => buttons.some(
+        (b, j) => i < j && a.getBoundingClientRect().left < b.getBoundingClientRect().right
+          && b.getBoundingClientRect().left < a.getBoundingClientRect().right
+          && a.getBoundingClientRect().top < b.getBoundingClientRect().bottom
+          && b.getBoundingClientRect().top < a.getBoundingClientRect().bottom));
+      return {
+        titleLines: Math.round(title.getBoundingClientRect().height / parseFloat(getComputedStyle(title).lineHeight) || 0),
+        headWidth: head.getBoundingClientRect().width,
+        cardWidth: el.getBoundingClientRect().width,
+        buttonCount: buttons.length,
+        overlaps,
+      };
+    }""")
+    assert layout["headWidth"] <= layout["cardWidth"]      # 标题区不撑破卡片
+    assert layout["titleLines"] >= 2                       # 长目标名换行而不是溢出
+    assert layout["buttonCount"] >= 2                      # 多按钮场景真的出现了
+    assert layout["overlaps"] is False
+    page.close()
+
+
 @pytest.mark.parametrize("task_server", ["review"], indirect=True)
 def test_review_preset_without_project_previews_readonly_scope(task_server, browser):
     """权限预览不能因未选项目就消失：默认工作区也要写明只读权限。

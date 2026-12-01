@@ -137,6 +137,11 @@ class PlanState:
         """新建计划：id 程序分配 1..N（编号是定位键，程序是唯一可信作者——
         时间戳同款哲学），强制全 pending（执行史从零开始）。
         tools 是范围声明（057）：省略＝不限制。
+
+        已知限制（巡检 M4，2026-12-02 登记）：本方法不校验「同一 state 重复
+        create」。生产路径上唯一调用方 `PlanBoard.make_plan` 只在
+        `active is None` 时新建 `PlanState` 再调用，重复创建不可达；
+        按「理论风险不加复杂度」的拍板只登记、不加校验。
         """
         _check_steps_shape(steps, revision=False)
         scope = _norm_tools(tools)
@@ -209,7 +214,12 @@ class PlanState:
     def finish(self, summary: str) -> PlanEvent:
         """收官：显式终态制的程序闸——有 pending/in_progress 悬空即拒（模型
         去补终态或修订），全终态才放行。summary 收进事件（收官声明入史）。
+
+        空/纯空白 summary 拒绝（巡检 M5）：收官声明要入史，空声明等于没有
+        交代，后续复盘与 failed 台账都拿不到可用信息。
         """
+        if not summary.strip():
+            raise ValueError("收官总结不能为空（收官声明会写进计划事件史）")
         view = self.view()
         dangling = [s.id for s in view.steps if not s.status.is_terminal]
         if dangling:

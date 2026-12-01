@@ -70,12 +70,19 @@ class TodoStore:
         tmp.replace(self._path)   # 原子替换：崩溃不落半截文件
 
     def add(self, text: str) -> Todo:
+        self._require_text(text)
         with self._lock:
             todos, next_id = self._load()
             todo = Todo(id=next_id, text=text, created=datetime.now().isoformat(timespec="seconds"))
             todos.append(todo)
             self._save(todos, next_id + 1)
             return todo
+
+    @staticmethod
+    def _require_text(text: str) -> None:
+        """待办内容非空（巡检 M6）：add / update_text 共用同一条不变式。"""
+        if not text.strip():
+            raise ValueError("待办内容不能为空")
 
     def complete(self, todo_id: int) -> Todo | None:
         """勾销：找到并标记返回该条；id 不存在返回 None（工具层转成可自纠提示）。"""
@@ -106,7 +113,12 @@ class TodoStore:
             return None
 
     def update_text(self, todo_id: int, text: str) -> Todo | None:
-        """修改待办文本（错字/补充信息）；状态与时间戳不动。"""
+        """修改待办文本（错字/补充信息）；状态与时间戳不动。
+
+        空/纯空白文本拒绝（巡检 M6）：否则会把一条待办改成空条目，
+        列表里既看不清也无法据此行动。
+        """
+        self._require_text(text)
         with self._lock:
             todos, next_id = self._load()
             for t in todos:
