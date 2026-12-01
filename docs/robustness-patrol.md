@@ -75,6 +75,9 @@
     结论：现有 `or 0` 兜底在 DeepSeek 上不会被触发，按「无样本记已知限制」结案；风险保留给不返回 `index` 的中转商，
     离线反证已确认：把全部碎片置为 `index=None` 再归并，两个调用的 arguments 会被拼成 `{"city":"北京"}{"city":"上海"}`（一个 slot）。
 - **M2 `ScenarioRouter.route` 未知选项被记为成功**：`src/facta/core/jev.py` 约 190 行，picked 不属任何已知选项时先 `record_jev`（计成功并复位熔断计数）再 warning 返回 None，持续异常决策会掩盖真实故障率。
+  - **已修（2026-12-02，循环第四轮）**：只有 direct / complex / 已知工具三种命中才 `record_jev` + `_on_success`；
+    未知选项改记 `record_jev_degradation` + `_on_failure`，计入熔断失败计数。
+    `tests/test_jev.py::test_route_unknown_choice_treated_as_no_route` 断言 `jev_calls == 0`、`jev_degradations == 1`。
 - **M3 `SemanticCacheLLM._entries` 无锁**：`src/facta/core/gateway.py`，进程级单例的 list 在 append/pop(0)/`_best_match` 线性扫描间无锁；同类竞态在 `RobustLLM` 已用 `_cache_lock` 防护，此处未跟进（影响限于淘汰边缘的计数偏差）。
 
 ### memory

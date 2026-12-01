@@ -186,18 +186,26 @@ class ScenarioRouter:
             logger.warning("[路由降级] Jev 调用失败，本轮走 LLM 原生路径：%s", exc)
             return None
 
-        self._ledger.record_jev()
-        self._on_success()
         if picked == "direct":
+            self._ledger.record_jev()
+            self._on_success()
             logger.info("场景路由：direct（纯生成，不递菜单）")
             return RouteDecision(kind="direct")
         if picked == "complex":
+            self._ledger.record_jev()
+            self._on_success()
             logger.info("场景路由：complex（完整菜单，模型自决）")
             return RouteDecision(kind="complex")
         if picked in self._tools:
+            self._ledger.record_jev()
+            self._on_success()
             logger.info("场景路由：single_tool → %s", picked)
             return RouteDecision(kind="single_tool", tool=picked)
-        # 选项空间封闭的最后一道防御：Jev 返回了不认识的串——当没有路由
+        # 选项空间封闭的最后一道防御：Jev 返回了不认识的串——当没有路由。
+        # 注意：这不计入「路由成功」——记成功会掩盖真实故障率、并复位熔断计数，
+        # 持续返回未知选项时路由器其实已经失效（巡检 M2，2026-12-02）。
+        self._ledger.record_jev_degradation()
+        self._on_failure()
         logger.warning("场景路由：Jev 返回未知选项「%s」，当无路由处理", picked)
         return None
 

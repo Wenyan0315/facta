@@ -312,6 +312,17 @@ def test_cli_exit_code_semantics(tmp_path):
     assert main(argv) == 1
 
 
+def test_configured_model_fills_provider_default(monkeypatch):
+    """IR-20261202-01：不传 --model 时用 provider 配置的模型名绑定结果文件。"""
+    from evals.skills_runner import configured_model
+
+    monkeypatch.delenv("DEEPSEEK_MODEL", raising=False)
+    assert configured_model("deepseek") == "deepseek-chat"
+    monkeypatch.setenv("DEEPSEEK_MODEL", "deepseek-reasoner")
+    assert configured_model("deepseek") == "deepseek-reasoner"   # 环境变量覆盖同源
+    assert configured_model("no-such-provider") == ""
+
+
 def test_cli_shares_one_ledger_with_llm(tmp_path, monkeypatch):
     """CLI 账目绑定回归（R4 首跑抓到）：get_llm 记账与 evaluate 差值须是同一本账。
 
