@@ -40,6 +40,24 @@ def test_default_layout_byte_identical():
     assert assemble.VECTOR_DB_DIR == paths_mod.DATA_ROOT / "vector_db"
 
 
+def test_relative_data_dir_resolves_against_startup_cwd(monkeypatch, tmp_path):
+    """M27：相对 FACTA_DATA_DIR 允许——按启动 cwd resolve 并固定，不报错。"""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FACTA_DATA_DIR", "rel-data")
+    try:
+        _reload_path_consumers()
+        rooted = (tmp_path / "rel-data").resolve()
+        assert rooted == paths_mod.DATA_ROOT
+        # 启动后 cwd 漂移不改变已结算的根（进程内固定）
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        monkeypatch.chdir(elsewhere)
+        assert rooted == paths_mod.DATA_ROOT
+    finally:
+        monkeypatch.undo()
+        _reload_path_consumers()
+
+
 def test_data_root_override_relocates_runtime_paths(monkeypatch, tmp_path):
     """env 覆盖后：运行时路径全落临时根、默认 data/ 零引用；迁移源锚死旧位；
     围栏条目转绝对路径并进 seatbelt deny。"""

@@ -1,8 +1,13 @@
-"""github_bot 的 CI 复验判定（巡检 M24）。
+"""github_bot 的 CI 复验判定与旁路健壮性（巡检 M24/M25/M26）。
 
 复验结论是「bot 说验过了」的唯一凭据，判错方向两边都要防：
 绿跑正文里出现 failed/error 不能判红，命令本身跑不起来（usage error）必须判红。
+进度评论与临时文件都是旁路，失败不得打断主流程、也不得残留。
 """
+
+from pathlib import Path
+
+import pytest
 
 from facta.github_bot import worker
 
@@ -10,6 +15,10 @@ from facta.github_bot import worker
 def _fake_run_ci(monkeypatch, results: list[tuple[str, int]]) -> None:
     calls = iter(results)
     monkeypatch.setattr(worker, "_run_ci", lambda cmd: next(calls))
+
+
+def _raise_runtime_error(*args, **kwargs):
+    raise RuntimeError("gh api 失败：限流")
 
 
 def test_verify_trio_green_follows_exit_code_not_text(monkeypatch):
@@ -34,3 +43,51 @@ def test_verify_trio_red_when_command_itself_errors(monkeypatch):
     ])
     _, _, _, bad = worker._verify_ci_trio()
     assert bad == ["pytest"]
+
+
+def test_progress_post_swallows_gh_failure(monkeypatch):
+    # M25：进度评论是旁路——gh api 失败只丢进度，不得从 on_event 冒泡
+    monkeypatch.setattr(worker, "DRY_RUN", False)
+    monkeypatch.setattr(worker, "gh", _raise_runtime_error)
+    progress = worker.Progress("1")
+    progress.post("正文")   # 修复前这里会抛 RuntimeError
+    assert progress.comment_id is None
+    assert progress.last_flush == 0.0
+
+
+def test_progress_on_event_survives_gh_failure(monkeypatch):
+    # M25 的 on_event 路径：首条事件即超过节流窗口 → flush → post
+    monkeypatch.setattr(worker, "DRY_RUN", False)
+    monkeypatch.setattr(worker, "gh", _raise_runtime_error)
+    progress = worker.Progress("1")
+    progress.on_event("tool_started", {"name": "run_command"})   # 修复前打断 run_turn
+    assert progress.lines == ["🔧 调用工具 `run_command`"]
+
+
+def test_post_review_removes_temp_file_on_success(monkeypatch):
+    # M26：成功路径也不留正文临时文件
+    seen: dict[str, str] = {}
+
+    def fake_gh(*args, **kwargs):
+        seen["path"] = args[-1]
+        seen["body"] = Path(args[-1]).read_text(encoding="utf-8")
+        return ""
+
+    monkeypatch.setattr(worker, "gh", fake_gh)
+    worker._post_review("审查正文")
+    assert seen["body"] == "审查正文"
+    assert not Path(seen["path"]).exists()
+
+
+def test_post_review_removes_temp_file_on_failure(monkeypatch):
+    # M26：gh pr review 失败时同样清理，异常照旧上抛
+    seen: dict[str, str] = {}
+
+    def boom(*args, **kwargs):
+        seen["path"] = args[-1]
+        raise RuntimeError("gh pr review 失败")
+
+    monkeypatch.setattr(worker, "gh", boom)
+    with pytest.raises(RuntimeError, match="gh pr review"):
+        worker._post_review("审查正文")
+    assert not Path(seen["path"]).exists()

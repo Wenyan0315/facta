@@ -29,9 +29,10 @@ from pathlib import Path
 # 边界仍锚硬保证：`paths.MEMORY_WRITE_FENCE` 写的相对路径是「data/notes/learned/graph.json」，
 # FACTA_DATA_DIR 设了就把它替换为绝对根，开发态（pip install -e）零变化。
 WORKSPACE_ROOT = Path(__file__).resolve().parents[2]
-# DATA_ROOT 走 _data_root() 函数：env 优先，缺省回 WORKSPACE_ROOT/data。
-# 模块加载期一次性结算（其他模块 `from facta.paths import DATA_ROOT` 拿到的仍是 Path 对象，
-# 行为与原常量一致）。
+# DATA_ROOT 在导入期一次性结算（其他模块 `from facta.paths import DATA_ROOT`
+# 拿到的仍是 Path 对象，行为与原常量一致）。相对路径**允许**（M27 定性）：
+# 按进程启动时的 cwd resolve 并固定——不报错把现有配置挡在门外，也不在运行
+# 期跟随 chdir 漂移；要跨启动稳定就配绝对路径。
 DATA_ROOT = (
     Path(os.environ["FACTA_DATA_DIR"]).resolve()
     if os.environ.get("FACTA_DATA_DIR")
