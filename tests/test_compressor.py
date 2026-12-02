@@ -71,6 +71,47 @@ def test_window_start_extends_to_nearest_user():
     assert messages[start].role == "user"
 
 
+def test_m18_extreme_tool_tail_no_empty_fresh_and_no_loss():
+    """M18 复现尝试（结论：不可复现，不补 guard）。
+
+    台账假设：窗口内无 user 时 window_start 向左扩，`summarized_upto > start`
+    使 fresh 变空切片、静默复用缓存。但 summarized_upto 只会取历史某次的
+    window_start，而 window_start 随追加**单调不减**（起点永远落在同一个或更晚
+    的 user 上），所以 summarized_upto > start 的前提不成立。
+
+    证据：70038 次随机追加探测 0 次命中（见评审文档）。这里用确定性的超长工具
+    尾钉住三条安全性质：起点单调、空 fresh 只是正确的零成本复用（不是漏压）、
+    payload 无孤儿且不丢消息。
+    """
+    messages = [
+        Message(role="system", content="人设"),
+        user("开始"),
+        assistant("好"),
+    ]
+    prev = window_start(messages)
+    for k in range(12):                     # 一长串工具轮，窗口内没有 user
+        messages.append(call_msg(f"f{k}", f"c{k}"))
+        messages.append(tool_result("r", f"c{k}"))
+        start = window_start(messages)
+        assert start >= prev                # 单调不减
+        assert messages[start].role == "user"
+        prev = start
+
+    # 游标落在最早的 user（index 1）——此时 fresh 为空，复用缓存是正确行为
+    summary, upto = "旧摘要", 1
+    llm = ScriptedLLM([assistant("不该被调用")])
+    new_summary, new_upto = maybe_compress(llm, messages, summary, upto)
+    assert (new_summary, new_upto) == (summary, upto)
+    assert len(llm.calls) == 0              # 零成本复用，不是漏压
+
+    payload = build_payload(messages, summary, upto)
+    assert payload[0].role == "system"
+    body = payload[2:]                      # [system 人设, 摘要, ...正文]
+    assert body and body[0].role != "tool"  # 无孤儿 tool
+    for i in range(upto, len(messages)):
+        assert messages[i] in payload       # 覆盖不变量：一条都不丢
+
+
 # ── 覆盖不变量 ────────────────────────────────────────────
 
 def test_build_payload_no_dead_zone():

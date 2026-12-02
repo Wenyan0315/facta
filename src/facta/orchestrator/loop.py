@@ -83,6 +83,12 @@ _MENU_PLAN_ONLY = (
 # 步的形态）：连续完全相同的点菜批次达上限即熔断工具循环、事件升人审。
 # rounds 保险丝管「点太多」，这里管「原地踏步」——每次执行都「成功」、
 # 状态零变化、token 白烧。下限 2（=重复 1 次即熔断无意义，留给误报空间）
+#
+# 口径（M17 定案，2026-12-02）：本阈值的单位是「相同批次总数」，不是「重复
+# 次数」。计数器 streak 从 0 起、每遇到一批与上批相同的点菜才 +1——第一批
+# 只立基准不计数，因此「连续第 _STUCK_LIMIT 批相同」对应 streak = LIMIT-1。
+# 默认 3 即：第 3 批完全相同的点菜触发熔断（前两批照常执行）。判定侧的
+# `>= _STUCK_LIMIT - 1` 是这个换算的结果，不是「提前一批」。
 _STUCK_LIMIT = max(2, int(os.environ.get("FACTA_STUCK_LIMIT", "3")))
 
 # N02（ADR 100 丙案）：计划授权预算——make_plan 落地/修订后，本回合轮次
@@ -120,6 +126,11 @@ def _stuck_check(
     签名 = 本批全部点菜的（工具名, 参数）序列；与上一批完全相同才算踏步
     （id 不算数）。判定在 reply 入史之前调用——熔断轮的点菜不进底片
     （进了就是孤儿 tool_calls，污染后续投影）。
+
+    streak 语义：计「与上批相同的**重复次数**」，第一批立基准时为 0，之后每
+    续一批相同 +1。所以 `streak >= _STUCK_LIMIT - 1` = 「连续第 _STUCK_LIMIT
+    批相同」时熔断（默认 3：第 3 批熔断，前两批正常执行）。这不是提前一批，
+    而是 streak 不把基准批计入（M17 注释定案，行为不动）。
     """
     sig = tuple((tc["name"], tc["arguments"]) for tc in reply.tool_calls or [])
     streak = streak + 1 if sig == prev_sig else 0
