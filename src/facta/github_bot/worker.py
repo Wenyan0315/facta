@@ -16,11 +16,13 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import logging
 import os
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 from facta.github_bot.prompts import render_task
 from facta.memory.store import Session
@@ -39,6 +41,8 @@ from facta.orchestrator.loop import RunResult, run_turn
 DRY_RUN = os.environ.get("BOT_DRY_RUN") == "1"
 PROGRESS_INTERVAL = 15.0  # 进度评论节流秒数
 TRACE_TAIL = 4000         # 收尾评论里带上的模型输出/事件尾巴长度
+
+logger = logging.getLogger(__name__)
 
 # 记忆子系统的数据目录（data/graph.json、data/memory/sessions/、data/learned/）：
 # agent 运行本身就会产生副作用写（会话落盘、图谱同步、固化），与任务无关。
@@ -111,16 +115,27 @@ class Progress:
         return "".join(self.reply_parts)
 
     def post(self, body: str) -> None:
+        """发一条评论（首条新建，之后 PATCH 同一条）。
+
+        M25：进度评论是**旁路**——`gh api` 失败（限流 / token 失效 / 网络）
+        只丢这一条进度，绝不能从 `on_event` 冒泡打断 `run_turn`（loop.py 的
+        on_event 调用无保护，冒泡会让整轮白跑、PR 也不会创建）。所有外发
+        （event → flush → post、收尾直接 post）都汇到这一处，异常在此收口。
+        """
         if DRY_RUN or not self.number:
             print(f"\n[dry-run 评论]\n{body}\n")
             return
-        if self.comment_id is None:
-            out = gh("api", f"repos/{REPO}/issues/{self.number}/comments",
-                     "-f", f"body={body}")
-            self.comment_id = json.loads(out)["id"]
-        else:
-            gh("api", "--method", "PATCH",
-               f"repos/{REPO}/issues/comments/{self.comment_id}", "-f", f"body={body}")
+        try:
+            if self.comment_id is None:
+                out = gh("api", f"repos/{REPO}/issues/{self.number}/comments",
+                         "-f", f"body={body}")
+                self.comment_id = json.loads(out)["id"]
+            else:
+                gh("api", "--method", "PATCH",
+                   f"repos/{REPO}/issues/comments/{self.comment_id}", "-f", f"body={body}")
+        except Exception:   # noqa: BLE001 —— 旁路失败只丢进度，不影响主流程
+            logger.warning("进度评论发布失败（已忽略，不影响主流程）", exc_info=True)
+            return
         self.last_flush = time.monotonic()
 
     def event(self, text: str) -> None:
@@ -317,6 +332,25 @@ def run_fix_issue(progress: Progress) -> int:
     return 0
 
 
+def _post_review(review_body: str) -> None:
+    """把审查正文写成临时文件交给 `gh pr review`，无论成败都删除临时文件。
+
+    M26：原实现用 `NamedTemporaryFile(delete=False)` 且从不删除——成功路径
+    在 CI 的 /tmp 里留下一份正文，`gh pr review` 失败时同样残留。抽取成
+    函数是为了让「临时文件必被清理」能离线单测（run_review_pr 依赖真
+    gh/assembly，不适合为此起端到端）。
+    """
+    path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write(review_body)
+            path = Path(f.name)
+        gh("pr", "review", PR, "--comment", "-F", str(path))
+    finally:
+        if path is not None:
+            path.unlink(missing_ok=True)
+
+
 def run_review_pr(progress: Progress) -> int:
     pr = gh_json(f"pulls/{PR}")
     title = pr.get("title", "")
@@ -354,10 +388,7 @@ def run_review_pr(progress: Progress) -> int:
     if DRY_RUN:
         print(review_body)
         return 0
-    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
-        f.write(review_body)
-        path = f.name
-    gh("pr", "review", PR, "--comment", "-F", path)
+    _post_review(review_body)
     progress.post(f"✅ 审查意见已发到 PR #{PR}")
     for client in ctx.mcp_clients:
         client.close()

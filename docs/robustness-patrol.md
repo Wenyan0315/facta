@@ -207,10 +207,23 @@
     修法：`_verify_ci_trio` 改按退出码判绿/红（文本只用于展示），并把 `pytest-timeout>=2.3` 加进 dev 依赖（复验保持有界）；
     绿跑正文出现 failed/error 不再误判，命令跑不起来则如实判红。`tests/test_github_bot.py` 两条用例覆盖两种方向。
 - **M25 Progress 回调无异常隔离**：`worker.py` 的 `Progress.event`/`flush`/`post` 无 try/except，`gh api` 失败（限流、token 失效）异常会从 `on_event` 冒泡打断 `run_turn`，而进度评论本应只是旁路。
+  - **确认并修（2026-12-03，循环第十七轮）**：冒泡面已确认——`loop.py` 的 `on_event(...)` 调用无保护，
+    `Progress.on_event → event → flush → post → gh()` 任一失败都会抛出 `run_turn`，整轮白跑且 PR 不会创建。
+    修法：隔离收在 `Progress.post`（所有外发都汇到这里），失败只记 warning、丢这一条进度；
+    `event`/`flush` 因此无需各自兜。`tests/test_github_bot.py::test_progress_post_swallows_gh_failure`
+    与 `::test_progress_on_event_survives_gh_failure` 覆盖两条路径。
 - **M26 review 正文临时文件不删除**：`worker.py` 的 `run_review_pr` 用 `NamedTemporaryFile(delete=False)`，从不删除；`gh pr review` 失败时同样残留。
+  - **已修（2026-12-03，循环第十七轮）**：抽出 `_post_review`，`finally` 里 `unlink(missing_ok=True)`——
+    成功路径与 `gh pr review` 失败路径都不留正文临时文件，失败异常照旧上抛。
+    `tests/test_github_bot.py` 两条用例分别覆盖成功/失败路径。
 
 ### evalkit / 顶层
 - **M27 `FACTA_DATA_DIR` 相对路径按 cwd 解析**：`src/facta/paths.py:34–38` 只做 `.resolve()`，无相对路径/尾斜杠/不存在目录处理；相对路径随进程启动 cwd 漂移，与模块自述「不依赖从仓库根启动」冲突。test_paths.py 未覆盖这四种边界。
+  - **定性后补文档与回归（2026-12-03，循环第十七轮）**：现状已满足拍板口径「允许相对路径 + 启动时 resolve 固定」——
+    `DATA_ROOT` 在导入期 `Path(env).resolve()` 一次性结算，运行期 chdir 不再漂移；尾斜杠由 `Path` 归一。
+    不改为启动报错（会挡现有配置）。已在 `paths.py` 写明契约，并补
+    `tests/test_paths.py::test_relative_data_dir_resolves_against_startup_cwd`（按启动 cwd 解析 + cwd 漂移不变）。
+    不存在目录不在导入期创建：各消费方按需 `mkdir`（如 notes 写入），属既有行为。
 - **M28 `DATA_ROOT` 加载期结算 vs 延迟求值不一致**：`paths.py:34–38`（import 期固定）与 `:70–82`（`user_memory_path()` 每次重读 env）时机不同，已 import 的模块拿到旧值。
 - **M29 `cli.py` 的 `plan.step_updated` 直接取 key**：`src/facta/cli.py:36` 用 `data['id']`/`data['status']`（`plan.revised` 已用 `.get` 防御），事件缺字段时 KeyError 冒泡出 on_event 缝。
 - **M30 `precision_at_k` 的 k<=0 除零**：`src/facta/evalkit/ranking.py:27-28`，k=0 抛 ZeroDivisionError，而同文件 `recall_at_k`/`staleness_at_k` 对 k<=0 返回 0.0，契约不一致。test_evalkit.py 未覆盖。
