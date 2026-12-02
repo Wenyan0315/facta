@@ -58,8 +58,14 @@ def _cli_on_event(event_type: str, data: dict) -> None:
         print(f"  [计划修订] {data.get('reason', '')}")
         print(f"  {format_plan_event_steps(data)}")
     elif event_type == "plan.step_updated":
+        # M29：事件字段来自账本/外部源，缺 id/status 时跳过这一条——
+        # 直接取 key 会让 KeyError 冒泡出 on_event 缝、打断整轮打印。
+        step_id = data.get("id")
+        status = data.get("status")
+        if step_id is None or status is None:
+            return
         note = f" —— {data['note']}" if data.get("note") else ""
-        print(f"  [计划] 步骤 #{data['id']} → {data['status']}{note}")
+        print(f"  [计划] 步骤 #{step_id} → {status}{note}")
     elif event_type == "plan.finished":
         print(f"  [计划] 任务收官：{data.get('summary', '')}")
 

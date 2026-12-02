@@ -225,8 +225,16 @@
     `tests/test_paths.py::test_relative_data_dir_resolves_against_startup_cwd`（按启动 cwd 解析 + cwd 漂移不变）。
     不存在目录不在导入期创建：各消费方按需 `mkdir`（如 notes 写入），属既有行为。
 - **M28 `DATA_ROOT` 加载期结算 vs 延迟求值不一致**：`paths.py:34–38`（import 期固定）与 `:70–82`（`user_memory_path()` 每次重读 env）时机不同，已 import 的模块拿到旧值。
+  - **定性为刻意设计，补文档（2026-12-03，循环第十八轮）**：全仓只有 `paths.py` 读 `FACTA_DATA_DIR`（导入期）与
+    `assemble.py:271` 在启动同步时读同一 env（值不变），**不存在 import 后修改该 env 的生产路径**（只有测试 setenv + reload）。
+    两种时机各有约束：`DATA_ROOT` 的消费方（围栏/seatbelt profile/相对路径推导）要求进程内处处同源，导入期固定；
+    `user_memory_path()` 是单点覆写（测试/运行期替换），函数化延迟求值。不改行为，理由已写进 `paths.py` 两处注释/docstring。
 - **M29 `cli.py` 的 `plan.step_updated` 直接取 key**：`src/facta/cli.py:36` 用 `data['id']`/`data['status']`（`plan.revised` 已用 `.get` 防御），事件缺字段时 KeyError 冒泡出 on_event 缝。
+  - **已修（2026-12-03，循环第十八轮）**：改 `.get`，缺 `id`/`status` 任一就跳过该事件（不打印、不抛）；
+    `tests/test_cli.py` 两条用例覆盖缺字段跳过与正常打印。
 - **M30 `precision_at_k` 的 k<=0 除零**：`src/facta/evalkit/ranking.py:27-28`，k=0 抛 ZeroDivisionError，而同文件 `recall_at_k`/`staleness_at_k` 对 k<=0 返回 0.0，契约不一致。test_evalkit.py 未覆盖。
+  - **已修（2026-12-03，循环第十八轮）**：k<=0 返回 0.0，与同文件两函数契约一致；
+    `tests/test_evalkit.py::test_precision_at_k_non_positive_k_is_zero` 覆盖 k=0 / -1。
 
 ---
 
