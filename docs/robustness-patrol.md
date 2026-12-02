@@ -174,8 +174,21 @@
 
 ### server
 - **M19 `cancel_task` 返回值与真实终态不一致**：`src/facta/server/app.py:1046–1049`，running 任务只置 `cancel_requested`，`_task_verdict` 之后才写 TASK_CANCELLED，响应里的 `task.status` 仍是旧值 running；Run 终态与任务终态不同步。测试无该分支断言。
+  - **已修（2026-12-02，循环第十五轮）**：定性为**返回语义问题**而非时序缺陷——running/queued 的终态必须由 worker 收口（还要等沙箱 closeout 与 Run 对齐），
+    就地置 cancelled 会制造双写与未收口沙箱。按拍板只改返回语义：响应补 `cancel_requested` 作为「请求已受理」真值（status 仍为受理时状态），
+    终态时序一行不动。`tests/test_queue.py::test_cancel_running_task_reports_request_not_terminal` 钉住 running 分支。
 - **M20 `_fuse_guard` 看守线程滞留**：`src/facta/server/app.py:496` 以 `time.sleep(30)` 轮询，任务终态后最多滞留 30 秒；resume 会再起一只，短窗口并存。
+  - **实测后修实质缺陷（2026-12-02，循环第十五轮）**：滞留线程实测约 36 KB/只、最多活 30s，叠加载荷可忽略——**轮询粒度不动**。
+    但探针复现了更要紧的问题：任务在看守睡眠期间落终态后，看守睡醒只算 fuse 判据、不复核状态，
+    会把 `fuse_fired=True` 和「保险丝熔断：任务时长超上限」写到一只 **done** 任务上并落盘（探针实测 status=done / fuse_fired=True）。
+    修法：算出 reason 后、写入前复核任务状态，已离队直接退场。`tests/test_queue.py::test_fuse_guard_leaves_task_finished_while_sleeping_alone` 覆盖。
 - **M21 `RunStore._runs` 只增不删**：`src/facta/server/run_store.py`，Run 结束后无注销或上限，长跑进程 `list_runs` 线性增长。
+  - **登记为已知限制（2026-12-02，循环第十五轮，先量化后拍板）**：内存大头是 `Run.events`（`text.delta` 全量常驻），
+    实测每 Run ≈ 61 KB@200 事件、156 KB@500、317 KB@1000（约 0.3 KB/事件 + 基础开销）。
+    本地真实落盘 15 个 Run：事件数中位 15、最大 1140 → 典型 10–350 KB/Run；按重度 100 Run/天 × ~100 KB ≈ 10 MB/天，
+    短期无真实内存压力，故**不设上限、不做淘汰**（淘汰还要处理订阅者与重放一致性，复杂度需证据支撑）。
+    再评估条件：常驻进程累计 Run 数达万级，或 RSS 出现可归因于 `_runs` 的增长；届时淘汰「终态且无订阅者」的 Run
+    （`get`/`list_runs` 已能从盘重建元快照与事件，重放语义不受影响）。
 - **M22 `_settle_done` 未在 finally 中 set**：`src/facta/server/run_store.py`，worker 在 settle 前因未捕获异常退出时，`create_run_sync` 会永久等待（与 H4 叠加放大）。
 - **M23 SSE 断连依赖 GC close**：`src/facta/server/app.py` 的 `events`，`finally: run.unsubscribe(q)` 依赖生成器被 close，队列引用可短暂滞留（未见到硬泄漏证据）。
 

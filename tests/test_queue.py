@@ -276,6 +276,48 @@ def test_resume_enqueues_with_next_text(monkeypatch):
     assert calls[-1][1].startswith("[自动续跑]")
 
 
+def test_cancel_running_task_reports_request_not_terminal(monkeypatch):
+    """M19：running 的取消是异步受理——响应如实带 cancel_requested，终态留给 worker。"""
+    monkeypatch.setattr(app_mod, "_task_worker", lambda *a, **k: None)   # 停住不推进
+    client = _make_client()
+    tid = client.post("/api/tasks", json={"goal": "长任务"}).json()["task_id"]
+    _wait_status(client, tid, "running")
+
+    resp = client.post(f"/api/tasks/{tid}/cancel")
+    assert resp.status_code == 200
+    # 只看 status 会把 running 误读成取消失败；cancel_requested 才是受理真值
+    assert resp.json() == {"status": "running", "cancel_requested": True}
+    # 端点不就地落终态（不改终态时序）：终态由 worker 的 _task_verdict 收口
+    assert client.get(f"/api/tasks/{tid}").json()["status"] == "running"
+
+
+def test_fuse_guard_leaves_task_finished_while_sleeping_alone(tmp_path, monkeypatch):
+    """M20：看守睡醒时任务已收口——终态记录不得被补写熔断标记。"""
+    monkeypatch.setattr(app_mod, "_FUSE_TICK_S", 0.2)
+    tasks = TaskStore(root=tmp_path / "tasks")
+    task = tasks.create("长任务", session_id="s1")
+    task.status = TASK_RUNNING
+    task.started_at = time.time() - 8000.0   # 已超默认 7200s 时长上限
+    tasks.save(task)
+    ctx = SimpleNamespace(call_ledger=None)
+    store = SimpleNamespace(active_run=lambda sid: None)
+
+    guard = threading.Thread(
+        target=app_mod._fuse_guard, args=(ctx, store, tasks, task), daemon=True
+    )
+    guard.start()
+    time.sleep(0.05)              # 看守已进睡眠
+    task.status = TASK_DONE       # 睡眠期间 worker 收口
+    tasks.save(task)
+    guard.join(timeout=3.0)
+
+    assert not guard.is_alive()
+    disk = tasks.get(task.task_id)
+    assert disk.status == TASK_DONE
+    assert disk.fuse_fired is False
+    assert disk.blocked_reason == ""
+
+
 def test_worker_recovery_failure_names_real_cause(tmp_path, monkeypatch):
     """IR-20261201-05：代打失败的原因要能区分，不能一律写「会话不可读」。"""
     monkeypatch.setattr(app_mod, "_fuse_guard", lambda *args, **kwargs: None)

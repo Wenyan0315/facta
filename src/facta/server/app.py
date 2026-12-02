@@ -1149,6 +1149,12 @@ def _fuse_guard(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task) 
         reason = fuse_expired(task, _task_spend(ctx, task))
         if reason is None:
             continue
+        # M20：睡眠期间任务可能已收口（done / cancelled / worker 自己落了
+        # blocked）。终态记录不可再被看守补写熔断标记——实测会把
+        # 「保险丝熔断」和 fuse_fired=True 写到一只 done 任务上（并且落盘）。
+        # 计算 reason 之后再查一次，把竞态窗口压到最小；轮询粒度不变。
+        if task.status not in (TASK_QUEUED, TASK_RUNNING):
+            return
         task.fuse_fired = True
         task.blocked_reason = f"保险丝熔断：{reason}"
         tasks.save(task)
@@ -2833,6 +2839,13 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
 
         挂起态（waiting-steer/blocked）没有 worker 在推进，就地落终态——
         否则取消请求会一直悬着没人消费。终态任务拒（与 Run cancel 同款 409）。
+
+        running/queued 的取消是**异步**的：端点只登记请求（cancel_requested=true
+        并叫停在飞 Run），终态由 worker 在 `_task_verdict` 收口——那里还要等
+        沙箱 closeout 与 Run 对齐，就地置 cancelled 会制造双写与未收口沙箱。
+        因此响应里的 status 是「受理时」的状态（可能仍是 running），
+        cancel_requested=true 才是「请求已受理」的真值（M19：旧实现只回
+        status，调用方会把 running 误读成取消失败）。
         """
         task = _require_task(task_id)
         if task.status in TASK_TERMINAL:
@@ -2845,7 +2858,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         if task.status in (TASK_WAITING_STEER, TASK_BLOCKED):
             task.status = TASK_CANCELLED
             task_store.save(task)
-        return {"status": task.status}
+        return {"status": task.status, "cancel_requested": task.cancel_requested}
 
     @app.post("/api/tasks/{task_id}/resume")
     def resume_task(task_id: str, body: ResumeRequest):
