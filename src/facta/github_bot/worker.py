@@ -27,7 +27,7 @@ from pathlib import Path
 from facta.github_bot.prompts import render_task
 from facta.memory.store import Session
 from facta.orchestrator.agent import Agent
-from facta.orchestrator.assemble import assemble, settle_session
+from facta.orchestrator.assemble import AppContext, assemble, settle_session
 from facta.orchestrator.loop import RunResult, run_turn
 
 # ---------------------------------------------------------------- 环境契约
@@ -247,6 +247,16 @@ def _stage_whitelist() -> tuple[list[str], list[str]]:
     return staged, blocked
 
 
+def _close_mcp(ctx: AppContext) -> None:
+    """MCP 子进程收口（H3）：成功路径、早退、异常路径都必须关，不留孤儿。
+
+    逐 client 兜异常——一个关失败不能挡住后面的。
+    """
+    for client in ctx.mcp_clients:
+        with contextlib.suppress(Exception):
+            client.close()
+
+
 def run_fix_issue(progress: Progress) -> int:
     issue = gh_json(f"issues/{ISSUE}")
     title = issue.get("title", "")
@@ -263,13 +273,22 @@ def run_fix_issue(progress: Progress) -> int:
         _run(["git", "checkout", "-b", branch])
     print(f"[facta-bot] 分支 {branch}（dry_run={DRY_RUN}）")
 
-    ctx = assemble(PROVIDER)
-    session, agent = _session_with_persona(ctx, None)
     prompt = render_task("fix-issue", {
         "number": ISSUE, "title": title, "body": body, "comments": comment_text,
     })
-
     progress.post(f"🤖 facta 开工：issue #{ISSUE}「{title}」")
+
+    ctx = assemble(PROVIDER)
+    try:
+        return _fix_issue_after_assemble(ctx, progress, prompt, branch, title)
+    finally:
+        _close_mcp(ctx)
+
+
+def _fix_issue_after_assemble(
+    ctx: AppContext, progress: Progress, prompt: str, branch: str, title: str,
+) -> int:
+    session, agent = _session_with_persona(ctx, None)
     try:
         result, reply = run_turn(
             session, prompt,
@@ -327,8 +346,6 @@ def run_fix_issue(progress: Progress) -> int:
                     f"> 由 facta-bot 生成，合并前请人工 review。"
                 )).strip()
     progress.post(f"✅ PR 已创建：{pr_url}")
-    for client in ctx.mcp_clients:
-        client.close()
     return 0
 
 
@@ -362,14 +379,23 @@ def run_review_pr(progress: Progress) -> int:
         _run(["git", "config", "user.email", "facta-bot@users.noreply.github.com"])
         gh("pr", "checkout", PR)
 
-    ctx = assemble(PROVIDER)
-    session, agent = _session_with_persona(ctx, None)
     prompt = render_task("review-pr", {
         "number": PR, "title": title, "body": body,
         "diff": diff[-30000:],  # 超长 diff 截尾：prompt 预算防线
     })
-
     progress.post(f"🤖 facta 开始审查 PR #{PR}「{title}」")
+
+    ctx = assemble(PROVIDER)
+    try:
+        return _review_pr_after_assemble(ctx, progress, prompt)
+    finally:
+        _close_mcp(ctx)
+
+
+def _review_pr_after_assemble(
+    ctx: AppContext, progress: Progress, prompt: str,
+) -> int:
+    session, agent = _session_with_persona(ctx, None)
     try:
         result, reply = run_turn(
             session, prompt,
@@ -390,8 +416,6 @@ def run_review_pr(progress: Progress) -> int:
         return 0
     _post_review(review_body)
     progress.post(f"✅ 审查意见已发到 PR #{PR}")
-    for client in ctx.mcp_clients:
-        client.close()
     return 0
 
 

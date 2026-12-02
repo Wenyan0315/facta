@@ -9,7 +9,7 @@
 import pytest
 
 from facta.core.gateway import GatewayConfig, RobustLLM
-from facta.core.llm import LLM, OpenAICompatibleLLM, get_llm
+from facta.core.llm import LLM, OpenAICompatibleLLM, StreamChunk, get_llm
 from facta.core.telemetry import CallLedger, UsageLedger, verify_calls
 from facta.core.types import Message
 
@@ -37,6 +37,21 @@ class BoomLLM(LLM):
 
     def generate(self, messages, tools=None) -> Message:
         raise RuntimeError("网络断了")
+
+
+class TwoChunkStreamLLM(LLM):
+    """流式两块的假模型：第二块带 usage（H1 复现用）。"""
+
+    name = "two_chunk"
+
+    def generate(self, messages, tools=None) -> Message:
+        raise AssertionError("H1 用例只应走流式")
+
+    def generate_stream(self, messages, tools=None):
+        yield StreamChunk(content="你")
+        yield StreamChunk(
+            content="好", usage={"prompt_tokens": 10, "completion_tokens": 2}
+        )
 
 
 class FlakyLLM(LLM):
@@ -226,6 +241,19 @@ def test_bill_omits_prefix_when_no_cache_usage():
 
 
 # ---- 108：成本记账交叉核验（明细账 + call_id 唯一归属 + 观测真源） ----
+
+
+def test_stream_early_close_still_records_success_accounting():
+    """H1：消费一块就 close，成功记账与熔断复位不能被跳过。"""
+    ledger = UsageLedger()
+    llm = RobustLLM(TwoChunkStreamLLM(), ledger, GatewayConfig(cache=False))
+    stream = llm.generate_stream([Message(role="user", content="hi")])
+    assert next(stream).content == "你"
+    stream.close()   # 调用方提前停止消费（GeneratorExit）
+
+    # usage 还没吐到第二块，按已见 usage（None）记一次成功账
+    assert ledger.llm_calls == 1
+    assert ledger.tokens_in == 0
 
 
 def test_verify_calls_matches_total_identity():

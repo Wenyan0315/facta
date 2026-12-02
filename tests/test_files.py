@@ -139,6 +139,29 @@ def test_read_and_search_share_one_sensitive_fence(tmp_path):
         assert leaked not in out
 
 
+def test_blocked_reason_normalizes_absolute_blacklist_entries(tmp_path, monkeypatch):
+    """H6（IR-20261201-06 回归）：数据根归一后条目是绝对路径，读与搜仍须封锁。
+
+    复现「迁根后围栏空转」：BLACKLIST_DIRS 里是 root 内的绝对路径，
+    旧实现用相对 rel 与它比较恒不命中；现按同一基准归一后两侧都生效。
+    """
+    import facta.tools.files as files_mod
+
+    root = tmp_path / "ws"
+    (root / "data" / "memory").mkdir(parents=True)
+    (root / "data" / "memory" / "s.md").write_text("SECRET_TOKEN=leak\n", encoding="utf-8")
+    (root / "ok.py").write_text("SECRET_TOKEN=normal\n", encoding="utf-8")
+    monkeypatch.setattr(
+        files_mod, "_BLACKLIST_DIRS", (str((root / "data" / "memory").resolve()),)
+    )
+
+    with pytest.raises(ValueError, match="敏感"):
+        _resolve_in_workspace("data/memory/s.md", root=root)
+    out = _search_code("SECRET_TOKEN", root=root)
+    assert "ok.py" in out
+    assert "data/memory" not in out
+
+
 def test_search_still_finds_normal_nested_files(tmp_path):
     """方案 A 不得把正常搜索面收窄：嵌套子目录照样能搜到。"""
     (tmp_path / "pkg" / "deep").mkdir(parents=True)
