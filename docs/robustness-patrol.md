@@ -162,7 +162,15 @@
 
 ### orchestrator
 - **M17 `_stuck_check` 阈值与注释口径不一致**：`src/facta/orchestrator/loop.py`，判定用 `streak >= _STUCK_LIMIT - 1`，注释写「达上限即熔断」，实际提前一批熔断。需读 test_run_turn.py 的 stuck 用例定性。
+  - **定性后按拍板只改注释（2026-12-02，循环第十三轮）**：不是缺陷。`streak` 计「与上批相同的重复次数」——第一批立基准为 0，
+    默认 `_STUCK_LIMIT=3` 时 streak 依次 0/1/2，`>= LIMIT-1` 即第 3 批相同触发熔断（前两批照常执行），与注释「连续相同批次达上限即熔断」一致。
+    台账原描述「提前一批」是误读（把 streak 当归零前的批次总数）。已在 `loop.py` 的 `_STUCK_LIMIT` 与 `_stuck_check` docstring 写明 streak 单位，
+    **判定一行不动**（放宽熔断的风险方向不对）。既有 `test_stuck_detection_breaks_identical_tool_batches` / `test_single_repeat_does_not_trip_stuck` 锁行为。
 - **M18 压缩窗口边界无显式保护**：`src/facta/memory/compressor.py` 约 180–226 行，窗口内无 user 消息时 `window_start` 向左扩展，`summarized_upto > start` 时 fresh 变空切片并静默复用缓存。
+  - **复现失败，不补 guard，登记为不成立（2026-12-02，循环第十三轮）**：`summarized_upto` 只会取历史某次的 `window_start`，而 `window_start`
+    随消息追加**单调不减**（起点永远落在同一个或更晚的 user 上），所以 `summarized_upto > start` 不可达。
+    随机追加探测 70038 次 0 命中，且无孤儿 tool、无消息丢失；`fresh` 为空时复用缓存是「窗口外确实没有新积压」的正确零成本行为，不是漏压。
+    回归用例 `tests/test_compressor.py::test_m18_extreme_tool_tail_no_empty_fresh_and_no_loss` 钉住单调性 + 无孤儿 + 不丢消息。
 
 ### server
 - **M19 `cancel_task` 返回值与真实终态不一致**：`src/facta/server/app.py:1046–1049`，running 任务只置 `cancel_requested`，`_task_verdict` 之后才写 TASK_CANCELLED，响应里的 `task.status` 仍是旧值 running；Run 终态与任务终态不同步。测试无该分支断言。
