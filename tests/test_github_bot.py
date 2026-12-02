@@ -6,10 +6,41 @@
 """
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from facta.github_bot import worker
+
+
+class _FakeClient:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _bot_ctx(client: _FakeClient) -> SimpleNamespace:
+    return SimpleNamespace(
+        mcp_clients=[client],
+        ledger=SimpleNamespace(bill=lambda: ""),
+        store=SimpleNamespace(latest=lambda: None),
+        llm=object(),
+        internal_llm=object(),
+    )
+
+
+def _patch_bot(monkeypatch, ctx: SimpleNamespace) -> None:
+    monkeypatch.setattr(worker, "DRY_RUN", True)
+    monkeypatch.setattr(
+        worker, "gh_json",
+        lambda path: [] if path.endswith("/comments") else {"title": "t"},
+    )
+    monkeypatch.setattr(worker, "gh", lambda *a, **k: "")
+    monkeypatch.setattr(worker, "assemble", lambda provider: ctx)
+    monkeypatch.setattr(worker, "_session_with_persona", lambda c, repo: (object(), object()))
+    monkeypatch.setattr(worker, "render_task", lambda name, variables: "prompt")
 
 
 def _fake_run_ci(monkeypatch, results: list[tuple[str, int]]) -> None:
@@ -43,6 +74,44 @@ def test_verify_trio_red_when_command_itself_errors(monkeypatch):
     ])
     _, _, _, bad = worker._verify_ci_trio()
     assert bad == ["pytest"]
+
+
+def test_fix_issue_closes_mcp_on_run_turn_exception(monkeypatch):
+    # H3：异常路径也必须关闭 MCP 子进程，不留孤儿
+    client = _FakeClient()
+    _patch_bot(monkeypatch, _bot_ctx(client))
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("模型挂了")
+
+    monkeypatch.setattr(worker, "run_turn", boom)
+    with pytest.raises(RuntimeError, match="模型挂了"):
+        worker.run_fix_issue(worker.Progress("1"))
+    assert client.closed
+
+
+def test_fix_issue_closes_mcp_on_early_return(monkeypatch):
+    # H3：未完成早退（result != COMPLETED）同样要关闭
+    client = _FakeClient()
+    _patch_bot(monkeypatch, _bot_ctx(client))
+    monkeypatch.setattr(worker, "run_turn", lambda *a, **k: (worker.RunResult.FAILED, None))
+
+    assert worker.run_fix_issue(worker.Progress("1")) == 1
+    assert client.closed
+
+
+def test_review_pr_closes_mcp_on_exception(monkeypatch):
+    # H3：审查任务异常路径同样收口
+    client = _FakeClient()
+    _patch_bot(monkeypatch, _bot_ctx(client))
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("审查挂了")
+
+    monkeypatch.setattr(worker, "run_turn", boom)
+    with pytest.raises(RuntimeError, match="审查挂了"):
+        worker.run_review_pr(worker.Progress("1"))
+    assert client.closed
 
 
 def test_progress_post_swallows_gh_failure(monkeypatch):

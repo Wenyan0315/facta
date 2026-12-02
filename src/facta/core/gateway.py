@@ -392,6 +392,15 @@ class RobustLLM(LLM):
                 if chunk.usage:
                     usage = chunk.usage
                 yield chunk
+        except GeneratorExit:
+            # H1：调用方提前停止消费（close）——流被关闭不是模型故障，
+            # 按已见 usage 记一次成功账并复位熔断。否则「成功调用」既不计
+            # 成功也不复位，账本恒等式（attempt = calls+retries+failures）
+            # 会因每次提前退出而漂移。
+            self._record_pump_success(
+                usage, attempt, start, attempt_start, first_at, model, context
+            )
+            raise
         except Exception:
             # 中途失败：字已外流，重试=重复说话，降级也一样——只能上抛
             self._ledger.record_llm_failure()
@@ -410,6 +419,22 @@ class RobustLLM(LLM):
             self._on_failure()
             raise
         # 流耗尽 = 调用成功：usage 记账 + 熔断复位 + 计时
+        self._record_pump_success(
+            usage, attempt, start, attempt_start, first_at, model, context
+        )
+
+    def _record_pump_success(
+        self,
+        usage: dict | None,
+        attempt: int,
+        start: float,
+        attempt_start: float,
+        first_at: float,
+        model: str,
+        context: CallContext,
+    ) -> None:
+        """锁死后的一次成功落账（正常耗尽与提前 close 共用同一口径）。"""
+        ttft_ms = self._ms(first_at - attempt_start)
         cost = self._cost_of_usage(usage)
         elapsed_ms = self._ms(time.perf_counter() - attempt_start)
         self._ledger.record_llm(usage, cost, time.perf_counter() - start)

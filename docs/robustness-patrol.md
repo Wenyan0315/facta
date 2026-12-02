@@ -13,6 +13,10 @@
 - 触发：流式调用已 yield 出第一块后，调用方 close() / 抛 GeneratorExit / 未消费完就发起下一次请求，生成器停在 yield 处。
 - 预期 vs 实际：预期每次成功调用都留账；实际尾部 `record_llm` / `_on_success` 不执行，成功调用既不计成功也不复位熔断计数，`call_ledger` 也丢记录。
 - 证据强度：生成器语义级可证实，未跑测试。
+- **已复现并修（2026-12-03，循环第十九轮）**：复现——消费首块后 `close()`，`llm_calls` 仍为 0。修法：成功落账抽成
+  `_record_pump_success`，`_pump_locked` 增加 `except GeneratorExit`——按已见 usage 记一次成功账 + 复位熔断后原样上抛；
+  正常耗尽与提前 close 共用同一口径（账本恒等式不再漂移）。
+  `tests/test_telemetry.py::test_stream_early_close_still_records_success_accounting` 覆盖。
 
 ### H2. 首块 `StopIteration` 破坏 PEP 479 语义，空流按可重试失败处理
 - 位置：`src/facta/core/gateway.py`，`RobustLLM.generate_stream`（读首块的 `next(stream)` 处）
@@ -23,6 +27,10 @@
 - 位置：`src/facta/github_bot/worker.py`，`run_fix_issue` / `run_review_pr`
 - 触发：`run_turn` 抛异常、`result != COMPLETED` 提前 return、`_verify_ci_trio` / `_stage_whitelist` / `gh pr create` 任一失败、以及 `DRY_RUN` 提前 return。
 - 预期 vs 实际：预期与 `__main__.py`「无论正常退出还是异常崩掉都关掉所有工具服务器—不留孤儿进程」一致；实际这些分支都不遍历 `ctx.mcp_clients` 调 `close()`，留下孤儿子进程。
+- **已修（2026-12-03，循环第十九轮）**：抽出 `_close_mcp`（逐个 client 兜异常），`run_fix_issue`/`run_review_pr` 把 assemble 之后的主体
+  收进 `_fix_issue_after_assemble`/`_review_pr_after_assemble`，外层 `try/finally` 统一关闭——`run_turn` 异常、未完成早退、
+  DRY_RUN 早退、无改动/白名单空早退全部覆盖。
+  `tests/test_github_bot.py` 三条用例：fix 异常、fix 早退、review 异常。
 
 ### H4. 同步端点 `?timeout=` 无上限，可打满线程池致服务假死
 - 位置：`src/facta/server/app.py:706`（Query 只校验 `gt=0`）、`app.py:743`（`run._settle_done.wait(timeout=timeout)`，未传时 `timeout=None`）
@@ -42,6 +50,11 @@
 - 位置：`src/facta/paths.py:116–125`（`BLACKLIST_DIRS` 含 `WORKTREES_DIR`）；`src/facta/tools/files.py:68`（`rel == banned or rel.startswith(banned + "/")` 相对比较）；`src/facta/tools/sandbox.py:158–160`（`root / d`，d 为绝对路径时 pathlib 直接返回 d）
 - 触发：`FACTA_DATA_DIR` 迁出 workspace 后，围栏条目变为绝对路径，`rel.startswith("/abs/...")` 永不命中 —— files 侧黑名单空转；sandbox 侧则按绝对路径正常生效。
 - 预期 vs 实际：同一份黑名单在两个消费方语义不同，声明的封锁在执行层落空。
+- **已结案（2026-12-01，IR-20261201-06；2026-12-03 复核注记）**：`files.py` 的 `_blocked_reason` 已对绝对条目做
+  `relative_to(root)` 归一后比较，读（`_resolve_in_workspace`）与搜（`_iter_searchable_text`）共用同一判定；
+  条目在 root 外时 files 本就不可达，交给沙箱侧处理——两侧语义已按「同一真实目标」对齐。
+  **本次巡检 H6 与 IR-20261201-06 是同一问题的残留台账**，不重复修复；补回归用例
+  `tests/test_files.py::test_blocked_reason_normalizes_absolute_blacklist_entries` 锁住「绝对条目 + root 内」的原始空转场景。
 
 ### H7. `KnowledgeBase.search` 对空/空白 query 不短路
 - 位置：`src/facta/knowledge/knowledge_base.py:225-226`（直接 `self.embedder.embed([query])[0]`）
