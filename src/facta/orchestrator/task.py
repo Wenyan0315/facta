@@ -28,6 +28,7 @@ import subprocess
 import threading
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -286,6 +287,12 @@ class TaskStore:
         # ADR 117 §1：调度锁——护「扫描 queued + 置 running + 起 worker」的
         # 原子性（防双起）。住实例：测试每 app 一把天然隔离（ide_lock 同款）。
         self.sched_lock = threading.Lock()
+        # IR-20261202-17：worker 存活的 task_id 集合（sched_lock 护读写）。
+        # 状态字面量不能代替它——worker 已落 waiting-steer 但还在 finally 收口
+        # 沙箱时，用户侧的 resume 会把任务改回 queued；只看 status 会再起一个
+        # worker，两个线程在同一个 Task 对象上抢沙箱/记账（实测：第二个 worker
+        # 撞上正在丢弃的 worktree → 误落 blocked，恢复请求永远没人消费）。
+        self.active_workers: set[str] = set()
         # M5 承诺件 b：状态迁移外发缝（app 层注入任务总线转发）。save 是
         # 「状态迁移 + Run 边界」的唯一落盘收口点，挂这里 = 任务视图每次
         # 变化都有推送。守卫在 save 内（同 Run.emit 外发缝的收口点哲学）。
@@ -365,9 +372,19 @@ class TaskStore:
         task.updated_at = time.time()
         self.root.mkdir(parents=True, exist_ok=True)
         path = self._path(task.task_id)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(asdict(task), ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        # tmp 名必须每写唯一（IR-20261202-17）：调度线程 / worker / API 端点都会
+        # save 同一个任务，固定 ".tmp" 会让两个写者互删临时文件——先 replace 的
+        # 成功，后者的 os.replace 抛 FileNotFoundError，正在收尾的 worker 线程
+        # 当场死掉（任务永久停在 running，resume 请求再没人消费）。
+        tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            tmp.write_text(json.dumps(asdict(task), ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+        finally:
+            # replace 成功后 tmp 已不存在；失败路径清掉自己的尾巴（别人的 tmp
+            # 名字不同，不会被误删）
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
         # M5 承诺件 b：落盘成功后外发（先真值源后投影——推送丢了顶多少刷
         # 一次 UI，落盘不能被外发缝的故障牵连）。守卫在收口点。
         if self.on_save is not None:

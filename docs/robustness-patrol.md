@@ -64,6 +64,24 @@
   `latest()` 只返回 `list_metas()` 里已有文件（`:353-356`），随后 `load()` 读的就是刚写的文件；
   不落盘的空会话无从产生，heal/settle 作用对象一定已落盘。
 
+### H10. 任务 worker 收口窗口内可被起第二个 worker（同一 Task 双线程抢沙箱）
+- 位置：`src/facta/server/app.py` 的 `_task_worker` / `_maybe_start_queued`；`src/facta/orchestrator/task.py` 的 `TaskStore`。
+- 触发：worker 已由 `_task_verdict` 落 `waiting-steer`（状态对外可见），但线程还在 `finally` 里跑 `_task_sandbox_closeout`；
+  此时用户对同一任务发起 `POST /api/tasks/{id}/subtasks/{sid}/resume`（或 `retry`，或普通 resume），
+  端点把任务改回 `queued` 并调调度，调度只看 `status` → 起第二个 worker。
+- 预期 vs 实际：预期同一任务同时只有一个 worker（ADR 117 §1「防双起」）。
+  实际第二个 worker 进 `_ensure_task_worktree` 时撞上第一个 worker 正在丢弃的 worktree，
+  被 `_sandbox_owned` 判归属冲突 → 任务误落 `blocked`；第一只 worker 随后按自己的旧判定收口，
+  `recovery_request` 无人消费，子任务永远停在 `interrupted`。
+- 证据强度：进程内外实测。60 次外部进程压测中 `test_api_resume_flow_end_to_end` 失败 8 次（两类：`recovery_pending` 窗口 6 次、
+  `interrupted` 不停 2 次），线程追踪确认 `WORKER ENTER` 两次进入同一 task_id，第二次 `status=blocked`。
+- 已修（2026-12-02，IR-20261202-17）：`TaskStore` 新增 `active_workers` 存活集（`sched_lock` 护读写）；
+  `_task_worker` 进场登记、`finally` 里 `_release_worker` 先摘标记再调度；调度跳过仍有活 worker 的任务、并发计数也计入它们。
+  - 同批修的还有 `TaskStore.save` 固定 `.tmp` 名竞态（多线程 save 互删临时文件 → `os.replace` 抛 `FileNotFoundError`，
+    正在收尾的 worker 线程当场死掉、任务永久 `running`）：tmp 名改每写唯一 + `finally` 清理。
+  - 覆盖：`tests/test_task.py::test_task_store_concurrent_saves_do_not_collide`；
+    `tests/test_durable_retry.py::test_api_resume_flow_end_to_end` 外部进程压测 60/60 通过（修复前 8/60 失败）。
+
 ---
 
 ## 二、中危问题
@@ -133,7 +151,14 @@
 
 ### knowledge
 - **M15 删除安全阀分子分母口径不一致**：`src/facta/knowledge/sync.py:99–104`，`vanished` 按文件名集合计数，分母 `len(stored_hashes)` 按指纹计数，与 `SyncReport` docstring（`sync.py:41`「按内容指纹计数」）自相矛盾；同内容多文件时统计失真。test_sync.py:110–122 只覆盖内容互异的情况。
+  - **已修（2026-12-02，循环第十二轮）**：`vanished` 改为指纹集合，分子分母同口径；消息改「N 份笔记内容同时消失」。
+    实测：4 个文件（其中 2 个同内容）删掉后报「3 份内容」——存储每个指纹只记首个文件名，同内容副本同时删只计一份，
+    这是去重的固有代价（已写入用例说明）。`tests/test_sync.py::test_mass_deletion_guard_counts_fingerprints_not_filenames` 覆盖。
 - **M16 `ChromaVectorStore` 无异常降级**：`src/facta/knowledge/vector_store.py:138–199`，`upsert/delete/query/get_all/clear` 直调 `self._col` 无 try/except，底层失败直接外抛中断同步流程；`clear` 先 get_all 再 delete，大集合内存与往返放大。无并发保护。
+  - **实测后登记为设计选择（2026-12-02，循环第十二轮）**：注入 upsert 失败——异常上抛（同步失败可见）、库内块数 0（无半截）、
+    恢复后下次同步自愈（added=1）；笔记原文不在同步链路上，无数据丢失。按「不为理论风险提前造复杂度」不吞异常：
+    降级会静默留下陈旧索引，比可见失败更糟。`tests/test_sync.py::test_vector_store_failure_surfaces_and_heals_next_sync` 钉住该语义。
+    `clear` 的往返放大属性能优化项，无真实大库证据，不动。
 
 ### orchestrator
 - **M17 `_stuck_check` 阈值与注释口径不一致**：`src/facta/orchestrator/loop.py`，判定用 `streak >= _STUCK_LIMIT - 1`，注释写「达上限即熔断」，实际提前一批熔断。需读 test_run_turn.py 的 stuck 用例定性。

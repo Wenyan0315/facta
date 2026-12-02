@@ -4,6 +4,7 @@
 与 run_store 常量同值靠 test_run_status_literal_pinned 锁死漂移。
 """
 
+import threading
 import time
 
 from facta.core.telemetry import UsageLedger
@@ -253,6 +254,39 @@ def test_task_store_roundtrip(tmp_path):
     assert loaded.status == TASK_DONE
     assert loaded.run_ids == ["r1"]
     assert billing_totals(loaded)["llm_cost"] == 0.3
+
+
+def test_task_store_concurrent_saves_do_not_collide(tmp_path):
+    """IR-20261202-17：多线程 save 同一任务不得互删临时文件。
+
+    调度线程 / worker / API 端点都会 save；固定 ".tmp" 名时两个写者会互删
+    临时文件——先 replace 的成功，后者的 os.replace 抛 FileNotFoundError，
+    正在收尾的 worker 线程当场死掉（任务永远停在 running）。tmp 名每写唯一后，
+    并发 save 全部成功，磁盘文件是其中一个合法快照。
+    """
+    store = TaskStore(root=tmp_path)
+    task = store.create("并发保存", session_id="20260101-000000")
+    errors: list[BaseException] = []
+
+    def worker(i: int) -> None:
+        try:
+            for _ in range(20):
+                task.continuations = i
+                store.save(task)
+        except BaseException as exc:   # noqa: BLE001  测试：收集所有异常
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    assert (tmp_path / f"{task.task_id}.json").is_file()
+    assert list(tmp_path.glob("*.tmp")) == []          # 不留临时尾巴
+    loaded = TaskStore(root=tmp_path).get(task.task_id)
+    assert loaded is not None and loaded.status == task.status
 
 
 def test_task_store_get_rejects_bad_id(tmp_path):

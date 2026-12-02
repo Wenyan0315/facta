@@ -323,12 +323,19 @@ def test_api_resume_flow_end_to_end(tmp_path):
     assert r2.status_code == 409
 
     # 新 Run 消费请求：回执进会话、记录完成、recovery_request 清空
+    # 等「resume 被完整消费」这件事本身——不能只等任务状态回到 waiting-steer：
+    # 任务在 resume 之前就已经是 waiting-steer，条件立即为真，后台还没消费请求
+    # 时会读到中断现场（IR-20261202-17 的偶发红就是这个窗口）。
+    # 也不能只等 record 落 completed：_consume_recovery 先落记录终态、后清
+    # Task.recovery_request（durable 契约要求回执先持久化再清请求），两者之间有
+    # 一个微秒级窗口，recovery_pending 仍为 True。等「两者都就位」才是消费完成。
     deadline = time.time() + 8
-    while time.time() < deadline:
-        if client.get(f"/api/tasks/{tid}").json()["status"] == "waiting-steer":
-            break
-        time.sleep(0.05)
     view = client.get(f"/api/tasks/{tid}/subtasks").json()
+    while time.time() < deadline and not (
+        view and view[0]["status"] == "completed" and view[0]["recovery_pending"] is False
+    ):
+        time.sleep(0.05)
+        view = client.get(f"/api/tasks/{tid}/subtasks").json()
     assert len(view) == 1 and view[0]["status"] == "completed"
     # P0-3：最近执行段与排队真值来自服务端字段，不靠前端猜
     assert view[0]["last_run_id"] and view[0]["active_run_id"] == ""

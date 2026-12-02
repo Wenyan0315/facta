@@ -2002,12 +2002,22 @@ def _maybe_start_queued(ctx: AppContext, store: RunStore, tasks: TaskStore) -> N
     稳定排序（同秒按 id，自我挑刺 7）。
     """
     with tasks.sched_lock:
-        running = sum(1 for t in tasks.list() if t.status == TASK_RUNNING)
+        # 计数口径：running 状态 + 还在收尾的 worker（IR-20261202-17）。后者在
+        # 落终态/等改向之后仍占一个线程（正在 closeout 沙箱），必须计入并发。
+        running = sum(
+            1
+            for t in tasks.list()
+            if t.status == TASK_RUNNING or t.task_id in tasks.active_workers
+        )
         queued = sorted(
             (t for t in tasks.list() if t.status == TASK_QUEUED),
             key=lambda t: (t.created_at, t.task_id),
         )
         for t in queued:
+            if t.task_id in tasks.active_workers:
+                # 上一段 worker 尚未退出（终态已可见、正在 finally 收口）：此时
+                # 由它退出前的这次调度接手（IR-20261202-17 双 worker 竞态）。
+                continue
             if running >= TASK_MAX_CONCURRENT_TASKS:
                 break
             t.status = TASK_RUNNING
@@ -2027,6 +2037,21 @@ def _queue_tick(ctx: AppContext, store: RunStore, tasks: TaskStore) -> None:
             logger.warning("队列巡检异常（续跳）", exc_info=True)
 
 
+def _release_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task_id: str) -> None:
+    """worker 退出收口：先摘存活标记，再调度下一个（IR-20261202-17）。
+
+    两步不在一把 sched_lock 里——_maybe_start_queued 自己会拿 sched_lock，
+    先摘后调，才能让「收口窗口里被 resume 改回 queued」的任务在这一刻被看见
+    并起一个（而不是被自己残留的标记挡住）。
+    """
+    with tasks.sched_lock:
+        tasks.active_workers.discard(task_id)
+    try:
+        _maybe_start_queued(ctx, store, tasks)
+    except Exception:
+        logger.warning("终态触发调度异常（由巡检兜底）", exc_info=True)
+
+
 def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task) -> None:
     """任务宿主循环（§3）：循环调用既有 _run_worker，逐轮判定续跑/熔断/收尾。
 
@@ -2037,6 +2062,11 @@ def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task)
     零分叉原则：每轮照旧 save+finish+settle（076 保底不变式逐轮成立），
     任务路径逐轮复用聊天路径的 _run_worker——两套执行体才是漂移温床。
     """
+    # IR-20261202-17：先占位再干活——调度侧据此识别「本任务已有活着的 worker」，
+    # 不会在 finally 收口窗口里再起一个（否则两个 worker 抢同一沙箱：实测第二个
+    # worker 撞上正在丢弃的 worktree → 误落 blocked，恢复请求永远没人消费）。
+    with tasks.sched_lock:
+        tasks.active_workers.add(task.task_id)
     threading.Thread(target=_fuse_guard, args=(ctx, store, tasks, task), daemon=True).start()
     approvals = _approval_store_for(tasks)   # P1 审批仓（同落盘根单例，端点同源）
     text = task.next_text
@@ -2054,12 +2084,12 @@ def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task)
             task.status = TASK_FAILED
             task.blocked_reason = f"重启恢复代打失败：{type(exc).__name__}：{detail}"
             tasks.save(task)
-            _maybe_start_queued(ctx, store, tasks)
+            _release_worker(ctx, store, tasks, task.task_id)
             return
     # 线五①：chat 任务默认沙箱隔离（skill 任务不套——边界注记在开箱助手）
     wt, ok = _ensure_task_worktree(tasks, task)
     if not ok:
-        _maybe_start_queued(ctx, store, tasks)   # 已落 blocked，调度下一位
+        _release_worker(ctx, store, tasks, task.task_id)   # 已落 blocked，调度下一位
         return
     try:
         while True:
@@ -2118,13 +2148,10 @@ def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task)
     finally:
         # 线五①：沙箱收口先行（有改动保留待显式收口/续跑复用，空沙箱就地清）
         _task_sandbox_closeout(tasks, task, wt)
-        # 任务离开 running（终态/熔断/取消/异常）→ 拉起下一个排队任务
-        # （ADR 117 §1 触发点②）。锁重入安全：_maybe_start_queued 拿
-        # sched_lock，此处不在锁内。
-        try:
-            _maybe_start_queued(ctx, store, tasks)
-        except Exception:
-            logger.warning("终态触发调度异常（由巡检兜底）", exc_info=True)
+        # 任务离开 running（终态/熔断/取消/异常）→ 摘存活标记、拉起下一个排队
+        # 任务（ADR 117 §1 触发点②）。摘标记必须在调度前：resume 在收口窗口里
+        # 改回 queued 的任务，要等这里摘完标记才允许再起 worker（IR-20261202-17）。
+        _release_worker(ctx, store, tasks, task.task_id)
 
 
 def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
