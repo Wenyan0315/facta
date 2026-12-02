@@ -42,6 +42,24 @@ logger = logging.getLogger(__name__)
 _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
 
+def _is_empty_stream(exc: BaseException) -> bool:
+    """空流判定（H2）：真 StopIteration，或 PEP 479 转成的 RuntimeError。
+
+    `generate_stream` 在首块前结束有两种形态：生成器直接 return（next 抛
+    StopIteration），或生成器体内抛 StopIteration（PEP 479 在 yield 边界转成
+    `RuntimeError("generator raised StopIteration")`，cause/context 保留原
+    StopIteration）。两者都不是网络故障，不能进可重试路径。
+    """
+    if isinstance(exc, StopIteration):
+        return True
+    if isinstance(exc, RuntimeError):
+        return (
+            isinstance(exc.__cause__, StopIteration)
+            or isinstance(exc.__context__, StopIteration)
+        )
+    return False
+
+
 @dataclass
 class GatewayConfig:
     """网关各件衣服的参数（评审 B 条：收敛构造参数，防签名膨胀）。
@@ -255,7 +273,14 @@ class RobustLLM(LLM):
                     first = next(stream)   # 惰性：真正的网络请求发生在这一行
                     first_at = time.perf_counter()   # R1：TTFT 计时锚点
                 except Exception as exc:
-                    error = exc
+                    # H2：空流不是网络故障，不进可重试路径；统一成显式错误
+                    # 上抛——否则 StopIteration 越过生成器边界还要被 PEP 479
+                    # 再转一手，或被外层 for 当作正常结束静默吞掉。
+                    empty = _is_empty_stream(exc)
+                    error = (
+                        RuntimeError("模型返回空流（首块前即结束，疑似上游协议异常）")
+                        if empty else exc
+                    )
                     # 首块之前失败：TTFT 缺失（None），不能拿总耗时冒充
                     self._call_ledger.record(
                         self.name, 1, None, "error",
@@ -266,7 +291,7 @@ class RobustLLM(LLM):
                             elapsed_ms=self._ms(time.perf_counter() - attempt_start)
                         ),
                     )
-                    if not self._should_retry(exc) or attempt == self._cfg.retries:
+                    if empty or not self._should_retry(exc) or attempt == self._cfg.retries:
                         break
                     self._ledger.record_retry()
                     if self._cfg.backoff:
@@ -718,7 +743,10 @@ class FallbackLLM(LLM):
             except BudgetExceededError:
                 raise   # 预算耗尽不是候选故障——拦住就走，不降级不换候选
             except Exception as exc:
-                errors.append(f"{candidate.name}: {exc}")
+                errors.append(
+                    f"{candidate.name}: "
+                    + ("空流（首块前即结束）" if _is_empty_stream(exc) else str(exc))
+                )
             else:
                 yield first   # 从这里开始这段话的每一个字都算数了
                 yield from stream

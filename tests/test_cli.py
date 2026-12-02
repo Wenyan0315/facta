@@ -1,8 +1,9 @@
-"""CLI 事件打印的字段防御（巡检 M29）。
+"""CLI 事件打印与入口校验（巡检 M29 / L23）。"""
 
-`_cli_on_event` 是内核 on_event 缝的 CLI 实现——它拿到的事件可能来自旧账本/
-外部源，缺字段时必须跳过，不能把 KeyError 冒泡回内核打断整轮。
-"""
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 from facta.cli import _cli_on_event
 
@@ -18,3 +19,18 @@ def test_step_updated_prints_when_fields_present(capsys):
     out = capsys.readouterr().out
     assert "#1 → done" in out
     assert "做完" in out
+
+
+def test_unknown_provider_prints_choices_and_exits_2():
+    # L23：未知 provider 给可用列表 + 退出码 2，而不是 assemble 里 traceback
+    root = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": str(root / "src")}
+    proc = subprocess.run(
+        [sys.executable, "-m", "facta", "definitely-not-a-provider"],
+        cwd=root, capture_output=True, text=True, timeout=120, env=env,
+        check=False,
+    )
+    assert proc.returncode == 2
+    out = proc.stdout + proc.stderr
+    assert "未知的模型提供方" in out
+    assert "deepseek-flash" in out

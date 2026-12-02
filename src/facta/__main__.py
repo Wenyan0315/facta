@@ -12,6 +12,7 @@ import threading
 
 from facta import __version__
 from facta.cli import EXIT_NEW, run_chat
+from facta.core.llm import PROVIDERS
 from facta.core.telemetry import verify_calls
 from facta.memory.store import Session, derive_title
 from facta.orchestrator.assemble import assemble, settle_session
@@ -45,6 +46,12 @@ def main() -> None:
     # （M10 主力切换：bench 题库轨道综合 86% 第一 + ECE 0.042 最佳；
     #  python -m facta deepseek 可切回 chat 档，供应商表另有 siliconflow）
     provider = sys.argv[1] if len(sys.argv) > 1 else "deepseek-flash"
+    # L23：入口先验 provider，未知值给可用清单后以 2 退出——不让
+    # assemble 内部抛 ValueError 带 traceback 出去（脚本里像崩溃而非用错参数）。
+    choices = sorted({*PROVIDERS, "mock", "echo", "repeat"})
+    if provider not in choices:
+        print(f"未知的模型提供方：{provider}\n可选：{', '.join(choices)}")
+        raise SystemExit(2)
 
     # 组装依赖（单一真值源 S2a）：账本/embedder/双链/知识库/会话仓库/工具/MCP
     # 全在 assemble 里，本入口只解析 provider 再拿结果
