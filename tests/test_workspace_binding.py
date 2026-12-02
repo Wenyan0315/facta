@@ -44,10 +44,18 @@ from facta.tools.worktree import cleanup_stale_worktrees, create_worktree
 
 
 def _git(repo: Path, *args: str) -> str:
-    """真 git 命令（测试地基）：成功回 stdout，check=True 炸掉即用例失败。"""
+    """真 git 命令（测试地基）：成功回 stdout，失败即用例失败。
+
+    失败时把 stderr 一起带进断言消息——git 128 一类的退出码只看 message
+    分不清「锁冲突 / 读不到配置 / 无内容可提交」，stderr 才是证据。
+    """
     proc = subprocess.run(
-        ["git", *args], cwd=repo, check=True, capture_output=True, text=True
+        ["git", *args], cwd=repo, check=False, capture_output=True, text=True
     )
+    if proc.returncode != 0:
+        raise AssertionError(
+            f"git {' '.join(args)} 在 {repo} 失败（exit {proc.returncode}）：\n{proc.stderr}"
+        )
     return proc.stdout.strip()
 
 

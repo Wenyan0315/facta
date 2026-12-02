@@ -230,6 +230,12 @@ def register_note_tools(registry: ToolRegistry, ctx: ToolContext) -> None:
                 return f.read()
         except FileNotFoundError:
             return f"知识库里没有 {filename} 这个笔记。"
+        except UnicodeDecodeError:
+            # 巡检 M11：不是 UTF-8 文本——「读不出内容」不等于「工具执行失败」
+            return f"{filename} 不是有效的 UTF-8 笔记文本，无法读取。"
+        except OSError as e:
+            # 巡检 M11：目标是目录（x.md 同名目录）等读失败情形，回可自纠提示
+            return f"读取 {filename} 失败：{e}（可能不是普通文件）"
 
     def write_note(filename: str, content: str) -> str:
         """把一篇笔记写入知识库目录，带安全检查 + 内容门槛 + 查重闸门。"""
@@ -257,6 +263,9 @@ def register_note_tools(registry: ToolRegistry, ctx: ToolContext) -> None:
         if path.exists():
             return f"已存在同名笔记 {filename}，如需修改请先读取原文，或换一个文件名"
         try:
+            # 巡检 M10：notes_dir 可能还不存在（首次在空工作区建库）——
+            # 先建父目录再写，而不是把「建库」留给启动脚本。
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
             # 053：落盘成功后记来源。只记「工具写的」这一维——它是程序能背书
             # 的事实；「内容抄自网页还是用户原话」只有模型知道，注入下会伪报，

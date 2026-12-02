@@ -193,7 +193,11 @@ def worktree_changes(wt: Path, baseline: str = "", target_branch: str = "") -> C
     「已提交但工作区干净」不得判为无产物（P0-2 根因：这样的产物曾被判空 →
     收口走 discard → branch -D 丢提交）。检查失败进 error，调用方保守保留。
     """
-    code_s, status = _git("status", "--porcelain", cwd=wt)
+    # --no-optional-locks（IR-20261202-12）：只读检查不许碰 index.lock——
+    # 普通 `git status` 会刷索引、短暂持有 index.lock，并发的 add/commit
+    # 拿不到锁即致命 128（任务 DONE 落盘后 closeout 的检查曾这样杀掉外部
+    # commit）。容忍不对称在这里：status 丢锁只是不刷索引，写者丢锁是死。
+    code_s, status = _git("--no-optional-locks", "status", "--porcelain", cwd=wt)
     if code_s != 0:
         return ChangeSet(error=f"（改动检查失败：{status}）")
     staged_lines: list[str] = []
@@ -258,7 +262,7 @@ def _merge_precheck(dest: Path, target_branch: str, branch: str) -> tuple[str, s
             f"目标处于合并中（存在 MERGE_HEAD），请先完成或中止合并"
             f"（目标零改动，产物保留在分支 {branch}）"
         ), cur
-    code_st, dest_status = _git("status", "--porcelain", cwd=dest)
+    code_st, dest_status = _git("--no-optional-locks", "status", "--porcelain", cwd=dest)
     if code_st != 0:
         return f"目标状态检查失败：{dest_status}（目标零改动，产物保留在分支 {branch}）", cur
     if dest_status:
@@ -327,7 +331,7 @@ def commit_and_merge_back(
 
     # ② 按需 commit（Spec 2.2）：仅工作区有未提交改动才 add+commit——
     # 已提交产物直接参与合入，不补空 commit（nothing-to-commit 防御）
-    code_s, porcelain = _git("status", "--porcelain", cwd=wt)
+    code_s, porcelain = _git("--no-optional-locks", "status", "--porcelain", cwd=wt)
     if code_s != 0:
         return "failed", f"改动检查失败：{porcelain}（产物保留在分支 {branch}，worktree：{wt}）"
     if porcelain:

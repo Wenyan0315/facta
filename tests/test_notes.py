@@ -130,6 +130,38 @@ def test_failed_writes_record_no_origin(tmp_path):
     assert not (notes / PROVENANCE_NAME).exists()
 
 
+def test_write_note_creates_missing_notes_dir(tmp_path):
+    """巡检 M10：notes_dir 不存在时 write_note 自己建库（首次在空工作区可用）。
+
+    从前 path.write_text 落在不存在的目录上只能回「写入失败」，
+    首次使用必须先手工建目录，等于把「建库」推给启动脚本。
+    """
+    notes = tmp_path / "notes"          # 故意不 mkdir
+    ctx = ToolContext(notes_dir=notes, kb=None)
+    registry = ToolRegistry()
+    register_note_tools(registry, ctx)
+
+    out = _write(registry, "首篇.md", f"# 首篇\n\n{_LEGIT_ENV}\n")
+    assert "已写入 首篇.md" in out
+    assert (notes / "首篇.md").read_text(encoding="utf-8").startswith("# 首篇")
+    data = json.loads((notes / PROVENANCE_NAME).read_text(encoding="utf-8"))
+    assert data["首篇.md"]["origin"] == "tool"       # 建库后来源链条照样完整
+
+
+def test_read_notes_failure_paths_are_self_correctable(tmp_path):
+    """巡检 M11：目录/非 UTF-8 不再上抛成「工具执行失败」，回可自纠提示。"""
+    registry, notes = _registry(tmp_path)
+    (notes / "目录.md").mkdir()                       # .md 同名目录
+    (notes / "二进制.md").write_bytes(b"\xff\xfe\x00 not utf-8")
+
+    out_dir = registry.execute("read_notes", json.dumps({"filename": "目录.md"}))
+    out_bin = registry.execute("read_notes", json.dumps({"filename": "二进制.md"}))
+    for out in (out_dir, out_bin):
+        assert "工具执行失败" not in out
+    assert "不是普通文件" in out_dir
+    assert "UTF-8" in out_bin
+
+
 def test_search_marks_only_human_edited(tmp_path):
     """裁定三：只在人工改过时出声。人工＝用户背书过、模型写＝待核；
     每篇都标「来源：工具」是给模型看的噪音。"""
