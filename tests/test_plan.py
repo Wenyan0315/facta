@@ -898,6 +898,28 @@ def _verify_setup(tmp_path, monkeypatch, judge, approve, *, complete: bool = Tru
     return session, registry, calls, (stub if approve is not None else None)
 
 
+def test_finish_plan_confirm_exception_keeps_plan_active(tmp_path, monkeypatch):
+    """巡检 M13：确认通道抛异常 ≠ 用户拒绝，也不能炸掉收官。
+
+    从前 confirm 直接写在 if 条件里，异常会穿透 _finish_plan → registry 兜底成
+    「工具执行失败」，计划状态未变但模型不知道能不能重试。按拍板回可自纠错误串、
+    计划保持活跃：临时故障可重试，不把本轮已完成的交付判断判死。
+    """
+    judge = _JudgeLLM(_DRIFT)
+    session, registry, _, _ = _verify_setup(tmp_path, monkeypatch, judge, True)
+
+    def boom(name: str, args: dict) -> bool:
+        raise RuntimeError("确认通道超时")
+
+    out = registry.execute("finish_plan", '{"summary": "两步全部完成"}', boom)
+    assert "确认通道出错" in out and "RuntimeError" in out
+    assert "计划收官暂停" in out and "仍然活跃" in out
+    assert "不是**你的总结被判不合格" in out        # 不让模型误改总结
+    assert "重试 finish_plan" in out
+    assert session.plan.active is not None and not session.plan.archive
+    assert not (tmp_path / _LEDGER).exists()       # 没走归档，台账不该落
+
+
 def test_finish_plan_drift_rejected_keeps_plan_active(tmp_path, monkeypatch):
     # 判定标准①：漂移 + 人拒 ⇒ 不归档、计划留在 active（整改路可用）。
     # 指路必须是**真能走通**的路：此时全步骤已终态，update_plan_step 改不动

@@ -122,7 +122,14 @@
     `tests/test_files.py::test_read_and_search_share_one_sensitive_fence` 对称断言（读拒的搜也必须搜不到）；
     `test_search_still_finds_normal_nested_files` 钉住「搜索面未被收窄」。
 - **M13 `_finish_plan` 的 confirm 异常未兜底**：`src/facta/tools/plan.py` 约 380–420 行，`_verify_delivery` 里确认通道抛异常未包 try/except，会把收官炸掉而非降级。
+  - **已修（2026-12-02，循环第十一轮）**：confirm 调用包 `except Exception`，按拍板回可自纠错误串
+    （「确认通道出错…计划仍然活跃…这是临时故障，不是总结不合格，请稍后重试」），计划状态不变、不写台账。
+    `tests/test_plan.py::test_finish_plan_confirm_exception_keeps_plan_active` 覆盖。
 - **M14 `_write_file` 父目录为 symlink 时先建外部目录**：`src/facta/tools/files.py` 约 250–290 行，`mkdir(parents=True)` 先执行，写盘阶段才失败，留下外部空目录。
+  - **登记为已知限制（2026-12-02，实测不可确定性复现）**：实测三种 symlink 形态（指向外部已存在目录、指向外部不存在路径、
+    指向 root 内不存在目录）——前两种在 `_resolve_in_workspace` 的 `resolve()` + `is_relative_to` 就被「路径越界」拒掉，
+    `mkdir` 不执行、外部零残留；第三种落在 root 内属正常。剩余窗口只有 TOCTOU（resolve 与 mkdir 之间目录被换成 symlink），
+    按原则不为理论竞态提前加复杂度（加 resolve 前置判定也关不掉这个窗）。
 
 ### knowledge
 - **M15 删除安全阀分子分母口径不一致**：`src/facta/knowledge/sync.py:99–104`，`vanished` 按文件名集合计数，分母 `len(stored_hashes)` 按指纹计数，与 `SyncReport` docstring（`sync.py:41`「按内容指纹计数」）自相矛盾；同内容多文件时统计失真。test_sync.py:110–122 只覆盖内容互异的情况。

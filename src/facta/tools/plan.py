@@ -375,18 +375,29 @@ def register_plan_tools(registry: ToolRegistry, ctx: ToolContext) -> None:
             _verify_delivery(ctx.llm, view, summary)
             if view is not None and view.is_complete() else None
         )
-        if drift is not None and confirm is not None and not confirm(
-            "finish_plan", {"summary": summary, "drift": drift},
-        ):
-            return (
-                f"计划收官被用户拒绝：回验发现收官总结与计划步骤的产出对不上——{drift}\n"
-                "计划**仍然活跃**（未归档），请整改后重新收官。注意所有步骤都已是终态，"
-                "update_plan_step 改不动（终态锁定），三条真能走的路：① 计划本身有变或"
-                "状态写错了，用 make_plan 修订——给完整新表、每步显式声明 status（修订"
-                "可以把终态步骤重开为 in_progress，需用户确认）；② 缺的产出真去补齐，"
-                "再按 ① 修订状态；③ 只是总结说过头了，就用如实的 summary 重新收官。"
-                "不要只改措辞掩盖差异。"
-            )
+        if drift is not None and confirm is not None:
+            # 巡检 M13：确认通道是外部依赖（Web/终端 UI），异常不是「用户拒绝」——
+            # 从前异常直接炸掉收官。按拍板回可自纠错误串、计划保持活跃：临时故障
+            # 可重试，不把本轮产出判死（直接挂起会丢掉已完成的交付判断）。
+            try:
+                approved = confirm("finish_plan", {"summary": summary, "drift": drift})
+            except Exception as exc:   # noqa: BLE001  外部通道任何异常都只降级不炸
+                return (
+                    f"计划收官暂停：确认通道出错（{type(exc).__name__}）——{exc}\n"
+                    "计划**仍然活跃**（未归档），本轮产出没有丢。这是确认通道的临时"
+                    "故障，**不是**你的总结被判不合格；请稍后重试 finish_plan，不要为此"
+                    "修订计划或改措辞。"
+                )
+            if not approved:
+                return (
+                    f"计划收官被用户拒绝：回验发现收官总结与计划步骤的产出对不上——{drift}\n"
+                    "计划**仍然活跃**（未归档），请整改后重新收官。注意所有步骤都已是终态，"
+                    "update_plan_step 改不动（终态锁定），三条真能走的路：① 计划本身有变或"
+                    "状态写错了，用 make_plan 修订——给完整新表、每步显式声明 status（修订"
+                    "可以把终态步骤重开为 in_progress，需用户确认）；② 缺的产出真去补齐，"
+                    "再按 ① 修订状态；③ 只是总结说过头了，就用如实的 summary 重新收官。"
+                    "不要只改措辞掩盖差异。"
+                )
         try:
             board.finish_plan(summary)
         except ValueError as e:
