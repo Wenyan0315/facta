@@ -88,19 +88,23 @@ def sync_notes(kb: KnowledgeBase, notes_dir: Path | str) -> SyncReport:
         all_chunks = [c for _, text in disk.values() for c in chunk_text(text)]
         embedder.fit(all_chunks)
 
-    # 2. 安全阀：按「文件消失」判，修改不算（改内容是合法替换，钱该花）。
+    # 2. 安全阀：按「内容消失」判，修改不算（改内容是合法替换，钱该花）。
     #    挡的是环境事故式的批量消失（目录误移动/同步盘抽风）；小打小闹不拦。
+    #    M15：分子分母统一到内容指纹（与 SyncReport 账本口径一致）。旧实现分子
+    #    是文件名集合、分母是指纹，同内容多副本时两者不同单位。统一后语义是
+    #    「多少份内容同时消失」——存储每个指纹只记首个文件名，同内容的多个
+    #    副本同时删也只计一份（去重的固有代价，已记入巡检台账）。
     current_names = {name for name, _ in disk.values()}
     vanished = {
-        meta["source"]
+        meta["hash"]
         for meta in stored.values()
-        if meta["hash"] in to_remove_hashes
-    } - current_names
+        if meta["hash"] in to_remove_hashes and meta["source"] not in current_names
+    }
     if len(vanished) >= GUARD_MIN_FILES and (
         len(vanished) / max(len(stored_hashes), 1) > DELETE_GUARD_RATIO
     ):
         raise RuntimeError(
-            f"疑似笔记目录异常：{len(vanished)} 篇笔记同时消失"
+            f"疑似笔记目录异常：{len(vanished)} 份笔记内容同时消失"
             f"（占比 {len(vanished) / max(len(stored_hashes), 1):.0%}），已中止同步。"
             "请先确认笔记目录状态；若确属正常大清理，请处理后重试。"
         )

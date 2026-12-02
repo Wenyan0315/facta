@@ -111,6 +111,51 @@ def test_mass_deletion_guard(tmp_path):
         sync_notes(kb, tmp_path)
 
 
+def test_mass_deletion_guard_counts_fingerprints_not_filenames(tmp_path):
+    """M15：安全阀分子分母统一到内容指纹（同内容多副本只算一份）。"""
+    _write(tmp_path, "a.md", "同内容")
+    _write(tmp_path, "b.md", "同内容")      # 与 a 共用指纹，入库只记首个文件名
+    for name in ("c.md", "d.md", "e.md"):
+        _write(tmp_path, name, f"独有内容{name}")
+    kb = KnowledgeBase(CountingEmbedder())
+    sync_notes(kb, tmp_path)
+    assert len({m["hash"] for m in kb.store.get_all().values()}) == 4
+
+    for name in ("a.md", "b.md", "c.md", "d.md"):
+        (tmp_path / name).unlink()
+
+    # 删了 4 个文件，但只有 3 份内容（指纹）消失——计数单位是内容，消息也这么说
+    with pytest.raises(RuntimeError, match="3 份笔记内容同时消失"):
+        sync_notes(kb, tmp_path)
+
+
+def test_vector_store_failure_surfaces_and_heals_next_sync(tmp_path):
+    """M16 实测结论：底层失败上抛（同步失败必须可见），下次同步自愈。
+
+    不做 try/except 降级：吞掉异常会静默留下陈旧索引，比同步失败更糟。
+    笔记原文不在同步链路上，失败只影响索引，重建即可。
+    """
+    from facta.knowledge.vector_store import InMemoryVectorStore
+
+    class FlakyStore(InMemoryVectorStore):
+        fail = True
+
+        def upsert(self, ids, chunks, vectors, metadatas):
+            if self.fail:
+                raise RuntimeError("向量库写入失败")
+            return super().upsert(ids, chunks, vectors, metadatas)
+
+    _write(tmp_path, "x.md", "内容X")
+    kb = KnowledgeBase(CountingEmbedder(), FlakyStore())
+    with pytest.raises(RuntimeError, match="向量库写入失败"):
+        sync_notes(kb, tmp_path)
+    assert kb.store.count() == 0                # 失败不留半截块
+
+    kb.store.fail = False                       # 库恢复后：下次同步补齐
+    report = sync_notes(kb, tmp_path)
+    assert report.added == 1 and kb.store.count() == 1
+
+
 def test_small_deletion_passes_guard(tmp_path):
     # 对照：删 1 篇不满下限 → 正常通过，不被安全阀误伤
     _write(tmp_path, "a.md", "AAAA")
