@@ -13,6 +13,7 @@
   重试次数只有 wrapper 数得清。
 """
 
+import copy
 import hashlib
 import json
 import logging
@@ -40,6 +41,18 @@ logger = logging.getLogger(__name__)
 
 # 值得重试的 HTTP 状态：限流 + 服务器侧暂时性错误
 _RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+
+
+def _copy_cached(msg: Message) -> Message:
+    """缓存对外副本：只深拷贝 tool_calls（L1）。
+
+    `replace` 是浅拷贝——`tool_calls` 的 list/dict 与缓存本体共享引用，
+    调用方原地改参数就会污染缓存（旧注释把这写成「已知边界」，实测可复现）。
+    content/usage 没有可变共享面，整体 deepcopy 没必要。
+    """
+    if not msg.tool_calls:
+        return replace(msg)
+    return replace(msg, tool_calls=copy.deepcopy(msg.tool_calls))
 
 
 def _is_empty_stream(exc: BaseException) -> bool:
@@ -148,7 +161,7 @@ class RobustLLM(LLM):
                     timing=Timing(elapsed_ms=0),
                     context=self._context_of(messages, tools),
                 )
-                return replace(cached)
+                return _copy_cached(cached)
 
         # d 衣：熔断闸门。open 且冷却未到 → CircuitOpenError 快速失败；
         #        冷却期满 → 半开放行这一次试探（结局由本次调用的成败决定）
@@ -201,11 +214,8 @@ class RobustLLM(LLM):
                     self._on_success()
                     if key is not None:
                         self._store(key, reply)
-                    # 存进缓存的对象绝不外流：返回副本——调用方拿到的手伸不进缓存。
-                    # 注意 replace 是浅拷贝：tool_calls 列表仍与缓存本体共享引用——
-                    # 「缓存不可被改」靠「消息按不可变使用」的约定成立；若有人改动
-                    # 返回消息的 tool_calls 列表，隔离会被击穿（已知边界）
-                    return replace(reply)
+                    # 存进缓存的对象绝不外流：返回深拷贝 tool_calls 的副本（L1）
+                    return _copy_cached(reply)
 
             # 最终失败：记账 + 熔断计数 + 原样抛给上层（FallbackLLM / 主循环）
             # （逐尝试笔已在循环里落，这里只补累计尺与熔断）
@@ -246,7 +256,7 @@ class RobustLLM(LLM):
                 )
                 yield StreamChunk(
                     content=cached.content or "",
-                    tool_calls=cached.tool_calls,
+                    tool_calls=copy.deepcopy(cached.tool_calls or []),
                     usage=getattr(cached, "usage", None),
                 )
                 return
@@ -616,7 +626,7 @@ class SemanticCacheLLM(LLM):
                 cached = self._best_match(qvec)
                 if cached is not None:
                     self._ledger.record_cache_hit()
-                    return replace(cached)  # 副本外流，缓存本体不可被改（同精确档）
+                    return _copy_cached(cached)  # 深拷贝 tool_calls，缓存本体不可被改（L1）
 
         reply = self._inner.generate(messages, tools)
 

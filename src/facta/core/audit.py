@@ -14,9 +14,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from datetime import datetime
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 READONLY_RESULT_MAX = 100   # L0 结果摘要长度
 WRITE_RESULT_MAX = 500      # L1 结果摘要长度
@@ -71,4 +74,14 @@ class AuditLog:
         path = self._dir / f"audit-{day}.jsonl" if day else files[-1]
         if not path.is_file():
             return []
-        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+        # L3：进程崩溃可能留下半行。坏行跳过并留痕，不能让一行截断
+        # 把当天其余可解析的审计记录一起丢掉。
+        events: list[dict] = []
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if not line:
+                continue
+            try:
+                events.append(json.loads(line))
+            except json.JSONDecodeError:
+                logger.warning("审计坏行已跳过：%s:%d", path.name, lineno)
+        return events
