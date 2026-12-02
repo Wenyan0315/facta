@@ -22,6 +22,12 @@
 - 位置：`src/facta/core/gateway.py`，`RobustLLM.generate_stream`（读首块的 `next(stream)` 处）
 - 触发：空流，或候选 `generate_stream` 在 yield 之前抛 StopIteration。
 - 预期 vs 实际：预期失败统一以显式异常上抛；实际 StopIteration 被 `except Exception` 捕获、因无 status_code 被判可重试，最终 `raise error` 越过生成器边界会被转成 RuntimeError 或被外层 for 当作正常结束静默吞掉。
+- **已复现并修（2026-12-03，循环第二十轮）**：两种形态都复现——空流（生成器首块前 return）被 `except Exception` 判可重试、
+  重试到上限；生成器体内抛 StopIteration 被 PEP 479 转成 `RuntimeError("generator raised StopIteration")` 后同样重试。
+  修法：新增 `_is_empty_stream`（真 StopIteration，或 cause/context 为 StopIteration 的 RuntimeError），首块失败时统一转成
+  显式 RuntimeError 且**不进重试路径**；FallbackLLM 的候选失败信息也写「空流（首块前即结束）」。
+  用例：`test_robust_stream_empty_is_explicit_and_not_retried[empty|pep479]`、`test_fallback_names_empty_stream_candidates`；
+  H1 的 `GeneratorExit` 分支用例同时保持通过。
 
 ### H3. `setup`：MCP 子进程只在成功路径关闭（github_bot）
 - 位置：`src/facta/github_bot/worker.py`，`run_fix_issue` / `run_review_pr`
@@ -273,11 +279,15 @@
 - **L16 notes 乐观锁非严格 CAS**：`server/app.py` 的 `notes_save`，「读—比—写」三段无锁，两个并发 PUT 带同一 base_hash 都会通过；`os.replace` 保证不写半截。
 - **L17 `_require_session` 无 sid 白名单**：`server/app.py` 依赖 `store.path(sid).is_file()` 与 ValueError 兜底，无显式字符/长度校验（未构成已证实缺陷）。
 - **L18 `comments[-10:]` 直接取键**：`github_bot/worker.py` 的 `run_fix_issue`，`c['user']['login']`/`c['body']` 在 GitHub ghost 用户（user 为 null）时触发 TypeError。
+  - **已修（2026-12-03，循环第二十轮）**：`.get` 链 + 登录名兜底 `ghost`，`body` 也兜 None，`comments` 本身兜空列表；
+    `tests/test_github_bot.py::test_fix_issue_tolerates_ghost_comment_user` 覆盖 `user=null` / 缺键 / 正常用户三种。
 - **L19 缺凭据错误定位差**：`github_bot/worker.py`，`TOKEN`/`GITHUB_TOKEN` 均空时无前置校验，直到首次 `gh_json` 才以 RuntimeError 暴露。
 - **L20 `_stage_whitelist` 路径解析不全**：`github_bot/worker.py`，`line[3:].split(" -> ")` 只处理 rename，未处理引号转义路径与非 ASCII 路径。
 - **L21 `judge.py` 正则无法抠嵌套 JSON**：`evalkit/judge.py:18`，`\{[^{}]*\}` 遇到嵌套对象返回 None 或被判裁判失灵（已知取舍）。
 - **L22 `is_relevant` 空串恒真**：`evalkit/ranking.py:13`，`expected` 含空字符串时 `exp in chunk` 恒为 True；test 只覆盖空列表。
 - **L23 `__main__.py` provider 无白名单**：`__main__.py:52` 直接 `sys.argv[1]` 传给 `assemble`，未知 provider 以未捕获 traceback 退出（退出码 1）。
+  - **已修（2026-12-03，循环第二十轮）**：入口校验白名单（`PROVIDERS` + mock/echo/repeat），未知值打印可选清单并以 2 退出；
+    `tests/test_cli.py::test_unknown_provider_prints_choices_and_exits_2` 用子进程覆盖退出码与提示。
 
 ---
 

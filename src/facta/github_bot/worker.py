@@ -263,7 +263,9 @@ def run_fix_issue(progress: Progress) -> int:
     body = issue.get("body", "") or ""
     comments = gh_json(f"issues/{ISSUE}/comments")
     comment_text = "\n\n".join(
-        f"@{c['user']['login']}: {c['body']}" for c in comments[-10:]
+        # L18：ghost 用户的 user 为 null（或键缺失），直接取键会 TypeError
+        f"@{(c.get('user') or {}).get('login') or 'ghost'}: {c.get('body') or ''}"
+        for c in (comments or [])[-10:]
     )
 
     branch = f"bot/issue-{ISSUE}"

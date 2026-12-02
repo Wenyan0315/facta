@@ -114,6 +114,37 @@ def test_review_pr_closes_mcp_on_exception(monkeypatch):
     assert client.closed
 
 
+def test_fix_issue_tolerates_ghost_comment_user(monkeypatch):
+    # L18：ghost 用户的 user 为 null / 键缺失，不能 TypeError
+    client = _FakeClient()
+    _patch_bot(monkeypatch, _bot_ctx(client))
+    captured: dict[str, str] = {}
+
+    def capture(name, variables):
+        captured.update(variables)
+        return "prompt"
+
+    monkeypatch.setattr(worker, "render_task", capture)
+    monkeypatch.setattr(
+        worker, "gh_json",
+        lambda path: (
+            [
+                {"user": None, "body": "hi"},
+                {"body": "no-user-key"},
+                {"user": {"login": "alice"}, "body": "yo"},
+            ]
+            if path.endswith("/comments")
+            else {"title": "t"}
+        ),
+    )
+    monkeypatch.setattr(worker, "run_turn", lambda *a, **k: (worker.RunResult.FAILED, None))
+
+    assert worker.run_fix_issue(worker.Progress("1")) == 1
+    assert "@ghost: hi" in captured["comments"]
+    assert "@ghost: no-user-key" in captured["comments"]
+    assert "@alice: yo" in captured["comments"]
+
+
 def test_progress_post_swallows_gh_failure(monkeypatch):
     # M25：进度评论是旁路——gh api 失败只丢进度，不得从 on_event 冒泡
     monkeypatch.setattr(worker, "DRY_RUN", False)

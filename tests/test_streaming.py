@@ -16,6 +16,7 @@ from facta.core.gateway import (
 )
 from facta.core.llm import (
     LLM,
+    LLMUnavailableError,
     MockLLM,
     ScriptedLLM,
     StreamChunk,
@@ -59,6 +60,26 @@ class StreamingFake(LLM):
         )
 
 
+class EmptyStreamLLM(LLM):
+    """空流两种形态（H2）：直接结束 / 在 yield 前抛 StopIteration（PEP 479）。"""
+
+    name = "empty_stream"
+
+    def __init__(self, shape: str = "empty") -> None:
+        self.shape = shape
+        self.streams = 0
+
+    def generate(self, messages, tools=None) -> Message:
+        raise AssertionError("H2 用例只应走流式")
+
+    def generate_stream(self, messages, tools=None):
+        self.streams += 1
+        if self.shape == "pep479":
+            raise StopIteration   # noqa: PLR1708 —— 刻意复现 PEP 479 转换形态
+        if False:            # 强制本函数是生成器（空流 = 首块前即 return）
+            yield StreamChunk()
+
+
 class EchoCountingLLM(LLM):
     """回声假模型 + 调用计数：非流与流式（默认伪流）共用。"""
 
@@ -88,6 +109,27 @@ class FakeEmbedder:
 
 def _ask_stream(llm, text, tools=None):
     return llm.generate_stream([Message(role="user", content=text)], tools)
+
+
+# ---------- H2：空流的异常语义 ----------
+
+@pytest.mark.parametrize("shape", ["empty", "pep479"])
+def test_robust_stream_empty_is_explicit_and_not_retried(shape):
+    """空流不是网络故障：显式报错、不重试（修复前会被判可重试）。"""
+    ledger = UsageLedger()
+    inner = EmptyStreamLLM(shape)
+    llm = RobustLLM(inner, ledger, GatewayConfig(retries=2, backoff=0, cache=False))
+    with pytest.raises(RuntimeError, match="空流"):
+        list(_ask_stream(llm, "hi"))
+    assert inner.streams == 1
+    assert ledger.llm_failures == 1
+    assert ledger.llm_retries == 0
+
+
+def test_fallback_names_empty_stream_candidates():
+    llm = FallbackLLM([EmptyStreamLLM("empty"), EmptyStreamLLM("pep479")], UsageLedger())
+    with pytest.raises(LLMUnavailableError, match="空流"):
+        list(_ask_stream(llm, "hi"))
 
 
 # ---------- 伪流默认（接口演进：老实现零改动获得流能力） ----------
