@@ -41,6 +41,41 @@ class FakeEmbedder:
         return [self.table[t] for t in texts]
 
 
+class ToolCallLLM(LLM):
+    """返回带 tool_calls 的假模型：用于 L1 缓存污染复现。"""
+
+    name = "tool_call"
+
+    def __init__(self) -> None:
+        self.attempts = 0
+
+    def generate(self, messages, tools=None) -> Message:
+        self.attempts += 1
+        return Message(
+            role="assistant",
+            content="",
+            tool_calls=[{
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": '{"path": "a"}'},
+            }],
+        )
+
+
+def test_cache_hit_tool_calls_not_shared_with_cache():
+    # L1：修改返回对象的 tool_calls 不得污染缓存（replace 浅拷贝会共享）
+    ledger = UsageLedger()
+    inner = ToolCallLLM()
+    llm = RobustLLM(inner, ledger, GatewayConfig(retries=0))
+
+    first = _ask(llm, "hi")
+    first.tool_calls[0]["function"]["arguments"] = '{"polluted": true}'
+
+    second = _ask(llm, "hi")
+    assert inner.attempts == 1
+    assert second.tool_calls[0]["function"]["arguments"] == '{"path": "a"}'
+
+
 def _semantic_chain(embedder=None, ledger=None, threshold=0.92):
     """组装语义档测试链：语义缓存 → RobustLLM(精确档+重试) → 假模型。"""
     ledger = ledger or UsageLedger()

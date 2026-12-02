@@ -35,7 +35,7 @@ def _patch_bot(monkeypatch, ctx: SimpleNamespace) -> None:
     monkeypatch.setattr(worker, "DRY_RUN", True)
     monkeypatch.setattr(
         worker, "gh_json",
-        lambda path: [] if path.endswith("/comments") else {"title": "t"},
+        lambda path: [] if path.endswith("/comments") else {"title": "t", "state": "open"},
     )
     monkeypatch.setattr(worker, "gh", lambda *a, **k: "")
     monkeypatch.setattr(worker, "assemble", lambda provider: ctx)
@@ -143,6 +143,41 @@ def test_fix_issue_tolerates_ghost_comment_user(monkeypatch):
     assert "@ghost: hi" in captured["comments"]
     assert "@ghost: no-user-key" in captured["comments"]
     assert "@alice: yo" in captured["comments"]
+
+
+def test_review_pr_skips_closed_pr(monkeypatch):
+    # 事件延迟派发：已合并/关闭的 PR 安静跳过，不染红
+    client = _FakeClient()
+    _patch_bot(monkeypatch, _bot_ctx(client))
+    monkeypatch.setattr(worker, "gh_json", lambda path: {"title": "t", "state": "closed"})
+    monkeypatch.setattr(worker, "assemble", lambda provider: pytest.fail("不应装配"))
+
+    assert worker.run_review_pr(worker.Progress("1")) == 0
+
+
+def test_review_pr_skips_deleted_branch_checkout(monkeypatch):
+    # 分支已删导致 checkout 失败：跳过而不是失败退出
+    client = _FakeClient()
+    _patch_bot(monkeypatch, _bot_ctx(client))
+    monkeypatch.setattr(worker, "DRY_RUN", False)
+    monkeypatch.setattr(worker, "_run", lambda *a, **k: "")
+
+    def bad_gh(*args, **kwargs):
+        if args[:2] == ("pr", "checkout"):
+            raise RuntimeError("could not find remote branch")
+        return ""
+
+    monkeypatch.setattr(worker, "gh", bad_gh)
+    monkeypatch.setattr(worker, "assemble", lambda provider: pytest.fail("不应装配"))
+
+    assert worker.run_review_pr(worker.Progress("1")) == 0
+
+
+def test_main_requires_github_token(monkeypatch, capsys):
+    # L19：缺凭据前置报错并以 2 退出
+    monkeypatch.setattr(worker, "TOKEN", "")
+    assert worker.main() == 2
+    assert "GITHUB_TOKEN" in capsys.readouterr().out
 
 
 def test_progress_post_swallows_gh_failure(monkeypatch):

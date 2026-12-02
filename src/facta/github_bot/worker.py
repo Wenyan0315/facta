@@ -372,6 +372,11 @@ def _post_review(review_body: str) -> None:
 
 def run_review_pr(progress: Progress) -> int:
     pr = gh_json(f"pulls/{PR}")
+    # 事件可能延迟派发：PR 已被合并/关闭（分支随之删除）时安静跳过，
+    # 不让一次过期事件把 bot 工作流染红（合并后 checkout 失败的老问题）。
+    if pr.get("state") != "open":
+        print(f"[facta-bot] PR #{PR} 状态为 {pr.get('state', 'unknown')}，跳过审查（事件延迟派发）")
+        return 0
     title = pr.get("title", "")
     body = pr.get("body", "") or ""
     diff = gh("pr", "diff", PR)
@@ -379,7 +384,11 @@ def run_review_pr(progress: Progress) -> int:
     if not DRY_RUN:
         _run(["git", "config", "user.name", "facta-bot"])
         _run(["git", "config", "user.email", "facta-bot@users.noreply.github.com"])
-        gh("pr", "checkout", PR)
+        try:
+            gh("pr", "checkout", PR)
+        except RuntimeError as exc:
+            print(f"[facta-bot] PR #{PR} 无法 checkout（分支可能已删除），跳过审查：{exc}")
+            return 0
 
     prompt = render_task("review-pr", {
         "number": PR, "title": title, "body": body,
@@ -422,6 +431,11 @@ def _review_pr_after_assemble(
 
 
 def main() -> int:
+    # L19：缺凭据时前置报错——否则首个 gh 调用才以 RuntimeError 暴露，
+    # 定位成本高且容易误以为是业务失败。
+    if not TOKEN:
+        print("[facta-bot] 未配置 GITHUB_TOKEN（或 BOT_TOKEN），无法调用 gh；请设置后重试。")
+        return 2
     number = ISSUE or PR
     progress = Progress(number)
     if TASK not in ("fix-issue", "review-pr"):

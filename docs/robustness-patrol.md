@@ -262,8 +262,15 @@
 > **本轮决定（2026-12-02，拍板）**：L 类不做全量清理——立项成本高于收益；只随相关模块改动顺手修。
 
 - **L1 缓存返回浅拷贝**：`core/gateway.py` 的 `RobustLLM.generate` 缓存命中分支 `replace(cached)` 是浅拷贝，`tool_calls` 列表与缓存共享引用，调用方原地修改会污染缓存。
+  - **已复现并修（2026-12-03，循环第二十一轮）**：复现——命中后改返回 Message 的 `tool_calls[0]["function"]["arguments"]`，
+    再次命中拿到被污染参数。修法：新增 `_copy_cached` 只深拷贝 `tool_calls`（content/usage 无可变共享面，不整体 deepcopy）；
+    精确档命中与入库返回、语义档命中都走它；两处流式伪流 chunk 的 `tool_calls` 也一并深拷贝（同源风险，同批收口）。
+    `tests/test_cache.py::test_cache_hit_tool_calls_not_shared_with_cache` 覆盖。
 - **L2 `_breaker_blocks` 表达含糊**：`core/jev.py` 末行 `return self._half_open and False` 恒为 False，靠副作用放行，逻辑等价但易误读。
 - **L3 `audit.read()` 无坏行容错**：`core/audit.py` 逐行 `json.loads` 未捕获异常，截断行会让整个读取中断。
+  - **已修（2026-12-03，循环第二十一轮）**：逐行解析，坏行 `logger.warning`（文件名:行号）后跳过，其余记录照常返回；
+    `tests/test_audit.py::test_read_skips_bad_line_and_keeps_rest` 覆盖。
+    不可逆边界（登记）：截断行没有换行且后续又追加时，两条会被拼成一行一起判坏——原始字节已不可解析，读侧无法还原。
 - **L4 `todos._save` 固定 tmp 文件名**：`memory/todos.py:66–75` 用 `<name>.tmp` 而非 uuid，跨进程（agent 与 Web 并用）互踩；store.py 已修过同类问题（P1-6），todos 未跟进。
 - **L5 `add/complete` 返回对象易误用**：`memory/todos.py`，返回的是落盘前的那份 Todo，继续修改不影响磁盘且无 docstring 说明。
 - **L6 `load_session` 对顶层非 dict/list 无防御**：`memory/store.py:129–160`，`raw.get` 抛 AttributeError，而 `list_metas` 只捕获 JSONDecodeError/TypeError/OSError，会穿透炸掉清单。test_store.py 未覆盖。
@@ -282,6 +289,8 @@
   - **已修（2026-12-03，循环第二十轮）**：`.get` 链 + 登录名兜底 `ghost`，`body` 也兜 None，`comments` 本身兜空列表；
     `tests/test_github_bot.py::test_fix_issue_tolerates_ghost_comment_user` 覆盖 `user=null` / 缺键 / 正常用户三种。
 - **L19 缺凭据错误定位差**：`github_bot/worker.py`，`TOKEN`/`GITHUB_TOKEN` 均空时无前置校验，直到首次 `gh_json` 才以 RuntimeError 暴露。
+  - **已修（2026-12-03，循环第二十一轮）**：`main()` 入口前置校验，缺失时打印「未配置 GITHUB_TOKEN（或 BOT_TOKEN）」并返回 2；
+    `tests/test_github_bot.py::test_main_requires_github_token` 覆盖。
 - **L20 `_stage_whitelist` 路径解析不全**：`github_bot/worker.py`，`line[3:].split(" -> ")` 只处理 rename，未处理引号转义路径与非 ASCII 路径。
 - **L21 `judge.py` 正则无法抠嵌套 JSON**：`evalkit/judge.py:18`，`\{[^{}]*\}` 遇到嵌套对象返回 None 或被判裁判失灵（已知取舍）。
 - **L22 `is_relevant` 空串恒真**：`evalkit/ranking.py:13`，`expected` 含空字符串时 `exp in chunk` 恒为 True；test 只覆盖空列表。
