@@ -45,6 +45,32 @@ MAX_DIFF_LINES = 40               # write_file 返回的 diff 行数上限
 _BLACKLIST_PARTS = (".env", ".git")
 
 
+def _blocked_reason(rel: str, root: Path) -> str | None:
+    """相对路径的敏感判定（唯一真值源）：命中返回原因，未命中 None。
+
+    巡检 M12：读（`_resolve_in_workspace`）与搜（`_iter_searchable_text`）
+    必须用同一份判定——029 的「防御不对称」就是两侧各写一份必然漂移。
+    这里只做判定，越界（resolve 后不在 root 内）由调用方各自先判：
+    搜索侧遍历产物天然在 root 内，不需要 resolve。
+    """
+    for part in _BLACKLIST_PARTS:
+        if part in Path(rel).parts or rel.startswith(part):
+            return f"敏感路径拒绝访问：{rel}"
+    for banned in _BLACKLIST_DIRS:
+        # H6（IR-20261201-06）：数据根迁出 workspace 后条目是绝对路径，
+        # 与相对 rel 直接比永不命中。只做「按同一基准归一」——条目在 root
+        # 内就折成相对路径再比；边界本身不变（越界断言在 resolve 侧前半段）。
+        banned_rel = banned
+        if Path(banned).is_absolute():
+            try:
+                banned_rel = Path(banned).relative_to(root).as_posix()
+            except ValueError:
+                continue   # 不在本工作区内：本函数管不到，交给沙箱侧
+        if rel == banned_rel or rel.startswith(banned_rel + "/"):
+            return f"敏感目录拒绝访问：{rel}"
+    return None
+
+
 def _resolve_in_workspace(path_str: str, *, root: Path = WORKSPACE_ROOT) -> Path:
     """把用户/模型给的路径安全解析到 workspace 内；越界/敏感即 ValueError。
 
@@ -62,21 +88,9 @@ def _resolve_in_workspace(path_str: str, *, root: Path = WORKSPACE_ROOT) -> Path
         raise ValueError(f"路径越界（只允许项目内相对路径）：{path_str}")
 
     rel = candidate.relative_to(root).as_posix()
-    for part in _BLACKLIST_PARTS:
-        if part in Path(rel).parts or rel.startswith(part):
-            raise ValueError(f"敏感路径拒绝访问：{rel}")
-    for banned in _BLACKLIST_DIRS:
-        # H6（IR-20261201-06）：数据根迁出 workspace 后条目是绝对路径，
-        # 与相对 rel 直接比永不命中。只做「按同一基准归一」——条目在 root
-        # 内就折成相对路径再比；边界本身不变（越界断言在 _resolve_in_workspace 前半段）。
-        banned_rel = banned
-        if Path(banned).is_absolute():
-            try:
-                banned_rel = Path(banned).relative_to(root).as_posix()
-            except ValueError:
-                continue   # 不在本工作区内：本函数管不到，交给沙箱侧
-        if rel == banned_rel or rel.startswith(banned_rel + "/"):
-            raise ValueError(f"敏感目录拒绝访问：{rel}")
+    reason = _blocked_reason(rel, root)
+    if reason is not None:
+        raise ValueError(reason)
     return candidate
 
 
@@ -124,20 +138,17 @@ def _read_file(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, *, r
 def _iter_searchable_text(root: Path) -> Iterator[tuple[str, str]]:
     """产出 (相对路径, 文本)——黑名单目录/敏感文件/超限/非文本整树跳过。
 
-    黑名单目录整树跳过（含 .venv 几万文件——不跳会搜到天荒地老）；
-    .env 等文件级黑名单此前只挡 read_file 的路径解析，search_code 直接
-    rglob 绕过了它——密钥内容会随命中行吐给模型（评审修复轮）。与
-    _resolve_in_workspace 的 _BLACKLIST_PARTS 同一清单（不 import 那个
-    函数：解析语义不同）。
+    黑名单目录整树跳过（含 .venv 几万文件——不跳会搜到天荒地老）。
+    巡检 M12：敏感判定改走 `_blocked_reason`，与读侧 `_resolve_in_workspace`
+    共用同一份清单与同一套归一规则——此前 search_code 直接 rglob 绕过黑名单，
+    .env 内容会随命中行吐给模型（029「防御不对称」的同一形状）。
     """
     for file in sorted(root.rglob("*")):
         if not file.is_file():
             continue
         try:
             rel = file.relative_to(root).as_posix()
-            if any(rel == b or rel.startswith(b + "/") for b in _BLACKLIST_DIRS) or ".git" in file.parts:
-                continue
-            if any(part in _BLACKLIST_PARTS for part in Path(rel).parts) or rel.startswith(".env"):
+            if _blocked_reason(rel, root) is not None:
                 continue
             if file.stat().st_size > MAX_FILE_BYTES:
                 continue

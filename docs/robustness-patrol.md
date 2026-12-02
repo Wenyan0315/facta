@@ -117,6 +117,10 @@
     「读取失败（可能不是普通文件）」——语义比统一归「没有这个笔记」更准，且都不再落「工具执行失败」。
     `tests/test_notes.py::test_read_notes_failure_paths_are_self_correctable` 覆盖。
 - **M12 `search_code` 与 `read_file` 围栏不对称**：`src/facta/tools/files.py:115–134` 的 `_iter_searchable_text` 用 `rglob` 直遍历，不走 `_resolve_in_workspace`（read_file 在 `:97` 走）；仅靠 `.git`/黑名单前缀/`.env` 文件级跳过。实际泄露面收敛到「未被黑名单覆盖的敏感路径」，但仍属机制不一致。已有部分测试（test_files.py:109、test_review_round.py:41），无对称性断言。
+  - **已修（2026-12-02，循环第十轮，方案 A）**：敏感判定抽成 `_blocked_reason(rel, root)` 唯一真值源，
+    读侧 `_resolve_in_workspace` 抛错、搜侧 `_iter_searchable_text` 跳过，两侧共用同一份清单与绝对路径归一规则。
+    `tests/test_files.py::test_read_and_search_share_one_sensitive_fence` 对称断言（读拒的搜也必须搜不到）；
+    `test_search_still_finds_normal_nested_files` 钉住「搜索面未被收窄」。
 - **M13 `_finish_plan` 的 confirm 异常未兜底**：`src/facta/tools/plan.py` 约 380–420 行，`_verify_delivery` 里确认通道抛异常未包 try/except，会把收官炸掉而非降级。
 - **M14 `_write_file` 父目录为 symlink 时先建外部目录**：`src/facta/tools/files.py` 约 250–290 行，`mkdir(parents=True)` 先执行，写盘阶段才失败，留下外部空目录。
 
