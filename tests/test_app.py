@@ -271,6 +271,28 @@ def test_sync_run_wait_budget_is_bounded(tmp_path, monkeypatch):
     assert body["status"] == "waiting_approval"
 
 
+def test_run_worker_releases_sync_waiter_when_closeout_raises(tmp_path, monkeypatch):
+    """M22：收官段抛异常也必须 set `_settle_done`，否则同步端点空等满预算。"""
+    from facta.server.run_store import ApprovalStore, RunStore
+
+    ctx = _make_ctx()
+    sid = ctx.store.create(Session())
+    rs = RunStore()
+    run = rs.create_if_idle(sid)
+    monkeypatch.setattr(app_mod, "ledger_path", lambda sid: tmp_path / f"{sid}.jsonl")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("billing boom")
+
+    monkeypatch.setattr(app_mod, "_billing_closeout", boom)
+    with pytest.raises(RuntimeError, match="billing boom"):
+        app_mod._run_worker(
+            ctx, run, "你好", store=rs, approvals=ApprovalStore(tmp_path / "approvals.json"),
+        )
+
+    assert run._settle_done.is_set()
+
+
 def test_messages_endpoint_filters_to_storyline():
     # 历史回放只讲故事线：system=人设、tool=中间产物、空 content 纯点菜轮都滤掉
     ctx = _make_ctx()

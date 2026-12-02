@@ -190,10 +190,22 @@
     再评估条件：常驻进程累计 Run 数达万级，或 RSS 出现可归因于 `_runs` 的增长；届时淘汰「终态且无订阅者」的 Run
     （`get`/`list_runs` 已能从盘重建元快照与事件，重放语义不受影响）。
 - **M22 `_settle_done` 未在 finally 中 set**：`src/facta/server/run_store.py`，worker 在 settle 前因未捕获异常退出时，`create_run_sync` 会永久等待（与 H4 叠加放大）。
+  - **已修（2026-12-03，循环第十六轮）**：先复现——把 `_billing_closeout` 换成抛异常后，Run 已 completed 但 `_settle_done` 仍 unset，同步端点只能等满等待预算。
+    修法：收尾段抽成 `_worker_closeout`（顺带控 `_run_worker` 的 PLR0912 分支预算），`_run_worker` 在 `try/finally` 中调用它并保证 `_settle_done.set()` 必执行；
+    收尾异常照旧上抛（线程日志可见），行为不变。`tests/test_app.py::test_run_worker_releases_sync_waiter_when_closeout_raises` 覆盖。
 - **M23 SSE 断连依赖 GC close**：`src/facta/server/app.py` 的 `events`，`finally: run.unsubscribe(q)` 依赖生成器被 close，队列引用可短暂滞留（未见到硬泄漏证据）。
+  - **取证后登记为已知限制（2026-12-03，循环第十六轮）**：真实 uvicorn + httpx 断连实测——1 次断连留 1 个订阅，连续 5 次留 5 个；
+    30s 内不自动释放，`gc.collect()` 后立即归零。结论：**非硬泄漏，是循环 GC 依赖**——Starlette `iterate_in_threadpool` 不为同步生成器做确定性 close，
+    `Run` 常驻 `_runs` 使队列一直有根，须等循环 GC 回收。每项只是空队列 + 挂起生成器帧（KB 级），循环 GC 会周期性清理。
+    确定性清理需把 SSE 端点改 async + `is_disconnected` 轮询（或自定义 Response 关闭钩子），改动面在流式核心，暂无真实压力故不做。
+    再评估条件：浏览器频繁重连场景下 RSS 可归因增长，或 `run._subscribers` 长期高位。
 
 ### github_bot
 - **M24 CI 判定用子串匹配**：`src/facta/github_bot/worker.py` 的 `_verify_ci_trio`，ruff 判绿靠 `"All checks passed" in lint_out`；pytest 判红靠 `"failed" in out or "error" in out`，任何含 error 的用例名/日志都会误判。
+  - **实测并修（2026-12-03，循环第十六轮）**：真实 CI 日志暴露了比子串更硬的问题——bot 的 pytest 命令带 `--timeout 120`，而 dev 依赖没有 `pytest-timeout`，
+    pytest 直接 usage error（退出码 4）：旧实现凭 `"error" in out` 把复验**永远判红**，且测试根本没跑。
+    修法：`_verify_ci_trio` 改按退出码判绿/红（文本只用于展示），并把 `pytest-timeout>=2.3` 加进 dev 依赖（复验保持有界）；
+    绿跑正文出现 failed/error 不再误判，命令跑不起来则如实判红。`tests/test_github_bot.py` 两条用例覆盖两种方向。
 - **M25 Progress 回调无异常隔离**：`worker.py` 的 `Progress.event`/`flush`/`post` 无 try/except，`gh api` 失败（限流、token 失效）异常会从 `on_event` 冒泡打断 `run_turn`，而进度评论本应只是旁路。
 - **M26 review 正文临时文件不删除**：`worker.py` 的 `run_review_pr` 用 `NamedTemporaryFile(delete=False)`，从不删除；`gh pr review` 失败时同样残留。
 
