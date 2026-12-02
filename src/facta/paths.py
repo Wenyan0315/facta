@@ -38,6 +38,11 @@ DATA_ROOT = (
     if os.environ.get("FACTA_DATA_DIR")
     else WORKSPACE_ROOT / "data"
 )
+# M28：上面的「导入期结算」与 `user_memory_path()` 的「每次调用重读 env」是
+# 刻意不同的两种时机：DATA_ROOT 的消费方（围栏/seatbelt profile/相对路径推导）
+# 要求同一进程内处处同源，导入期固定是硬约束；用户记忆是单点覆写，需要测试与
+# 运行期替换，故函数化延迟求值。生产代码里没有「import 后再改
+# FACTA_DATA_DIR」的路径（只有测试 setenv + reload），不为此统一时机。
 
 NOTES_DIR = DATA_ROOT / "notes"   # 知识库笔记目录（语料资产，进 git）
 LEARNED_DIR = DATA_ROOT / "learned"   # M6.4 记忆固化目录（项目级记忆资产，进 git；用户级记忆另行住仓库外）
@@ -89,6 +94,8 @@ def user_memory_path() -> Path:
 
     函数而非常量：消费方三处（assemble / CLI 退出复盘 / Web 归档），
     覆写逻辑跟着真值源走，不散三份（P1「evals 各带副本漂移」的老病）。
+    与 DATA_ROOT 的导入期结算刻意不同（M28）：这里是单点覆写，允许每次调用
+    重读 env（测试 tmp_path 隔离的注入点）。
     """
     if "FACTA_USER_MEMORY" not in os.environ:
         _migrate_legacy_user_dir()

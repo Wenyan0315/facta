@@ -45,6 +45,12 @@ def test_precision_at_k_truncates_at_k():
     assert precision_at_k(["a", "b"], ["a"], 1) == pytest.approx(1.0)
 
 
+def test_precision_at_k_non_positive_k_is_zero():
+    # M30：k<=0 与 recall/staleness 的边界宽容一致，不抛 ZeroDivisionError
+    assert precision_at_k(["a"], ["a"], 0) == 0.0
+    assert precision_at_k(["a"], ["a"], -1) == 0.0
+
+
 def test_recall_at_k_multi_fingerprint_partial():
     # 两条指纹只覆盖一条 → 0.5
     assert recall_at_k(["甲指纹在场"], ["甲", "乙"], 3) == pytest.approx(0.5)

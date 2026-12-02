@@ -14,7 +14,13 @@ def is_relevant(chunk: str, expected: list[str]) -> bool:
 
 
 def precision_at_k(retrieved: list[str], expected: list[str], k: int) -> float:
-    """前 k 条中命中占比。分母固定为 k——没检够也占位，惩罚深度浪费。"""
+    """前 k 条中命中占比。分母固定为 k——没检够也占位，惩罚深度浪费。
+
+    k<=0 返回 0.0（M30：与 recall_at_k 无期望、staleness_at_k 无候选的边界
+    宽容一致；此前 `hits / k` 会抛 ZeroDivisionError）。
+    """
+    if k <= 0:
+        return 0.0
     hits = sum(1 for c in retrieved[:k] if is_relevant(c, expected))
     return hits / k
 
