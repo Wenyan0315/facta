@@ -11,6 +11,7 @@ import pytest
 from facta.tools.files import (
     _list_dir,
     _read_file,
+    _resolve_in_workspace,
     _search_code,
     _write_file,
     read_file_succeeded,
@@ -113,6 +114,37 @@ def test_search_code_skips_sensitive_dirs(tmp_path):
 
     out = _search_code("SECRET_TOKEN", root=tmp_path)
     assert "没有命中" in out
+
+
+def test_read_and_search_share_one_sensitive_fence(tmp_path):
+    """巡检 M12：读与搜对「敏感路径」的判定必须一致（机制对称）。
+
+    先前 search_code 直接 rglob，只靠另一份手写黑名单，与
+    _resolve_in_workspace 各写一份必然漂移。现在两侧共用 _blocked_reason：
+    凡是读侧拒绝的路径，搜侧也必须搜不到；正常文件两侧都可见。
+    """
+    (tmp_path / ".env").write_text("SECRET_TOKEN=leak\n", encoding="utf-8")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / ".env").write_text("SECRET_TOKEN=leak2\n", encoding="utf-8")
+    (tmp_path / "data" / "memory").mkdir(parents=True)
+    (tmp_path / "data" / "memory" / "s.md").write_text("SECRET_TOKEN=leak3\n", encoding="utf-8")
+    (tmp_path / "ok.py").write_text("SECRET_TOKEN=normal\n", encoding="utf-8")
+
+    for sensitive in (".env", "sub/.env", "data/memory/s.md"):
+        with pytest.raises(ValueError):
+            _resolve_in_workspace(sensitive, root=tmp_path)
+    out = _search_code("SECRET_TOKEN", root=tmp_path)
+    assert "ok.py" in out
+    for leaked in (".env", "data/memory/s.md"):
+        assert leaked not in out
+
+
+def test_search_still_finds_normal_nested_files(tmp_path):
+    """方案 A 不得把正常搜索面收窄：嵌套子目录照样能搜到。"""
+    (tmp_path / "pkg" / "deep").mkdir(parents=True)
+    (tmp_path / "pkg" / "deep" / "mod.py").write_text("def target_symbol():\n    pass\n", encoding="utf-8")
+    out = _search_code("target_symbol", root=tmp_path)
+    assert "pkg/deep/mod.py" in out
 
 
 def test_list_dir_one_level(tmp_path):

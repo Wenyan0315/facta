@@ -205,7 +205,9 @@ def _stage_whitelist() -> tuple[list[str], list[str]]:
     拦截组不进 commit、列进 PR 正文供人工核对。
     """
     staged, blocked = [], []
-    status = _run(["git", "status", "--porcelain", "--", ".", *GIT_EXCLUDES])
+    # --no-optional-locks：只读检查不刷索引、不持 index.lock（IR-20261202-14，
+    # 与 tools/worktree.py 同款；此处单线程自洽，但别让两份机制漂移）
+    status = _run(["git", "--no-optional-locks", "status", "--porcelain", "--", ".", *GIT_EXCLUDES])
     for line in status.splitlines():
         path = line[3:].split(" -> ")[-1].strip('"')  # 兼容 rename 的 old -> new
         if path.startswith(COMMIT_ALLOW_PREFIXES) or path in COMMIT_ALLOW_FILES:
@@ -262,7 +264,7 @@ def run_fix_issue(progress: Progress) -> int:
         print(progress.reply[-TRACE_TAIL:])
         return 0
 
-    if not _run(["git", "status", "--porcelain", "--", ".", *GIT_EXCLUDES]).strip():
+    if not _run(["git", "--no-optional-locks", "status", "--porcelain", "--", ".", *GIT_EXCLUDES]).strip():
         progress.post("✅ 调查完毕，但 agent 判断无需修改代码，未产生提交。\n\n" + progress.reply[-2000:])
         return 0
 
