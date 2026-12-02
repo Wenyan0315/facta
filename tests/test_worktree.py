@@ -96,6 +96,38 @@ def _call(name: str, args: dict) -> dict:
 # ---------- 原语 ----------
 
 
+def test_worktree_changes_never_takes_index_lock(git_repo):
+    """IR-20261202-12 机制修复：只读改动检查不写 index → 不持 index.lock。
+
+    实证过的竞态形态：普通 `git status` 刷索引时短暂持有 index.lock；任务
+    DONE 先落盘、closeout 的 `worktree_changes` 再跑，与外部 `git commit`
+    竞锁 → 写者拿不到锁即致命 exit 128（全量套件偶发 git 128 的根因）。
+    容忍不对称是关键：status 丢锁只是不刷索引，写者丢锁是死——只读一方
+    必须让路（--no-optional-locks）。
+    """
+    (git_repo / "base.py").write_text("x = 2\n", encoding="utf-8")
+    index = git_repo / ".git" / "index"
+    before = index.stat().st_mtime_ns
+
+    changes = worktree_changes(git_repo)
+
+    assert "base.py" in changes.summary()          # 结果语义不变
+    assert index.stat().st_mtime_ns == before      # 只读：没写 index → 不抢锁
+
+
+def test_worktree_changes_tolerates_held_index_lock(git_repo):
+    """并发写者持锁期间，只读检查照常出结果、且不动别人的锁。"""
+    (git_repo / "base.py").write_text("x = 3\n", encoding="utf-8")
+    lock = git_repo / ".git" / "index.lock"
+    lock.write_text("", encoding="utf-8")           # 模拟并发写者正持锁
+    try:
+        changes = worktree_changes(git_repo)
+        assert "base.py" in changes.summary()
+        assert lock.exists()                       # 不抢走、不删除别人的锁
+    finally:
+        lock.unlink()
+
+
 def test_create_changes_merge_back(git_repo):
     # 全生命周期：创建 → 改文件 → changes 可见 → 合回 → 主分支有改动
     wt, err = create_worktree()
