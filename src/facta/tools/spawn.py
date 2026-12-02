@@ -360,6 +360,16 @@ def _require(record: SubtaskRecord | None, message: str) -> SubtaskRecord:
     return record
 
 
+def _mark_step_failed(board, step_id: int, reason: str) -> None:
+    """子 agent 异常时把步骤落到 failed（巡检 M8）。
+
+    尽力而为：步骤已被别的路径改成终态时 update_step 会 ValueError，
+    此时异常原因已由调用方回执给父侧，不为此再抛第二次。
+    """
+    with suppress(ValueError):
+        board.update_step(step_id, "failed", note=reason)
+
+
 def _best_effort_fail(
     store: SubtaskStore,
     subtask_id: str,
@@ -1368,12 +1378,20 @@ def register_spawn_tools(registry: ToolRegistry, ctx: ToolContext) -> None:
             # 复用 spawn_subagent 全套（噪声隔离/工具子集/worktree 隔离/确认透传/事件透传/取消透传）
             # 099：tools/max_rounds 透传——两条派发入口参数面对称；子任务工具＝
             # 计划白名单（自动继承）∩ 本参数，不构成第二真值源
-            result_status, conclusion = spawn_subagent(
-                task, llm=sub_llm, registry=registry,
-                tools=tools, max_rounds=max_rounds,
-                worktree=worktree, ctx=ctx, confirm=confirm, on_event=event,
-                should_cancel=should_cancel,
-            )
+            # 巡检 M8：非预期异常（不是 RunResult.FAILED 的正常失败路径）曾让步骤
+            # 永久停在 in_progress，只有 finish_plan 的悬空检查兜住。此处标 failed
+            # 而非回 pending：异常意味着子 agent 状态不可信，重试易重复副作用。
+            try:
+                result_status, conclusion = spawn_subagent(
+                    task, llm=sub_llm, registry=registry,
+                    tools=tools, max_rounds=max_rounds,
+                    worktree=worktree, ctx=ctx, confirm=confirm, on_event=event,
+                    should_cancel=should_cancel,
+                )
+            except Exception as exc:   # noqa: BLE001  兜底：任何异常都要落终态，不留悬空
+                reason = f"子 agent 异常（{type(exc).__name__}）：{exc}"
+                _mark_step_failed(board, step_id, reason)
+                return f"步骤 #{step_id} 执行失败：{reason}\n\n当前计划：\n{format_view(board.view())}"
 
             # 083：按 RunResult 枚举回写 done/failed，不再靠字符串前缀（撞前缀即误判）
             if result_status is not RunResult.COMPLETED:

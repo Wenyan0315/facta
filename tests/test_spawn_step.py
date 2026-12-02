@@ -79,6 +79,28 @@ def test_spawn_step_failure_marks_failed():
     assert session.plan.view().steps[0].status is StepStatus.FAILED
 
 
+def test_spawn_step_unexpected_exception_marks_failed(monkeypatch):
+    """巡检 M8：子 agent 抛非预期异常时步骤落 failed，不停在 in_progress。
+
+    异常意味着子 agent 状态不可信，按拍板标 failed（不回 pending 重试，
+    避免重复副作用）；异常原因写进步骤 note，父侧回执可见。
+    """
+    import facta.tools.spawn as spawn_mod
+
+    registry, session = _setup(ScriptedLLM([]))
+    _make_plan(session)
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("子链炸了")
+
+    monkeypatch.setattr(spawn_mod, "spawn_subagent", boom)
+    out = registry.execute("spawn_step", json.dumps({"step_id": 1, "task": "查资料"}))
+    assert "执行失败" in out and "RuntimeError" in out and "子链炸了" in out
+    step = session.plan.view().steps[0]
+    assert step.status is StepStatus.FAILED
+    assert "子链炸了" in (step.note or "")
+
+
 def test_spawn_step_conclusion_prefix_not_misjudged():
     # 083 对抗性用例：子 agent 正常完成（COMPLETED），但结论恰好以
     # 「子任务失败：」开头——改前 _FAILURE_PREFIXES 误判 failed，改后按

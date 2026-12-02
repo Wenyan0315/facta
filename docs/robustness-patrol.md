@@ -101,7 +101,14 @@
     超时 `os.killpg(..., SIGKILL)` 整组杀；Windows 退化为 `proc.kill()`（已知限制，按拍板只做 POSIX 用例）。
     `tests/test_terminal.py::test_run_command_timeout_kills_grandchildren` 用 `sh -c 'sleep 2; touch marker'` 验证孙进程不残留。
 - **M8 `_spawn_step` 缺 try/finally 兜底**：`src/facta/tools/spawn.py:330–342`，先 `board.update_step(step_id,"in_progress")` 再调 `spawn_subagent`；后者抛非预期异常（非返回 RunResult.FAILED 的路径）时步骤永久停在 in_progress，只能靠 finish_plan 的悬空检查兜住。test_spawn_step.py 无该用例。
+  - **已修（2026-12-02，循环第八轮）**：`spawn_subagent` 外包 `except Exception`，异常时 `_mark_step_failed` 落 failed
+    （按拍板不回 pending：异常意味着子 agent 状态不可信，重试易重复副作用），异常类型与原因写进 note 并回执父侧。
+    `tests/test_spawn_step.py::test_spawn_step_unexpected_exception_marks_failed` 覆盖。
 - **M9 sandbox 的 .env 遮蔽是 wrap 时枚举**：`src/facta/tools/sandbox.py:178–192` 用 `root.glob(".env*") + root.rglob(".env")` 生成遮蔽清单，命令执行期间新建的 .env 不在围栏内（docstring 亦自述）。
+  - **登记为已知限制（2026-12-02，拍板：实测可复现才修）**：本机 macOS 只有 seatbelt 后端（用正则匹配，不受影响），无 bwrap、
+    无容器环境，无法实测内核行为。按 bwrap 语义，真正的暴露面只有「另一并发任务在命令执行期间写入含秘密的 .env、同一命令随即读取」
+    这一窄窗口——同一命令自己创建自己读不含外部秘密，跨命令时下一次 wrap 会重新枚举。bwrap 无正则，能做的只是缩窗
+    （两段式枚举再 exec），不能闭环，故不加复杂度。若将来正式支持并发任务 + Linux bwrap，再评估。
 - **M10 `write_note` 不建父目录**：`src/facta/tools/notes.py` 约 265 行，`path.write_text` 前无 `mkdir(parents=True)`，notes_dir 不存在时只能返回「写入失败」，首次在空工作区使用时无法建库。
 - **M11 `read_notes` 异常暴露面过窄**：`src/facta/tools/notes.py` 只捕获 FileNotFoundError；目标为目录或非 UTF-8 时异常继续上抛（registry 兜底成「工具执行失败」，但语义上应回「没有这个笔记」）。
 - **M12 `search_code` 与 `read_file` 围栏不对称**：`src/facta/tools/files.py:115–134` 的 `_iter_searchable_text` 用 `rglob` 直遍历，不走 `_resolve_in_workspace`（read_file 在 `:97` 走）；仅靠 `.git`/黑名单前缀/`.env` 文件级跳过。实际泄露面收敛到「未被黑名单覆盖的敏感路径」，但仍属机制不一致。已有部分测试（test_files.py:109、test_review_round.py:41），无对称性断言。
