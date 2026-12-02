@@ -293,6 +293,26 @@ def test_run_command_timeout(monkeypatch):
     assert "超时" in _run_command("sleep 5")
 
 
+def test_run_command_timeout_kills_grandchildren(monkeypatch, tmp_path):
+    """巡检 M7：超时杀整个进程组，孙进程不残留（只做 POSIX 用例，拍板）。
+
+    造 `sh -c 'sleep 2; touch marker'`：只杀直接子进程时，sh 死了但 sleep
+    仍会到点执行 touch；killpg 后整组消失，marker 不会出现。
+    """
+    import os
+    import time
+
+    if os.name != "posix":
+        import pytest
+        pytest.skip("进程组语义仅 POSIX（Windows 退化为 kill 直接子进程，已知限制）")
+    monkeypatch.setattr("facta.tools.terminal.TIMEOUT_SECONDS", 0.5)
+    marker = tmp_path / "survivor.txt"
+    out = _run_command(f"sh -c 'sleep 2; touch {marker}'", root=tmp_path)
+    assert "超时" in out
+    time.sleep(2.5)
+    assert not marker.exists()
+
+
 def test_run_command_truncates_long_output(monkeypatch):
     monkeypatch.setattr("facta.tools.terminal.MAX_OUTPUT_CHARS", 10)
     out = _run_command("echo 01234567890123456789")

@@ -168,6 +168,21 @@ def test_tools_registered_and_usable(tmp_path):
     assert "（无待办）" in registry.execute("list_todos", "{}")
 
 
+def test_empty_text_tool_reply_is_self_correctable(tmp_path):
+    """IR-20261202-08：空文本回可自纠提示，不是「工具执行失败」。"""
+    store = _store(tmp_path)
+    registry = ToolRegistry()
+    register_todo_tools(registry, store)
+    registry.execute("add_todo", '{"text": "原文本"}')
+    added = registry.execute("add_todo", '{"text": "   "}')
+    updated = registry.execute("update_todo", '{"todo_id": 1, "text": ""}')
+    for reply in (added, updated):
+        assert "不能为空" in reply
+        assert "工具执行失败" not in reply
+    assert "delete_todo" in updated            # 修改场景给出下一步可执行动作
+    assert "原文本" in registry.execute("list_todos", "{}")
+
+
 def test_boolean_param_passes_validation(tmp_path):
     # 回归（真实事故：模型调 list_todos 传 only_pending:true 被「应为数字」误拒）
     # 根因：registry 校验器 and/or 优先级漏括号——bool 值一律命中 number 分支。
