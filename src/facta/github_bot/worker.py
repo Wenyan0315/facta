@@ -177,22 +177,37 @@ def _auto_deny(name: str, args: dict) -> bool:
     return False  # bot 不批准任何事；被拒后 run_turn 会把拒绝回灌给模型
 
 
+def _run_ci(cmd: list[str]) -> tuple[str, int]:
+    """跑一门 CI 检查：返回（合并输出, 退出码）。
+
+    M24：判绿/红必须按退出码，不能按输出子串。实测样本——pytest 的
+    `--timeout` 在未装 pytest-timeout 的环境里只打印 usage error，旧实现
+    凭 `"error" in out` 把整个复验永远判红（测试根本没跑）；反过来，绿跑
+    的日志正文/用例名里出现 failed/error 也会误判。stderr 一并收进输出，
+    失败原因才能进 PR 正文。
+    """
+    p = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    return (p.stdout or "") + (p.stderr or ""), p.returncode
+
+
 def _verify_ci_trio() -> tuple[str, str, str, list[str]]:
     """CI 同口径复验（issue #15 ①）：提示词要求的三门由 worker 兜底复跑。
 
     返回 (ruff 输出, mypy 输出, pytest 输出, 未通过的科目列表)——任何一门红了
     都如实写进 PR 正文：「bot 认为验证过了」必须等于「CI 认为通过」。
+    判定按退出码（M24），文本只用于展示。
     """
-    lint_out = _run(["ruff", "check", "src/", "evals/", "tests/"], check=False)
-    type_out = _run(["mypy"], check=False)
-    test_out = _run(["python", "-m", "pytest", "tests/", "-x", "--timeout", "120"],
-                    check=False)
+    lint_out, lint_rc = _run_ci(["ruff", "check", "src/", "evals/", "tests/"])
+    type_out, type_rc = _run_ci(["mypy"])
+    test_out, test_rc = _run_ci(
+        ["python", "-m", "pytest", "tests/", "-x", "--timeout", "120"]
+    )
     bad = []
-    if "All checks passed" not in lint_out:  # ruff 全绿会打印这行，不能按空输出判
+    if lint_rc != 0:
         bad.append("ruff")
-    if "error:" in type_out:
+    if type_rc != 0:
         bad.append("mypy")
-    if "failed" in test_out or "error" in test_out:
+    if test_rc != 0:
         bad.append("pytest")
     return lint_out, type_out, test_out, bad
 

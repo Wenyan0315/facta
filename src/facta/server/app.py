@@ -890,6 +890,49 @@ def _consume_recovery(
     return True
 
 
+def _worker_closeout(
+    ctx: AppContext,
+    run: Run,
+    store: RunStore | None,
+    task: Task | None,
+    session: Session | None,
+    writer: CheckpointWriter | None,
+    status: str,
+    skip_settle: bool,
+    settle_learned: Path,
+    usage_before: Any,
+    started_with_others: bool,
+    verify_flush: Callable[[], None],
+) -> None:
+    """`_run_worker` 的收尾段（从 finally 抽出，控分支预算）。
+
+    顺序与语义一字不动：验证登记 → 保底落盘 → 终态 → settle → 分账。
+    调用方负责「本函数无论是否抛出，`_settle_done` 都必须 set」。
+    """
+    verify_flush()   # S2-4：中断/未完成的验证登记 not_run（先于终态与收尾判定）
+    try:
+        if writer is not None:
+            writer.end(run.run_id, status)   # 人工排查时能看出这轮是正常结束还是中断
+        if session is not None:
+            run.emit("run.settling", {})   # 收尾可能几秒（标题/固化都要调 LLM），别让用户以为是卡死
+            ctx.store.save(run.session_id, session)   # ① 保底（毫秒级）：finish 前落盘
+    except Exception as exc:   # 保底失败不吞终态：告知用户，流照常收口
+        run.emit("error", {"message": f"会话保底落盘失败：{exc}"})
+    # ADR 115：交互轮收尾后仍在信箱里的 steer 发 steer.dropped 如实告知
+    # （评审问题 7 的兜底在宿主循环，task 轮不在此取）
+    _drop_leftover_steer(run, task)
+    run.finish(status)   # ② 终态事件 + 释放准入——从这里起同会话可开下一轮
+    # ADR 116：settle 节=skip 的技能跳过后台固化——产出是草稿不自动升级
+    # 为项目决定（098 红线）。固化落盘目录按归属（116 §3）。
+    if session is not None and not skip_settle:
+        try:
+            settle_session(session, run.session_id, ctx.store, ctx.internal_llm, learned_dir=settle_learned)
+        except Exception:   # 对话本体已保底落盘，游标未推进下轮重烧（P2-7 兜底）
+            logger.warning("异步收官失败：游标未推进，下轮重烧", exc_info=True)
+    # ADR 115 分账 + 终局 session 挂载（抽函数，见 _billing_closeout）
+    _billing_closeout(run, task, store, usage_before, started_with_others, ctx.ledger, session)
+
+
 def _run_worker(
     ctx: AppContext,
     run: Run,
@@ -1100,29 +1143,17 @@ def _run_worker(
     except Exception as exc:   # 防御性兜底：run_turn 已捕获 LLMUnavailableError，这里是意外
         run.emit("error", {"message": str(exc)})
     finally:
-        _verify_flush()   # S2-4：中断/未完成的验证登记 not_run（先于终态与收尾判定）
+        # M22：同步等待者必须在任何收尾异常下都被释放。此前 set 在收尾段末尾，
+        # run.finish / _billing_closeout 一抛就跳过——/api/runs/sync 要空等满
+        # 等待预算才返回 timed_out（H4 上限只是兜底，不是正确性）。
         try:
-            if writer is not None:
-                writer.end(run.run_id, status)   # 人工排查时能看出这轮是正常结束还是中断
-            if session is not None:
-                run.emit("run.settling", {})   # 收尾可能几秒（标题/固化都要调 LLM），别让用户以为是卡死
-                ctx.store.save(run.session_id, session)   # ① 保底（毫秒级）：finish 前落盘
-        except Exception as exc:   # 保底失败不吞终态：告知用户，流照常收口
-            run.emit("error", {"message": f"会话保底落盘失败：{exc}"})
-        # ADR 115：交互轮收尾后仍在信箱里的 steer 发 steer.dropped 如实告知
-        # （评审问题 7 的兜底在宿主循环，task 轮不在此取）
-        _drop_leftover_steer(run, task)
-        run.finish(status)   # ② 终态事件 + 释放准入——从这里起同会话可开下一轮
-        # ADR 116：settle 节=skip 的技能跳过后台固化——产出是草稿不自动升级
-        # 为项目决定（098 红线）。固化落盘目录按归属（116 §3）。
-        if session is not None and not skip_settle:
-            try:
-                settle_session(session, run.session_id, ctx.store, ctx.internal_llm, learned_dir=settle_learned)
-            except Exception:   # 对话本体已保底落盘，游标未推进下轮重烧（P2-7 兜底）
-                logger.warning("异步收官失败：游标未推进，下轮重烧", exc_info=True)
-        # ADR 115 分账 + 终局 session 挂载（抽函数，见 _billing_closeout）
-        _billing_closeout(run, task, store, usage_before, started_with_others, ctx.ledger, session)
-        run._settle_done.set()   # 测试同步点（ADR 076），生产只 set 不 wait
+            _worker_closeout(
+                ctx, run, store, task, session, writer, status,
+                skip_settle, settle_learned, usage_before, started_with_others,
+                _verify_flush,
+            )
+        finally:
+            run._settle_done.set()   # 测试同步点（ADR 076），生产只 set 不 wait
 
 
 # ---- ADR 115（M1）任务宿主循环：轮之外的推进者 ----
