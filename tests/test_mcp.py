@@ -128,6 +128,44 @@ def test_close_terminates_process():
     assert proc.poll() is not None  # 进程已终止，无孤儿
 
 
+class _FakeListClient:
+    """只实现 register_mcp_tools 用到的接口，用于注入畸形 tools/list 响应。"""
+
+    def __init__(self, tools) -> None:
+        self._tools = tools
+
+    def list_tools(self):
+        return self._tools
+
+    def is_alive(self) -> bool:
+        return True
+
+    def call_tool(self, name, arguments) -> str:
+        return ""
+
+
+def test_malformed_tools_list_fails_as_mcp_error():
+    """L13 巡检：result 为 null / tools 非数组 → McpError（装配层跳过），不炸应用。"""
+    for bad in (None, {"tools": []}, "tools"):
+        with pytest.raises(McpError):
+            register_mcp_tools(ToolRegistry(), _FakeListClient(bad))
+
+
+def test_malformed_tool_entries_are_skipped():
+    """单条坏工具（缺 name / 非对象）跳过，好工具照常登记。"""
+    registry = ToolRegistry()
+    register_mcp_tools(
+        registry,
+        _FakeListClient([
+            {"name": "good", "description": "", "inputSchema": {"type": "object"}},
+            {"description": "缺 name"},
+            "不是对象",
+        ]),
+        prefix="x__",
+    )
+    assert registry.names() == ["x__good"]
+
+
 def test_is_alive_probes_process_state(client):
     """MCP-c ①：探活是「看尸体」不是「问话」——直接 poll，秒答。"""
     assert client.is_alive()

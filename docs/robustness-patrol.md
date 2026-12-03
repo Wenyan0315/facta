@@ -312,6 +312,13 @@
     ③ `register` 的覆盖语义是 skills.py 用 `replace` 重注册 `write_note`/`write_file` 改确认标注的依赖。
     结论：同名时不会出现「后到者生效」的静默替换；启动期对 register 报错反而会破坏 ③，故保持现状。
 - **L13 Chroma 与 sync 无并发保护**：`knowledge/vector_store.py` 全类无锁；`knowledge/sync.py:127–128` 自述「先增后删」非原子窗口，并发同步会扩大新旧块共存期。
+  - **复现后登记为已声明取舍（2026-12-03，循环第二十七轮）**。两组真实并发脚本（临时脚本，未提交）：
+    ① 双线程 ×300 轮对同一 `ChromaVectorStore` 交错 upsert/get_all/query/delete/count（chromadb 1.5.9）= **0 异常**，
+    最终 516 行面单全部结构完好；② 双线程各跑 100 轮 `sync_notes` + 第三个线程持续增删笔记文件——**向量库无异常、最终
+    库与磁盘指纹完全一致（收敛）**。唯一复现的异常是「扫描 glob 后、read 前文件被外力删除」→ `FileNotFoundError`，
+    属读盘竞态而非 Chroma 无锁：`/api/notes/sync` 已按 503 回执，且单进程内没有删除笔记的入口（面板只有原子写保存）。
+    已知代价（不改）：两个标签同时点同步会重复 embed 同一批新块（多花 embedding 费用，不损坏数据）；「先增后删」窗口
+    内旧块短暂共存，下次同步自愈（sync.py 已声明）。加全局锁不解决读盘竞态，且会把检索与同步串行化，故不加。
 - **L14 `related_notes` 含锚点自身笔记**：`knowledge/graph.py:283` 起，`seen = set(anchors)` 使锚点自己的笔记进入结果；与 docstring 一致属设计行为，但测试只断言 `in`，未显式锁定该语义。
   - **只补断言（2026-12-03，循环第二十五轮）**：新增 `test_related_notes_includes_anchor_note_itself`，显式锁定
     「结果包含锚点自身笔记」；行为不变。
@@ -323,6 +330,13 @@
     把「存在性检查 + base_hash 比较 + 原子写」收进锁；`record_provenance` 与 GET 不在锁内。
     `tests/test_notes_panel.py::test_concurrent_save_same_base_hash_loses_update` 锁住「一个 200 + 一个 409」。
 - **L17 `_require_session` 无 sid 白名单**：`server/app.py` 依赖 `store.path(sid).is_file()` 与 ValueError 兜底，无显式字符/长度校验（未构成已证实缺陷）。
+  - **核对后登记为已声明取舍（2026-12-03，循环第二十七轮）**：白名单真值源在 `memory/store.py` 的
+    `_ID_RE = ^\d{8}-\d{6}(-\d+)?$`，`store.path` 对非法 id 抛 ValueError；`_require_session` 已把该
+    ValueError 转成 400（不是 500）。全部 HTTP 会话入口（`/api/sessions/{sid}/*`、chat/task body 的
+    `session_id`）都先过 `_require_session`，因此进入 `ledger_path(sid)` 的 sid 只可能来自：① SessionStore
+    产出（`create`/`latest`）；② 路由层校验后的请求参数。唯一残余面是手改 `runs/*.json` 里的 `session_id`
+    直接喂给 `ledger_path`——那需要本地文件写权限，不构成提权。故不在 `ledger_path` 重复校验（避免第二真值源），
+    `tests/test_sessions.py::test_path_rejects_illegal_id` 已覆盖 `../../etc/passwd` 等注入串。
 - **L18 `comments[-10:]` 直接取键**：`github_bot/worker.py` 的 `run_fix_issue`，`c['user']['login']`/`c['body']` 在 GitHub ghost 用户（user 为 null）时触发 TypeError。
   - **已修（2026-12-03，循环第二十轮）**：`.get` 链 + 登录名兜底 `ghost`，`body` 也兜 None，`comments` 本身兜空列表；
     `tests/test_github_bot.py::test_fix_issue_tolerates_ghost_comment_user` 覆盖 `user=null` / 缺键 / 正常用户三种。
@@ -346,6 +360,15 @@
 - **L23 `__main__.py` provider 无白名单**：`__main__.py:52` 直接 `sys.argv[1]` 传给 `assemble`，未知 provider 以未捕获 traceback 退出（退出码 1）。
   - **已修（2026-12-03，循环第二十轮）**：入口校验白名单（`PROVIDERS` + mock/echo/repeat），未知值打印可选清单并以 2 退出；
     `tests/test_cli.py::test_unknown_provider_prints_choices_and_exits_2` 用子进程覆盖退出码与提示。
+- **L24 MCP 畸形响应在装配期崩溃**：`tools/mcp_client.py` / `tools/mcp_http.py` 的 `list_tools` 直接
+  `result.get("tools", [])`，`tools/call` 直接 `join_text_content(result)`；当远程服务器返回 `result: null`、
+  `tools` 非数组、工具条目非对象或 `error` 为非对象时抛 AttributeError/TypeError。这些异常**不是 McpError**，
+  会逃出 `assemble_servers` 的 `except McpError`，让「单台 MCP 失败只警告不阻断」退化成整个应用起不来。
+  - **已修（2026-12-03，循环第二十七轮）**：新增共享收口 `_as_result_dict`（result 非对象 → McpError），stdio 与
+    HTTP 的 `_request` 都经它返回；`_request` 跳过非对象 JSON 帧；`error` 非对象时按原值展示；
+    `register_mcp_tools` 校验 `tools/list` 返回数组（否则 McpError 让装配层跳过该服务器），单条坏工具仅跳过并 warning。
+    用例：`tests/test_mcp.py::test_malformed_tools_list_fails_as_mcp_error` / `test_malformed_tool_entries_are_skipped`；
+    `tests/test_mcp_http.py::test_request_skips_non_object_frames` / `test_malformed_result_raises_mcp_error`。
 
 ---
 
@@ -357,6 +380,7 @@
 | memory | plan/todos/store/compressor/title/learned/consolidate（后两者仅部分） | H8 M4 M5 M6 L4 L5 L6；learned.py 与 title.py 的完整通读未完成，不作「未发现问题」断言；test_plan.py / test_compressor.py 未读 |
 | tools 第1部分 | files/sandbox/terminal/plan/spawn 共 5 文件 + memory/plan.py | H6 M7 M8 M9 M12 M13 M14 L7 L8 L9；`_read_file`/`_list_dir`/`_search_code` 主逻辑、白名单五道闸、`format_view`/`plan_scope_check`/`_FORBIDDEN` 等未见可证实问题 |
 | tools 第2部分 | builtin/context/time/registry/todo/notes/history + mcp_client 前半 | M10 M11 L10 L11 L12；history.py（空检索与越界 start 显式返回）未见问题；unknown 工具分发与 todo「不存在」分支均正确；mcp_client 后半、mcp_config、mcp_http、web.py、graph.py、worktree.py 未读 |
+| MCP 传输层 | mcp_client.py 全文 + mcp_config.py + mcp_http.py 全文（第二十七轮补完） | L24（已修）；mcp_config 的「单台失败跳过」路径正确；mcp_http 的 SSE 帧解析/会话头/健康度语义未见新缺陷，剩余取舍见 L25/L26 |
 | knowledge | 7 个实现文件全部读完 | H7 M15 M16 L13 L14；loader.py（空目录抛错已有测试）未见问题；extract.py、__init__.py 未核出可落代码事实的问题 |
 | orchestrator | loop/executor/projection/agent/task/checkpoint 前 120 行 | M17 M18 L15；projection.py 与 agent.py 未见问题；run_turn 未触发列表身份陷阱（原地 append，无 rebind），轮次预算有终止路径，工具异常经 registry 兜底回灌 |
 | server | app.py 全文、__main__、sse、run_store 全文 | H4 H5 M19 M20 M21 M22 M23 L16 L17；静态资源路径安全（硬编码 FileResponse + StaticFiles 挂载，无用户路径拼接）、__main__.py、sse.py 未见问题 |

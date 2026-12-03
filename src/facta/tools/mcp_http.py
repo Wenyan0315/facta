@@ -26,7 +26,12 @@ import json
 
 import httpx
 
-from facta.tools.mcp_client import McpCallError, McpError, join_text_content
+from facta.tools.mcp_client import (
+    McpCallError,
+    McpError,
+    _as_result_dict,
+    join_text_content,
+)
 
 
 class HttpMcpClient:
@@ -136,12 +141,16 @@ class HttpMcpClient:
             {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
         )
         for msg in responses:
+            if not isinstance(msg, dict):
+                continue   # 合法 JSON 但不是 JSON-RPC 消息（数组/标量）：跳过
             if msg.get("id") != req_id:
                 continue   # 别的帧（心跳/他人响应）：跳过
             if "error" in msg:
                 err = msg["error"]
-                raise McpError(f"MCP 协议错误（{method}）：{err.get('message', err)}")
-            return msg.get("result", {})
+                # error 按协议应为对象；畸形服务器可能给字符串/数组
+                detail = err.get("message", err) if isinstance(err, dict) else err
+                raise McpError(f"MCP 协议错误（{method}）：{detail}")
+            return _as_result_dict(msg.get("result", {}), method)
         raise McpError(f"MCP 响应缺失或未配对（{method}，期望 id {req_id}）")
 
     # ---- 对外能力（与 stdio 版同构）----
