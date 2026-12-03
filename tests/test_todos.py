@@ -207,6 +207,16 @@ def test_empty_text_tool_reply_is_self_correctable(tmp_path):
     assert "原文本" in registry.execute("list_todos", "{}")
 
 
+def test_non_integer_todo_id_reports_missing(tmp_path):
+    # L10：绕过 schema 直接调工具函数时，非数字 id 走「不存在」而非 ValueError
+    store = _store(tmp_path)
+    registry = ToolRegistry()
+    register_todo_tools(registry, store)
+    assert "不存在" in registry.get("complete_todo").func("abc")
+    assert "不存在" in registry.get("delete_todo").func(None)
+    assert "不存在" in registry.get("update_todo").func("一号", "新文本")
+
+
 def test_boolean_param_passes_validation(tmp_path):
     # 回归（真实事故：模型调 list_todos 传 only_pending:true 被「应为数字」误拒）
     # 根因：registry 校验器 and/or 优先级漏括号——bool 值一律命中 number 分支。

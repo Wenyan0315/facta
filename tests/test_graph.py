@@ -147,6 +147,12 @@ def test_related_notes_anchors_and_expands():
     assert g.related_notes("RAG", hops=2, limit=2) == ["Agent.md", "RAG.md"]
 
 
+def test_related_notes_includes_anchor_note_itself():
+    # L14：锚点自身的笔记会出现在结果里（docstring 声明为设计行为，非缺陷）
+    g = _demo_graph()
+    assert "RAG.md" in g.related_notes("RAG", hops=2, limit=10)
+
+
 def test_related_notes_via_alias():
     # 别名锚定：query 用「检索增强生成」也能落到 RAG
     g = _demo_graph()

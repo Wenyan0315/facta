@@ -243,7 +243,13 @@ def _worktree_finalization(
         )
     else:
         discard_worktree(wt, repo_root=repo_root, branch=branch)
-        outcome = "用户未批准合回（或无确认通道），改动已整棵丢弃，主工作区未受影响"
+        # L8：区分「用户明确拒绝」与「入口没有确认通道」——两者裁决相同
+        # （保守丢弃），但提示语不同：前者是人做的决定，后者是系统降级。
+        outcome = (
+            "用户拒绝合回，改动已整棵丢弃，主工作区未受影响"
+            if confirm is not None
+            else "无确认通道（当前入口不弹确认），改动已按保守默认丢弃，主工作区未受影响"
+        )
     # 改动摘要截断（线五②）：完整清单只进确认弹窗给人看，回灌结论的是摘要
     return f"{conclusion}\n〔文件改动〕\n{_brief(changes.summary(), _CHANGES_CAP)}\n〔处理〕{outcome}"
 

@@ -25,6 +25,20 @@ def _fmt(todos: list) -> str:
     return "\n".join(lines)
 
 
+def _as_id(raw: object) -> int | None:
+    """todo_id 转换（L10）：绕过 schema 传字符串/None 时按「不存在」处理。
+
+    registry 的 JSON Schema 校验能挡大部分错型，但直接把工具函数当库调用
+    （测试/内部路径）时仍会漏进来——转换失败不该抛 ValueError 冒到调用方。
+    """
+    if isinstance(raw, bool):   # bool 是 int 子类：True→#1 会把参数错静默当成另一条
+        return None
+    try:
+        return int(raw)  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return None
+
+
 def register_todo_tools(registry: ToolRegistry, store: TodoStore) -> None:
     """待办工具注册。store 由装配层构造注入（同一实例给 Web API 共用）。"""
     registry.register(Tool(
@@ -68,7 +82,8 @@ def register_todo_tools(registry: ToolRegistry, store: TodoStore) -> None:
         },
         func=lambda todo_id: (
             f"已勾销 #{todo_id}：{t.text}"
-            if (t := store.complete(int(todo_id))) is not None
+            if (tid := _as_id(todo_id)) is not None
+            and (t := store.complete(tid)) is not None
             else f"#{todo_id} 不存在，请先用 list_todos 查看现有编号"
         ),
         idempotent=True,   # P0-3：设值型，重复勾销不产生双重副作用
@@ -88,7 +103,8 @@ def register_todo_tools(registry: ToolRegistry, store: TodoStore) -> None:
             "待办内容不能为空：请提供修改后的完整内容（要删掉这条请用 delete_todo）"
             if not text.strip()
             else f"已修改 #{todo_id} → {text}"
-            if store.update_text(int(todo_id), text) is not None
+            if (tid := _as_id(todo_id)) is not None
+            and store.update_text(tid, text) is not None
             else f"#{todo_id} 不存在，请先用 list_todos 查看现有编号"
         ),
         idempotent=True,   # P0-3：全量替换文本，重复执行结果一致
@@ -105,7 +121,8 @@ def register_todo_tools(registry: ToolRegistry, store: TodoStore) -> None:
         },
         func=lambda todo_id: (
             f"已删除 #{todo_id}：{t.text}"
-            if (t := store.delete(int(todo_id))) is not None
+            if (tid := _as_id(todo_id)) is not None
+            and (t := store.delete(tid)) is not None
             else f"#{todo_id} 不存在，请先用 list_todos 查看现有编号"
         ),
         idempotent=True,   # P0-3：删除型，重复删除同一条无累积副作用
