@@ -70,6 +70,11 @@ class TodoStore:
         )
 
     def add(self, text: str) -> Todo:
+        """新增并返回该条。
+
+        L5：返回的是**落盘前的快照**——继续修改它不会影响磁盘（要改走
+        `update_text`）。工具层只取 id/text 回执，别拿它当可变句柄。
+        """
         self._require_text(text)
         with self._lock:
             todos, next_id = self._load()
@@ -85,7 +90,11 @@ class TodoStore:
             raise ValueError("待办内容不能为空")
 
     def complete(self, todo_id: int) -> Todo | None:
-        """勾销：找到并标记返回该条；id 不存在返回 None（工具层转成可自纠提示）。"""
+        """勾销：找到并标记返回该条；id 不存在返回 None（工具层转成可自纠提示）。
+
+        L5：返回的是**落盘前的快照**——改它不影响磁盘；重复勾销幂等（不覆盖
+        首次完成时间）。
+        """
         with self._lock:
             todos, next_id = self._load()
             for t in todos:

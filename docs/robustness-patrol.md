@@ -280,11 +280,16 @@
     MCP 清单因需「先校验再替换」，保留自身唯一 tmp + `finally` 清理。
     `tests/test_todos.py::test_concurrent_stores_do_not_collide_on_tmp` 覆盖并发不崩且落盘可解析。
 - **L5 `add/complete` 返回对象易误用**：`memory/todos.py`，返回的是落盘前的那份 Todo，继续修改不影响磁盘且无 docstring 说明。
+  - **已补文档（2026-12-03，循环第二十三轮）**：`add`/`complete` docstring 写明「返回落盘前快照，继续修改不影响磁盘；
+    要改走 `update_text`」。不改返回值（牵动全部调用方）。
 - **L6 `load_session` 对顶层非 dict/list 无防御**：`memory/store.py:129–160`，`raw.get` 抛 AttributeError，而 `list_metas` 只捕获 JSONDecodeError/TypeError/OSError，会穿透炸掉清单。test_store.py 未覆盖。
   - **已修（2026-12-03，循环第二十二轮）**：顶层类型校验，非 dict/list 抛可读 `ValueError("会话文件格式损坏…")`；
     `list_metas` 的跳过分支补收 `ValueError`。
     `tests/test_store.py::test_load_session_rejects_non_object_top_level`、`test_list_metas_skips_non_object_file` 覆盖。
 - **L7 `spawn_subagent` 的 max_rounds 类型错会抛异常**：`tools/spawn.py` 约 200–230 行，传非数字抛 ValueError 冒到 registry，与「错误也返回字符串」的惯例不一致。
+  - **已修（2026-12-03，循环第二十三轮）**：参数校验抽成 `_validate_spawn_args`（顺带压住 `spawn_subagent` 的分支预算），
+    `max_rounds` 非整数返回 `RunResult.FAILED` + 「max_rounds 必须是整数（收到 …）」。
+    `tests/test_spawn.py::test_non_integer_max_rounds_returns_error_string` 覆盖。
 - **L8 worktree 收尾措辞混淆**：`tools/spawn.py` 约 170–195 行，confirm 缺失时返回「用户未批准（或无确认通道）」，无法区分「无人审」与「被拒」。
 - **L9 diff 措辞误导**：`tools/files.py` 约 200–240 行，新内容为空串时 `splitlines()` 为空，unified_diff 只输出头，shrink 提示把「清空」描述成「少 N 行」。
 - **L10 `todo.py` 的 int() 二次转换**：`tools/todo.py` 的 complete/delete/update 对 `todo_id` 再 `int()`，绕过 schema 传字符串会抛异常而不是走「不存在」提示（registry 能兜住）。
@@ -294,6 +299,9 @@
 - **L14 `related_notes` 含锚点自身笔记**：`knowledge/graph.py:283` 起，`seen = set(anchors)` 使锚点自己的笔记进入结果；与 docstring 一致属设计行为，但测试只断言 `in`，未显式锁定该语义。
 - **L15 `executor._run_parallel` 单元素批走串行**：`orchestrator/executor.py`，`len(batch) > 1` 才并行，与 docstring「连续 spawn 段并行」在单元素批上有偏差。
 - **L16 notes 乐观锁非严格 CAS**：`server/app.py` 的 `notes_save`，「读—比—写」三段无锁，两个并发 PUT 带同一 base_hash 都会通过；`os.replace` 保证不写半截。
+  - **已复现并修（2026-12-03，循环第二十三轮）**：并发用例（放大检查→落盘窗口）复现两个 200。修法：新增模块级 `_NOTES_LOCK`，
+    把「存在性检查 + base_hash 比较 + 原子写」收进锁；`record_provenance` 与 GET 不在锁内。
+    `tests/test_notes_panel.py::test_concurrent_save_same_base_hash_loses_update` 锁住「一个 200 + 一个 409」。
 - **L17 `_require_session` 无 sid 白名单**：`server/app.py` 依赖 `store.path(sid).is_file()` 与 ValueError 兜底，无显式字符/长度校验（未构成已证实缺陷）。
 - **L18 `comments[-10:]` 直接取键**：`github_bot/worker.py` 的 `run_fix_issue`，`c['user']['login']`/`c['body']` 在 GitHub ghost 用户（user 为 null）时触发 TypeError。
   - **已修（2026-12-03，循环第二十轮）**：`.get` 链 + 登录名兜底 `ghost`，`body` 也兜 None，`comments` 本身兜空列表；
