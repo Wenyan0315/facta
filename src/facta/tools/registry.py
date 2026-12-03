@@ -22,19 +22,49 @@ from facta.core.audit import AuditLog
 from facta.tools.sandbox import detect_backend
 
 
+def _type_error(key: str, value: object, expected: str) -> str | None:
+    """单字段基础类型校验（L11 抽出的同款拆分：_validate_args 分支数已撞 ruff 预算）。"""
+    actual = type(value).__name__
+    if expected == "string" and not isinstance(value, str):
+        return f"参数 {key} 应为字符串，实际 {actual}"
+    if expected == "integer" and not (isinstance(value, int) and not isinstance(value, bool)):
+        return f"参数 {key} 应为整数，实际 {actual}"  # bool 是 int 子类，显式排除
+    if expected == "number" and (not isinstance(value, (int, float)) or isinstance(value, bool)):
+        # 括号必须齐全：and 优先级高于 or，漏括号会让所有 bool 值
+        # 一律误报「应为数字」（list_todos 的 only_pending:true 曾中招）
+        return f"参数 {key} 应为数字，实际 {actual}"
+    if expected == "boolean" and not isinstance(value, bool):
+        return f"参数 {key} 应为布尔，实际 {actual}"
+    if expected == "array" and not isinstance(value, list):
+        return f"参数 {key} 应为数组，实际 {actual}"
+    if expected == "object" and not isinstance(value, dict):
+        return f"参数 {key} 应为对象，实际 {actual}"
+    return None
+
+
+def _range_violation(key: str, value: float, spec: dict) -> str | None:
+    """L11：integer/number 的 minimum/maximum 区间闸（调用方已确认类型合法）。
+
+    内置工具目前没有声明区间（纯类型已够）；这道闸主要给 MCP 三方 schema——
+    inputSchema 全量透传，服务器声明的区间此前只存在于菜单里，执行侧不设防。
+    只认 JSON Schema 的 minimum/maximum；exclusive* 未实际出现即不实现。
+    """
+    minimum, maximum = spec.get("minimum"), spec.get("maximum")
+    if isinstance(minimum, (int, float)) and not isinstance(minimum, bool) and value < minimum:
+        return f"参数 {key} 应不小于 {minimum}，实际 {value}"
+    if isinstance(maximum, (int, float)) and not isinstance(maximum, bool) and value > maximum:
+        return f"参数 {key} 应不大于 {maximum}，实际 {value}"
+    return None
+
+
 def _validate_args(args: dict, parameters: dict) -> str | None:
     """按 JSON Schema 最小子集校验参数结构；返回错误描述，合法返回 None。
 
     校验三维分工里的「结构层」——语法层（json.loads）与语义层（工具函数
-    自身抛异常）之外的补全。只实现 required + 基础类型：
+    自身抛异常）之外的补全。只实现 required + 基础类型 + 数值区间：
     花哨的 anyOf/$defs 是给模型看菜单用的，执行防线只需要
-    「缺了必填」和「类型错了」两道；未声明字段放行（宽松，不矫枉过正）。
+    「缺了必填」「类型错了」「数值越界」三道；未声明字段放行（宽松，不矫枉过正）。
     """
-
-    def type_name(spec: dict) -> str | None:
-        # anyOf 等复合写法（MCP 三方 schema 常见）没有单一 type → 跳过
-        return spec.get("type") if isinstance(spec.get("type"), str) else None
-
     if not isinstance(args, dict):
         return "参数必须是 JSON 对象"
     properties = parameters.get("properties", {})
@@ -43,24 +73,17 @@ def _validate_args(args: dict, parameters: dict) -> str | None:
             return f"缺少必填参数 {key}"
     for key, value in args.items():
         spec = properties.get(key) or {}
-        expected = type_name(spec)
+        # anyOf 等复合写法（MCP 三方 schema 常见）没有单一 type → 跳过
+        expected = spec.get("type") if isinstance(spec.get("type"), str) else None
         if not expected:
             continue
-        actual = type(value).__name__
-        if expected == "string" and not isinstance(value, str):
-            return f"参数 {key} 应为字符串，实际 {actual}"
-        if expected == "integer" and not (isinstance(value, int) and not isinstance(value, bool)):
-            return f"参数 {key} 应为整数，实际 {actual}"  # bool 是 int 子类，显式排除
-        if expected == "number" and (not isinstance(value, (int, float)) or isinstance(value, bool)):
-            # 括号必须齐全：and 优先级高于 or，漏括号会让所有 bool 值
-            # 一律误报「应为数字」（list_todos 的 only_pending:true 曾中招）
-            return f"参数 {key} 应为数字，实际 {actual}"
-        if expected == "boolean" and not isinstance(value, bool):
-            return f"参数 {key} 应为布尔，实际 {actual}"
-        if expected == "array" and not isinstance(value, list):
-            return f"参数 {key} 应为数组，实际 {actual}"
-        if expected == "object" and not isinstance(value, dict):
-            return f"参数 {key} 应为对象，实际 {actual}"
+        error = _type_error(key, value, expected)
+        if error:
+            return error
+        if expected in ("integer", "number"):
+            violation = _range_violation(key, value, spec)
+            if violation:
+                return violation
     return None
 
 

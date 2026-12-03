@@ -194,6 +194,18 @@ def test_write_file_new_and_diff(tmp_path):
     assert "完全相同" in _write_file("new.py", "print('v2')", root=tmp_path)
 
 
+def test_write_file_clearing_reports_cleared(tmp_path):
+    """L9：清空文件显式说明，不再误述成「少 N 行」。"""
+    _write_file("a.py", "第一行\n第二行\n第三行", root=tmp_path)
+    out = _write_file("a.py", "", root=tmp_path)
+    assert "已清空全部内容" in out
+    assert "少" not in out                       # 旧文案「少 N 行」读起来像删了一段
+    assert (tmp_path / "a.py").read_text(encoding="utf-8") == ""
+    # 纯空白同样视为清空（落盘保留空白，但语义说明一致）
+    out = _write_file("a.py", " \n ", root=tmp_path)
+    assert "已清空全部内容" in out and "少" not in out
+
+
 def test_write_file_respects_fence(tmp_path):
     with pytest.raises(ValueError, match="敏感"):
         _write_file(".env", "STOLEN=1", root=tmp_path)
@@ -244,6 +256,41 @@ def test_builtin_split_menu_unchanged():
     assert set(registry.names()) == {
         "get_current_time", "list_notes", "read_notes", "write_note",
     }
+
+
+def test_builtin_tool_names_do_not_collide(tmp_path):
+    """L12 核对：内置注册链没有同名工具，register 的「后者覆盖」在内置侧无触发路径。
+
+    覆盖语义本身保留——skills.py 用 replace 重注册同名的 write_note/write_file
+    改确认标注，依赖这个语义；MCP 侧另有前缀 + 撞名抛错。这里只钉住内置侧。
+    """
+    from pathlib import Path as P
+
+    from facta.memory.todos import TodoStore
+    from facta.tools.builtin import register_builtin
+    from facta.tools.context import ToolContext
+    from facta.tools.graph import register_graph_tools
+    from facta.tools.terminal import register_terminal_tools
+    from facta.tools.todo import register_todo_tools
+    from facta.tools.web import register_web_tools
+
+    seen: list[str] = []
+
+    class Recording(ToolRegistry):
+        def register(self, tool):
+            seen.append(tool.name)
+            super().register(tool)
+
+    registry = Recording()
+    ctx = ToolContext(notes_dir=P("data/notes"), todos=TodoStore(tmp_path / "todos.json"))
+    register_builtin(registry, ctx)
+    register_file_tools(registry, ctx)
+    register_terminal_tools(registry, ctx)
+    register_web_tools(registry, ctx)          # web=None → 不注册
+    register_todo_tools(registry, ctx.todos)
+    register_graph_tools(registry, ctx)        # graph=None → 不注册
+
+    assert len(seen) == len(set(seen)), f"内置工具重名：{seen}"
 
 
 # ---------- R04/091 成败判定对账：真实输出喂判定函数，文案漂移先红 ----------
