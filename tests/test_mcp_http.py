@@ -78,6 +78,23 @@ def test_registry_serves_http_tools_with_prefix(client):
     assert registry.execute("ctx7__echo_server", json.dumps({"text": "hi"})) == json.dumps({"text": "hi"})
 
 
+def test_request_skips_non_object_frames(client):
+    """L13 巡检：SSE 帧解析出数组/标量时跳过，不因一行坏帧崩掉配对。"""
+    client._send = lambda payload: [   # 不联网：直接注入帧列表
+        [1, 2],
+        "heartbeat",
+        {"jsonrpc": "2.0", "id": payload["id"], "result": {"tools": []}},
+    ]
+    assert client.list_tools() == []
+
+
+def test_malformed_result_raises_mcp_error(client):
+    """L13 巡检：result 为 null（非对象）→ McpError，而不是 AttributeError。"""
+    client._send = lambda payload: [{"jsonrpc": "2.0", "id": payload["id"], "result": None}]
+    with pytest.raises(McpError):
+        client.list_tools()
+
+
 def test_connection_failure_flags_unhealthy():
     """连接级失败置死健康度：成功时 is_alive True，撞死后 False。"""
     server, thread = _demo.start(0)

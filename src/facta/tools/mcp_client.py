@@ -24,6 +24,7 @@ register_mcp_tools 的接口与 ToolRegistry 的形状不动（换件不换衣�
 """
 
 import json
+import logging
 import os
 import queue
 import subprocess
@@ -32,6 +33,8 @@ import time
 from typing import TYPE_CHECKING
 
 from facta.tools.registry import Tool, ToolRegistry
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:  # 仅类型检查期导入：HttpMcpClient 与 stdio 版接口同构（运行期鸭子类型）
     from facta.tools.mcp_http import HttpMcpClient
@@ -57,6 +60,21 @@ def join_text_content(result: dict) -> str:
         if item.get("type") == "text"
     ]
     return "\n".join(texts)
+
+
+def _as_result_dict(result: object, method: str) -> dict:
+    """JSON-RPC result 形状收口：非对象一律按协议违例抛 McpError。
+
+    L13 巡检（第二十七轮）：畸形响应（tools/list 的 result 为 null、
+    tools/call 返回数组）过去会在调用方 `.get` 上抛 AttributeError/TypeError；
+    装配期还会逃出 assemble_servers 的 `except McpError`，让「单台失败只警告
+    不阻断」退化成整个应用起不来。收口后统一走现有跳过路径。
+    """
+    if isinstance(result, dict):
+        return result
+    raise McpError(
+        f"MCP 响应格式异常（{method} 的 result 不是对象）：{type(result).__name__}"
+    )
 
 
 class McpClient:
@@ -161,12 +179,16 @@ class McpClient:
                     raise McpError(f"MCP 调用超时（{method}，>{self._timeout}s 无响应）") from None
                 if msg is None:
                     raise McpError(f"MCP 服务器已断开连接（{method} 在途）")
+                if not isinstance(msg, dict):
+                    continue  # 合法 JSON 但不是 JSON-RPC 消息（数组/标量）：跳过
                 if msg.get("id") != req_id:
                     continue  # 服务器主动通知（无 id）：跳过，继续等自己的号
                 if "error" in msg:
                     err = msg["error"]
-                    raise McpError(f"MCP 协议错误（{method}）：{err.get('message', err)}")
-                return msg.get("result", {})
+                    # error 按协议应为对象；畸形服务器可能给字符串/数组
+                    detail = err.get("message", err) if isinstance(err, dict) else err
+                    raise McpError(f"MCP 协议错误（{method}）：{detail}")
+                return _as_result_dict(msg.get("result", {}), method)
 
     # ---- 对外能力 ----
 
@@ -235,8 +257,21 @@ def register_mcp_tools(
             message += "；该工具已从菜单移除"
         return message
 
-    for mcp_tool in client.list_tools():
-        server_name = mcp_tool["name"]          # 服务器端的真名（call 要用）
+    # L13 巡检（第二十七轮）：畸形 tools/list 响应（result 为 null / tools 非数组）
+    # 过去会在装配期抛 AttributeError/TypeError 逃出 assemble_servers 的
+    # `except McpError`，让「单台失败只警告不阻断」的承诺失效、整个应用起不来。
+    # 收口成 McpError 后由装配层按既有路径跳过该服务器。
+    tools = client.list_tools()
+    if not isinstance(tools, list):
+        raise McpError(
+            f"MCP 工具清单格式异常（tools/list 应返回数组，实际 "
+            f"{type(tools).__name__}），整台服务器跳过"
+        )
+    for mcp_tool in tools:
+        server_name = mcp_tool.get("name") if isinstance(mcp_tool, dict) else None
+        if not isinstance(server_name, str) or not server_name:
+            logger.warning("MCP 工具条目格式异常，跳过：%r", mcp_tool)
+            continue
         register_name = f"{prefix}{server_name}"  # 菜单里的前缀名（防撞）
         if register_name in registry.names():
             raise McpError(
