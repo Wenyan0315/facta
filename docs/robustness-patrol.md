@@ -267,6 +267,9 @@
     精确档命中与入库返回、语义档命中都走它；两处流式伪流 chunk 的 `tool_calls` 也一并深拷贝（同源风险，同批收口）。
     `tests/test_cache.py::test_cache_hit_tool_calls_not_shared_with_cache` 覆盖。
 - **L2 `_breaker_blocks` 表达含糊**：`core/jev.py` 末行 `return self._half_open and False` 恒为 False，靠副作用放行，逻辑等价但易误读。
+  - **登记为已声明取舍（2026-12-03，循环第二十八轮）**：`and False` 恒假是事实，但真值语义来自上一行
+    `self._half_open = True`（放行一次试探），改为 `return False` 行为完全等价，收益仅是可读性；
+    按「无运行证据不造改动」保留原状。
 - **L3 `audit.read()` 无坏行容错**：`core/audit.py` 逐行 `json.loads` 未捕获异常，截断行会让整个读取中断。
   - **已修（2026-12-03，循环第二十一轮）**：逐行解析，坏行 `logger.warning`（文件名:行号）后跳过，其余记录照常返回；
     `tests/test_audit.py::test_read_skips_bad_line_and_keeps_rest` 覆盖。
@@ -369,6 +372,28 @@
     `register_mcp_tools` 校验 `tools/list` 返回数组（否则 McpError 让装配层跳过该服务器），单条坏工具仅跳过并 warning。
     用例：`tests/test_mcp.py::test_malformed_tools_list_fails_as_mcp_error` / `test_malformed_tool_entries_are_skipped`；
     `tests/test_mcp_http.py::test_request_skips_non_object_frames` / `test_malformed_result_raises_mcp_error`。
+- **L25 HTTP 客户端 `close()` 的 DELETE 未带会话头**：`tools/mcp_http.py::close` 只发 `DELETE {url}`，
+  不带 `mcp-session-id`；按 streamable HTTP 规范，终止会话的 DELETE 应带该头，否则服务端认不出终止哪段会话，
+  只能等超时回收。
+  - **已修（2026-12-03，循环第二十八轮）**：会话存在时带 `{"mcp-session-id": self._session_id}`，
+    无会话时不发空头；`tests/test_mcp_http.py::test_close_sends_session_header` 用替身 `_http` 断言方法/头。
+- **L26 HTTP 4xx 置 `healthy=True`（不摘牌）**：`tools/mcp_http.py::_send`，4xx（如 401）只把健康度置真，
+  死菜计数器不会累计，持续 401 的服务器永远留在菜单上。
+  - **登记为已声明取舍（2026-12-03，循环第二十八轮）**：4xx 是「我们这边的错」（缺 key / 路径不对），
+    服务器本身活着；「不冤杀」是刻意设计——修好配置后下一次调用即恢复，摘牌反而拉长恢复路径。
+    **改判所需证据**：出现「持续 4xx → 每轮对话都撞同一面墙、模型反复自纠烧轮次」的真实轨迹（audit / Run 事件可查），
+    再按 4xx 类型（401/403/404）分别做计数或摘牌。
+
+### L 类收尾总览（2026-12-03）
+
+| 状态 | 条目 | 备注 |
+|---|---|---|
+| 已修（17） | L1 L3 L4 L6 L7 L8 L9 L10 L11 L16 L18 L19 L20 L22 L23 L24 L25 | 每项附回归用例 |
+| 只补断言/文档（3） | L5（docstring） L14（断言） L15（docstring） | 行为不变，只锁语义 |
+| 已登记（6） | L2（可读性） L12（register 覆盖） L13（Chroma 并发） L17（sid 白名单） L21（judge 嵌套） L26（4xx 不摘牌） | 均写明「改判所需证据」 |
+
+**收尾裁定**：L 类共 26 条全部定性，此后不再逐条扫 L。仅当出现新的运行证据（如 L13 的并发损坏轨迹、
+L26 的 4xx 烧轮次轨迹、L21 的嵌套判决结构）时回头处理。
 
 ---
 
@@ -392,7 +417,7 @@
 ## 五、本轮巡检的局限（如实记录）
 
 1. **未运行任何测试**：全部结论为静态代码阅读所得，未做动态复现。
-2. **未完整覆盖的代码面**：memory 的 learned.py/title.py/consolidate.py 完整通读、tools 的 mcp_client 后半/mcp_config/mcp_http/web.py/graph.py/worktree.py、orchestrator/checkpoint.py 后半、`.github/workflows/agent.yml`（敏感路径策略拒绝读取）。
+2. **未完整覆盖的代码面**：memory 的 learned.py/title.py/consolidate.py 完整通读、tools 的 web.py/graph.py/worktree.py、orchestrator/checkpoint.py 后半、`.github/workflows/agent.yml`（敏感路径策略拒绝读取）。MCP 三件（mcp_client/mcp_config/mcp_http）已在第二十七轮补读。
 3. **未核对的测试**：test_plan.py（45KB）、test_compressor.py、test_learned.py、test_app.py 的 cancel/resume 分支用例、test_notes/test_history/test_mcp。
 4. **待证实、未计入清单的疑点**：H9（`__main__.py` 的 latest/create/load 顺序）。
 5. 首次知识库写入因「库中已有同名笔记」被拒，改为读取原文后并入本文件（原名 `robustness_patrol.md`）。

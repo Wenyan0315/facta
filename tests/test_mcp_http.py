@@ -95,6 +95,30 @@ def test_malformed_result_raises_mcp_error(client):
         client.list_tools()
 
 
+def test_close_sends_session_header(url):
+    """L25：终止会话的 DELETE 带回 mcp-session-id（按 streamable HTTP 规范）。"""
+    c = HttpMcpClient(url, timeout=10)
+    assert c._session_id                       # 握手已拿到会话 id
+    calls: list[tuple[str, dict | None]] = []
+
+    class _Spy:
+        def request(self, method, _url, **kwargs):
+            calls.append((method, kwargs.get("headers")))
+
+        def close(self):
+            pass
+
+    c._http = _Spy()
+    c.close()
+    assert calls == [("DELETE", {"mcp-session-id": c._session_id})]
+
+    # 没有会话时（未完成握手/已清空）不带空头
+    c._session_id = None
+    c._http = _Spy()
+    c.close()
+    assert calls[-1] == ("DELETE", None)
+
+
 def test_connection_failure_flags_unhealthy():
     """连接级失败置死健康度：成功时 is_alive True，撞死后 False。"""
     server, thread = _demo.start(0)

@@ -174,8 +174,13 @@ class HttpMcpClient:
         return self._healthy
 
     def close(self) -> None:
-        """发 DELETE 通知服务器收摊（尽力而为），再关连接。"""
+        """发 DELETE 通知服务器收摊（尽力而为），再关连接。
+
+        L25：按 streamable HTTP 规范，终止会话的 DELETE 要带回 Mcp-Session-Id
+        ——不带的话服务端认不出终止哪段会话，只能等超时回收（远程资源滞留）。
+        """
+        headers = {"mcp-session-id": self._session_id} if self._session_id else None
         # 服务器已经死了还讲什么礼貌——收反射动作别较真
         with contextlib.suppress(httpx.HTTPError):
-            self._http.request("DELETE", self._url)
+            self._http.request("DELETE", self._url, headers=headers)
         self._http.close()
