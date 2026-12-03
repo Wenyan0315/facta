@@ -24,8 +24,11 @@ from __future__ import annotations
 import ipaddress
 import os
 import socket
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 from urllib.parse import urlparse
+
+if TYPE_CHECKING:
+    import httpx
 
 from facta.tools.context import ToolContext
 from facta.tools.registry import Tool, ToolRegistry
@@ -118,9 +121,14 @@ class TavilySearch:
             timeout=SEARCH_TIMEOUT,
         )
         resp.raise_for_status()
+        payload = resp.json()
+        # 外部响应是边界：非 dict / results 为 null / 条目不是对象都按「无结果」
+        # 处理——否则赤裸的 AttributeError/TypeError 只会把错误串变成难懂栈话。
+        results = payload.get("results") if isinstance(payload, dict) else []
         return [
             {"title": r.get("title", ""), "url": r.get("url", ""), "content": r.get("content", "")}
-            for r in resp.json().get("results", [])
+            for r in (results or [])
+            if isinstance(r, dict)
         ]
 
 
@@ -133,9 +141,13 @@ def _parse_bocha(payload: dict) -> list[dict]:
     博查的双摘要：summary 优先、snippet 兜底（summary 可能为空串/缺失）。
     datePublished 附尾（ISO 串截到日）——新闻、股价类查询靠它判断时效。
     """
-    values = payload.get("data", {}).get("webPages", {}).get("value", []) or []
+    data = payload.get("data") if isinstance(payload, dict) else None
+    pages = data.get("webPages") if isinstance(data, dict) else None
+    values = pages.get("value") if isinstance(pages, dict) else None
     out = []
-    for v in values:
+    for v in values or []:
+        if not isinstance(v, dict):
+            continue
         content = (v.get("summary") or v.get("snippet") or "").strip()
         date = (v.get("datePublished") or "")[:10]
         if date:
@@ -220,18 +232,34 @@ def _assert_public_http_url(url: str) -> None:
             raise ValueError(f"拒绝访问内网/保留地址：{host}（解析到 {ip}）")
 
 
+def _guard_request_url(request: httpx.Request) -> None:
+    """httpx request 钩子：每个请求（含重定向目标）都过同一道栅栏。
+
+    follow_redirects=True 时，初始 URL 过了栅栏不代表终点安全——公开页面
+    302 到 http://127.0.0.1/ 即可绕过私网拒绝（SSRF）。httpx 在重定向循环
+    内对每一跳都触发 request 钩子，这里再校验一次，终点也纳入同一判据。
+    """
+    _assert_public_http_url(str(request.url))
+
+
 def _web_search(client: WebSearchClient, query: str) -> str:
     """web_search 工具本体：client 由闭包注入（依赖注入老姿势）。结果裹界碑。"""
+    query = query.strip()
+    if not query:
+        # 与 search_notes 的空 query 短路同口径（H7）：空串发给 Provider
+        # 只会白花一次调用，还换回一个解释不清的 HTTP 错误。
+        return "错误：搜索关键词不能为空——请给出要查的具体内容。"
     results = client.search(query)
     if not results:
         return "搜索无结果，可换关键词重试"
     lines = []
     for i, r in enumerate(results, 1):
-        title = r.get("title", "").strip()
-        content = r.get("content", "").strip()
+        # Provider 字段是外部约定：null/非字符串统一按空串渲染，不让 .strip() 炸
+        title = str(r.get("title") or "").strip()
+        content = str(r.get("content") or "").strip()
         if len(content) > 500:
             content = content[:500] + "…"
-        lines.append(f"{i}. {title}\n   {r.get('url', '')}\n   {content}")
+        lines.append(f"{i}. {title}\n   {r.get('url') or ''}\n   {content}")
     return f"{_EXTERNAL_OPEN}\n" + "\n".join(lines) + f"\n{_EXTERNAL_CLOSE}"
 
 
@@ -243,7 +271,9 @@ def _fetch_web(url: str) -> str:
     chunks: list[bytes] = []
     total = 0
     httpx = _import_httpx()
-    with httpx.Client(timeout=FETCH_TIMEOUT, follow_redirects=True) as http, \
+    # request 钩子对含重定向在内的每一跳复用同一道栅栏（见 _guard_request_url）
+    with httpx.Client(timeout=FETCH_TIMEOUT, follow_redirects=True,
+                      event_hooks={"request": [_guard_request_url]}) as http, \
             http.stream("GET", url) as resp:
         resp.raise_for_status()
         for chunk in resp.iter_bytes(64 * 1024):

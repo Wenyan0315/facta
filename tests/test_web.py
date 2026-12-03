@@ -73,6 +73,35 @@ def test_web_search_empty_results_hint(tmp_path):
     assert "无结果" in out
 
 
+def test_web_search_blank_query_short_circuits():
+    # 空/空白 query 不发给 Provider（白花一次调用、错误串还解释不清）
+    client = _FakeSearch([{"title": "x", "url": "u", "content": "c"}])
+    out = _web_search(client, "   ")
+    assert "不能为空" in out
+    assert client.queries == []
+
+
+def test_web_search_renders_null_fields_safely():
+    # Provider 字段给 null：按空串渲染，不让 .strip() 抛 AttributeError
+    out = _web_search(_FakeSearch([{"title": None, "url": None, "content": None}]), "q")
+    assert "None" not in out and "1." in out
+
+
+def test_tavily_tolerates_malformed_payload(monkeypatch):
+    # 200 但结构不对（results=null）→ 按空结果处理，不是 AttributeError
+    import httpx
+
+    from facta.tools.web import TavilySearch
+
+    def fake_post(url, **kwargs):
+        return httpx.Response(
+            200, request=httpx.Request("POST", url), json={"results": None}
+        )
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    assert TavilySearch("offline-test-key").search("q") == []
+
+
 # ---------- 博查 Provider（先行实现） ----------
 
 def test_parse_bocha_normalizes_response():
@@ -99,6 +128,10 @@ def test_parse_bocha_normalizes_response():
 def test_parse_bocha_empty_payload():
     assert _parse_bocha({}) == []
     assert _parse_bocha({"data": {}}) == []
+    # 结构字段给 null（外部响应边界）：按空结果处理，不炸恢复
+    assert _parse_bocha({"data": None}) == []
+    assert _parse_bocha({"data": {"webPages": None}}) == []
+    assert _parse_bocha({"data": {"webPages": {"value": [None, "x"]}}}) == []
 
 
 def test_bocha_search_preserves_unlimited_freshness(monkeypatch):
@@ -184,6 +217,36 @@ def test_fetch_web_rejects_domain_resolving_to_private(monkeypatch):
     with pytest.raises(Exception) as exc_info:
         _fetch_web("https://looks-normal.example.com/")
     assert not isinstance(exc_info.value, ValueError)
+
+
+def test_fetch_web_rejects_private_redirect_target(monkeypatch):
+    # 初始 URL 是公网域名（DNS 替身为公网 IP），响应 302 到环回地址：
+    # 栅栏必须在重定向那一跳再次生效，否则公开页面即可把请求引向内网（SSRF）
+    import httpx
+
+    monkeypatch.setattr(
+        "facta.tools.web.socket.getaddrinfo",
+        lambda host, port: [(0, 0, 0, "", ("93.184.216.34", 0))],
+    )
+
+    def handler(request):
+        return httpx.Response(
+            302,
+            headers={"Location": "http://127.0.0.1:9/secret"},
+            request=request,
+        )
+
+    real_client = httpx.Client
+
+    class _MockedClient(real_client):
+        def __init__(self, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr(httpx, "Client", _MockedClient)
+
+    with pytest.raises(ValueError, match="内网/保留"):
+        _fetch_web("https://public.example.com/")
 
 
 def test_fetch_web_truncates_long_text(monkeypatch):

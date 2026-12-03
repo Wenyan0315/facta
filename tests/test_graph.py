@@ -63,6 +63,43 @@ def test_add_edge_rejects_empty_source_note():
         g.add_edge("A", "B", "依赖", "  ")   # 出处空白 = 拒收
 
 
+def test_add_edge_same_key_is_idempotent_in_adjacency():
+    # 同 key 重复 add（同篇笔记里 LLM 抽到重复边）：边表幂等覆盖，
+    # 邻接索引也只保留一份——否则 neighbors 会把一条关系报成两条
+    g = GraphStore()
+    g.add_node("A")
+    g.add_node("B")
+    g.add_edge("A", "B", "依赖", "n.md")
+    g.add_edge("A", "B", "依赖", "n.md")
+    assert len(g._edges) == 1
+    assert len(g.neighbors("A")) == 1
+    assert g.overview()["edges"] == 1
+
+
+def test_remove_note_leaves_no_stale_adjacency_after_duplicate_add():
+    # 重复 add 后再删：旧实现邻接索引留幽灵边——neighbors 仍报已删的边，
+    # overview 也把两个节点算成有连接（hygiene 破坏）
+    g = GraphStore()
+    g.add_node("A")
+    g.add_node("B")
+    g.add_edge("A", "B", "依赖", "n.md")
+    g.add_edge("A", "B", "依赖", "n.md")
+    g.remove_note("n.md")
+    assert g._edges == {}
+    assert g.neighbors("A") == []
+    assert g.overview()["islands"] == ["A", "B"]
+
+
+def test_self_loop_has_single_adjacency_entry():
+    # 自环（A --关系--> A）：邻接索引只挂一条，neighbors 不重复报
+    g = GraphStore()
+    g.add_node("A")
+    g.add_edge("A", "A", "对比", "n.md")
+    assert len(g.neighbors("A")) == 1
+    g.remove_note("n.md")
+    assert g.neighbors("A") == []
+
+
 def test_add_node_merges_aliases_idempotently():
     # 重名节点幂等：两篇笔记都抽到同一实体 → 别名并集、类型保留
     g = GraphStore()

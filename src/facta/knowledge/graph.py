@@ -148,9 +148,17 @@ class GraphStore:
                 raise ValueError(f"边的端点「{end}」不在图中——先 add_node 再 add_edge")
         edge = GraphEdge(source=source, target=target, relation=relation,
                          source_note=source_note.strip())
-        self._edges[edge.key()] = edge   # 同 key 幂等覆盖（同笔记重抽的合法路径）
-        self._adj.setdefault(source, []).append(edge)
-        self._adj.setdefault(target, []).append(edge)   # 无向索引：path 查询双向可达
+        key = edge.key()
+        if key in self._edges:
+            # 同 key 幂等覆盖（同笔记重抽的合法路径）：只更新边表，不再重复挂
+            # 邻接索引——重复 append 会让 neighbors 报重、remove_note 只删掉
+            # 一份，留下指向已删边的幽灵邻居（overview 度数也随之虚高）。
+            self._edges[key] = edge
+            return edge
+        self._edges[key] = edge
+        # 无向索引：path 查询双向可达；自环两端同一节点只挂一次
+        for endpoint in {source, target}:
+            self._adj.setdefault(endpoint, []).append(edge)
         return edge
 
     def merge_note(self, note: str, nodes: list[dict], edges: list[dict]) -> None:
@@ -189,8 +197,9 @@ class GraphStore:
         dead = [k for k, e in self._edges.items() if e.source_note == note]
         for k in dead:
             edge = self._edges.pop(k)
-            self._adj.get(edge.source, []).remove(edge)
-            self._adj.get(edge.target, []).remove(edge)
+            # 自环只有一个邻接条目（见 add_edge），按端点集合删一次即可
+            for endpoint in {edge.source, edge.target}:
+                self._adj[endpoint].remove(edge)
         self.note_hashes.pop(note, None)
 
     # ---- 查询原语（图谱产品的一等公民） ----
