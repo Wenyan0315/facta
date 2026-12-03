@@ -78,6 +78,23 @@ def test_read_ledger_skips_truncated_line(tmp_path):
     assert ledger.results == {}                 # 丢的是「最后一次结果」→ 走保守档
 
 
+def test_read_ledger_skips_valid_json_non_object_lines(tmp_path):
+    """坏行不只有半截 JSON：合法 JSON 但不是对象同样跳过。
+
+    旧实现只 catch JSONDecodeError，遇到 null/数组行会让 record.get 抛
+    AttributeError——read_ledger 在启动恢复路径上，这一下就直接崩会话。
+    """
+    path = tmp_path / "s.jsonl"
+    path.write_text(
+        "null\n[]\n\"x\"\n"
+        '{"type":"intent","id":"c1","name":"tick"}\n',
+        encoding="utf-8",
+    )
+    ledger = read_ledger(path)
+    assert ledger.intents == {"c1": "tick"}
+    assert ledger.results == {}
+
+
 def test_writer_started_appends_intent_before_saving(tmp_path):
     """顺序不变量：save 回调被调用时 intent 必须已在盘上。
 

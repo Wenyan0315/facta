@@ -404,10 +404,11 @@ L26 的 4xx 烧轮次轨迹、L21 的嵌套判决结构）时回头处理。
 | core | __init__/types/vector_math/audit/gateway/llm/telemetry/jev 全部 8 个源文件 | H1 H2 M1 M2 M3 L1 L2 L3；types.py、vector_math.py、__init__.py 未见问题；tests 未核对 |
 | memory | plan/todos/store/compressor/title/learned/consolidate（后两者仅部分） | H8 M4 M5 M6 L4 L5 L6；learned.py 与 title.py 的完整通读未完成，不作「未发现问题」断言；test_plan.py / test_compressor.py 未读 |
 | tools 第1部分 | files/sandbox/terminal/plan/spawn 共 5 文件 + memory/plan.py | H6 M7 M8 M9 M12 M13 M14 L7 L8 L9；`_read_file`/`_list_dir`/`_search_code` 主逻辑、白名单五道闸、`format_view`/`plan_scope_check`/`_FORBIDDEN` 等未见可证实问题 |
-| tools 第2部分 | builtin/context/time/registry/todo/notes/history + mcp_client 前半 | M10 M11 L10 L11 L12；history.py（空检索与越界 start 显式返回）未见问题；unknown 工具分发与 todo「不存在」分支均正确；mcp_client 后半、mcp_config、mcp_http、web.py、graph.py、worktree.py 未读 |
+| tools 第2部分 | builtin/context/time/registry/todo/notes/history + mcp_client 前半 | M10 M11 L10 L11 L12；history.py（空检索与越界 start 显式返回）未见问题；unknown 工具分发与 todo「不存在」分支均正确 |
+| tools 第3部分 | web.py + graph.py + worktree.py 全文（第二十九轮补完） | 第二十九轮：graph 邻接索引重复（已修）、web 重定向 SSRF / 空 query / 外部响应边界（已修）、worktree 分支删除静默（已修）；其余登记见「六」 |
 | MCP 传输层 | mcp_client.py 全文 + mcp_config.py + mcp_http.py 全文（第二十七轮补完） | L24（已修）；mcp_config 的「单台失败跳过」路径正确；mcp_http 的 SSE 帧解析/会话头/健康度语义未见新缺陷，剩余取舍见 L25/L26 |
 | knowledge | 7 个实现文件全部读完 | H7 M15 M16 L13 L14；loader.py（空目录抛错已有测试）未见问题；extract.py、__init__.py 未核出可落代码事实的问题 |
-| orchestrator | loop/executor/projection/agent/task/checkpoint 前 120 行 | M17 M18 L15；projection.py 与 agent.py 未见问题；run_turn 未触发列表身份陷阱（原地 append，无 rebind），轮次预算有终止路径，工具异常经 registry 兜底回灌 |
+| orchestrator | loop/executor/projection/agent/task/checkpoint 全文（第二十九轮补完后半） | M17 M18 L15；projection.py 与 agent.py 未见问题；run_turn 未触发列表身份陷阱（原地 append，无 rebind），轮次预算有终止路径，工具异常经 registry 兜底回灌；checkpoint 的 heal 逐分支语义见「六」 |
 | server | app.py 全文、__main__、sse、run_store 全文 | H4 H5 M19 M20 M21 M22 M23 L16 L17；静态资源路径安全（硬编码 FileResponse + StaticFiles 挂载，无用户路径拼接）、__main__.py、sse.py 未见问题 |
 | github_bot | worker.py 366 行、prompts.py、__init__.py 全部读完 | H3 M24 M25 M26 L18 L19 L20；子包内无 webhook 接收/验签/事件分发/HTTP 重试代码（入口是 GitHub Actions），相应检查项不适用；prompts.py、__init__.py 未见问题 |
 | evalkit + 顶层 | paths/cli/__main__/review 全文 + evalkit 3 文件 | M27 M28 M29 M30 L21 L22 L23；review.py（纯文本无分支）、evalkit/__init__.py 未见问题 |
@@ -417,7 +418,66 @@ L26 的 4xx 烧轮次轨迹、L21 的嵌套判决结构）时回头处理。
 ## 五、本轮巡检的局限（如实记录）
 
 1. **未运行任何测试**：全部结论为静态代码阅读所得，未做动态复现。
-2. **未完整覆盖的代码面**：memory 的 learned.py/title.py/consolidate.py 完整通读、tools 的 web.py/graph.py/worktree.py、orchestrator/checkpoint.py 后半、`.github/workflows/agent.yml`（敏感路径策略拒绝读取）。MCP 三件（mcp_client/mcp_config/mcp_http）已在第二十七轮补读。
+2. **未完整覆盖的代码面**：memory 的 learned.py/title.py/consolidate.py 完整通读、`.github/workflows/agent.yml`（敏感路径策略拒绝读取）。MCP 三件已在第二十七轮补读；web/graph/worktree 与 checkpoint 后半已在第二十九轮补读。
 3. **未核对的测试**：test_plan.py（45KB）、test_compressor.py、test_learned.py、test_app.py 的 cancel/resume 分支用例、test_notes/test_history/test_mcp。
 4. **待证实、未计入清单的疑点**：H9（`__main__.py` 的 latest/create/load 顺序）。
 5. 首次知识库写入因「库中已有同名笔记」被拒，改为读取原文后并入本文件（原名 `robustness_patrol.md`）。
+
+---
+
+## 六、第二十九轮补读：web / graph / worktree / checkpoint 后半（2026-12-03）
+
+> 口径：只修可证实缺陷；理论风险登记，不为「读完」造改动。本节的修复均有回归用例，
+> 全量 1341 passed / 7 skipped，ruff / mypy 全绿。
+
+### 已修（可证实缺陷）
+
+- **W1 `GraphStore.add_edge` 同 key 重复登记破坏邻接索引**：`knowledge/graph.py`，边表按 key 幂等覆盖，
+> 但 `_adj` 每次 append——同一篇笔记抽出重复边时 `neighbors` 报重、`overview` 度数虚高；
+> 更糟的是 `merge_note` 先 `remove_note` 再重放，`remove` 只删掉一份，**残留的邻接条目指向已不在边表里的边**
+> （`query_graph` 会报出已失效的关系）。修：同 key 只更新边表；自环只在唯一端点挂一次；
+> `remove_note` 按端点集合删。用例：`test_add_edge_same_key_is_idempotent_in_adjacency`、
+> `test_remove_note_leaves_no_stale_adjacency_after_duplicate_add`、`test_self_loop_has_single_adjacency_entry`。
+- **W2 `fetch_web` 重定向绕过私网栅栏（SSRF）**：`tools/web.py` 只在初始 URL 上跑 `_assert_public_http_url`，
+> 而 `follow_redirects=True`——公开页面 302 到 `http://127.0.0.1/` 即被真实请求。
+> 修：`event_hooks={"request": [_guard_request_url]}`，httpx 在重定向循环内对每一跳触发 request 钩子，
+> 终点复用同一判据。用例：`test_fetch_web_rejects_private_redirect_target`（MockTransport + 302）。
+- **W3 `web_search` 空/空白 query 不短路**：白花一次 Provider 调用，还换回解释不清的 HTTP 错误。
+> 修：与 H7（`search_notes` 空 query）同口径，直接返回可自纠错误串。用例：`test_web_search_blank_query_short_circuits`。
+- **W4 Provider 响应结构异常时抛裸异常**：Tavily `results: null`、Bocha `data/webPages: null`、条目非对象、
+> 字段为 null 会让 `.get` / `.strip()` 抛 AttributeError/TypeError（registry 兜住但错误串难读）。
+> 修：结构逐层类型收敛（非 dict/非 list 按空结果）+ 渲染 `str(x or "")`。
+> 用例：`test_tavily_tolerates_malformed_payload`、`test_parse_bocha_empty_payload`（扩充）、
+> `test_web_search_renders_null_fields_safely`。
+- **W5 `discard_worktree` 分支删除失败被静默吞掉**：docstring 承诺「零残留」，实际只把
+> `worktree remove` 的结果返回，`branch -D` 失败（被别处检出/权限）时目录没了、分支还在却报成功。
+> 修：分支清理失败也进返回错误串。用例：`test_discard_reports_branch_delete_failure`。
+- **W6 `read_ledger` 对「合法 JSON 但非对象」行崩溃**：`orchestrator/checkpoint.py` 只 catch
+> `JSONDecodeError`，`null`/`[]`/字符串行会让 `record.get` 抛 AttributeError。该函数在启动恢复路径上
+> （`server/app.py:1114`、`__main__.py:70`、`tools/spawn.py:557`），一次坏行直接崩会话。
+> 修：非 dict 与坏行同处理（跳过），恢复退化为「一无所知」的保守档。用例：
+> `test_read_ledger_skips_valid_json_non_object_lines`。
+
+### 登记（理论风险 / 已知限制）
+
+- **W7 `fetch_web` 无总时长上限**：`httpx.Client(timeout=15)` 只约束单次 connect/read，慢速滴流服务器可长期占用连接。
+  改判所需证据：出现挂死/线程池占用轨迹；届时改为总时长预算（`httpx.Timeout` 的 read 逐块重置不解决）。
+- **W8 `fetch_web` 固定 UTF-8 解码**：忽略响应 `Content-Type` 声明的 charset，声明 GBK 的中文页会乱码。
+  无真实错误轨迹，先记；改判证据：真实抓取出现乱码且页面声明了非 UTF-8 charset。
+- **W9 `_git` 合并 stdout+stderr**：`worktree.py` 用 `(stdout+stderr).rstrip()` 作为输出，若 git 打 warning
+  （如 detached HEAD 提示）可能污染 `rev-parse --abbrev-ref HEAD` 之类的解析。本地单仓未观测到，登记。
+- **W10 `cleanup_stale_worktrees` 的 `branch -D` 仍静默**：启动回收只返回清理数，分支删除失败不单独报
+  （目录已清、计数照加）。属尽力而为的启动路径，不为残分支中断清理；改判证据：残留分支堆积影响 `worktree add`。
+- **W11 `query_graph` 的「3 跳内」文案硬编码**：当前与 `MAX_PATH_HOPS=3` 一致；改常量时需同步文案。观察项，不改代码。
+
+### 通读结论（未发现可证实问题）
+
+- **`tools/graph.py` 三原语**：空图短路、别名经 `resolve` 归一到 canonical id 后再输出、未知 action / 缺参 /
+  未知实体均返回可自纠错误串。hops 全为内部常量（`path` 的 `MAX_PATH_HOPS=3`、`related_notes` 的 `hops=2`），
+  模型参数不可达；BFS 以 `len(trail) >= max_hops` 收口，不存在「超大 hops 漫游」入口。
+- **`orchestrator/checkpoint.py::heal` 逐分支语义**：有结果 → 原样回注（不重跑）；已发起 + 只读/幂等 → 允许重做；
+  已发起 + 非幂等 → 要求先核验现场；无发起记录 → 「通常没跑过」但仍对非幂等提示核验。
+  `tool is None`（MCP 已摘牌）按可重做处理——重做只会得到「工具不存在」，无副作用。heal 自身幂等
+  （二次调用 answered 覆盖，补 0 条），无错误分支。
+- **`tools/worktree.py`**：合入四态、前置核对、冲突 abort 保主树、产物保守保留、只读检查走 `--no-optional-locks`
+  均与文档承诺一致；除 W5/W9/W10 外未见新的可证实缺陷。

@@ -88,6 +88,8 @@ def read_ledger(path: Path) -> Ledger:
             record = json.loads(line)
         except json.JSONDecodeError:
             continue                      # 半截行：崩溃现场，见 docstring
+        if not isinstance(record, dict):
+            continue                      # 合法 JSON 但不是对象：同样按坏行丢（不能让 get 炸掉恢复）
         cid = record.get("id")
         kind = record.get("type")
         if not cid or kind not in ("intent", "result"):

@@ -182,6 +182,24 @@ def test_cleanup_stale_removes_residue(git_repo):
     assert not wt.exists()
 
 
+def test_discard_reports_branch_delete_failure(git_repo, monkeypatch):
+    # 「零残留」承诺：分支删不掉要如实报，不能目录删了就静默成功
+    from facta.tools import worktree as wt_mod
+
+    wt, err = create_worktree()
+    assert err == ""
+    real_git = wt_mod._git
+
+    def fake_git(*args, **kwargs):
+        if args[:2] == ("branch", "-D"):
+            return 1, "error: cannot delete branch"
+        return real_git(*args, **kwargs)
+
+    monkeypatch.setattr(wt_mod, "_git", fake_git)
+    msg = discard_worktree(wt)
+    assert "分支" in msg and "清理失败" in msg
+
+
 # ---------- spawn worktree 端到端 ----------
 
 

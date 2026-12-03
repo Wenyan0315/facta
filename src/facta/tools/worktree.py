@@ -395,8 +395,14 @@ def discard_worktree(wt: Path, repo_root: Path | None = None, branch: str | None
         branch = f"agent/{wt.name}"
     with WORKTREE_LOCK:
         code, out = _git("worktree", "remove", "--force", str(wt), cwd=repo)
-        _git("branch", "-D", branch, cwd=repo)   # -D：未合并的分支也删（丢弃语义）
-    return "" if code == 0 else f"worktree 清理失败：{out}"
+        code_bd, out_bd = _git("branch", "-D", branch, cwd=repo)   # -D：未合并的分支也删（丢弃语义）
+    if code != 0:
+        return f"worktree 清理失败：{out}"
+    if code_bd != 0:
+        # 「零残留」承诺要如实：分支删不掉（被别处检出/权限）此前静默吞掉，
+        # 目录没了但分支还在——调用方看到的是成功。
+        return f"分支 {branch} 清理失败：{out_bd}"
+    return ""
 
 
 def _worktree_repo_root(wt: Path) -> Path | None:
