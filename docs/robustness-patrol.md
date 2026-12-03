@@ -272,8 +272,18 @@
     `tests/test_audit.py::test_read_skips_bad_line_and_keeps_rest` 覆盖。
     不可逆边界（登记）：截断行没有换行且后续又追加时，两条会被拼成一行一起判坏——原始字节已不可解析，读侧无法还原。
 - **L4 `todos._save` 固定 tmp 文件名**：`memory/todos.py:66–75` 用 `<name>.tmp` 而非 uuid，跨进程（agent 与 Web 并用）互踩；store.py 已修过同类问题（P1-6），todos 未跟进。
+  - **已修（2026-12-03，循环第二十二轮）**：同类问题已第三次出现，收成统一助手 `core/atomic.py`
+    （`atomic_write_text`/`atomic_write_json`：每写唯一 tmp 名 + `finally` 清理）。
+    **全仓复查另发现 5 处固定 tmp 名，一并迁移**：`orchestrator/subtask.py`（record 落盘）、`projects.py`（项目清单）、
+    `server/run_store.py`（审批项）、`server/run_log.py`（run 元数据）、`server/app.py`（notes 正文 + MCP 清单）。
+    `todos` / `subtask` / `projects` / `approval` / `run_log` / `notes` 六处 JSON/文本写点全部改走 atomic；
+    MCP 清单因需「先校验再替换」，保留自身唯一 tmp + `finally` 清理。
+    `tests/test_todos.py::test_concurrent_stores_do_not_collide_on_tmp` 覆盖并发不崩且落盘可解析。
 - **L5 `add/complete` 返回对象易误用**：`memory/todos.py`，返回的是落盘前的那份 Todo，继续修改不影响磁盘且无 docstring 说明。
 - **L6 `load_session` 对顶层非 dict/list 无防御**：`memory/store.py:129–160`，`raw.get` 抛 AttributeError，而 `list_metas` 只捕获 JSONDecodeError/TypeError/OSError，会穿透炸掉清单。test_store.py 未覆盖。
+  - **已修（2026-12-03，循环第二十二轮）**：顶层类型校验，非 dict/list 抛可读 `ValueError("会话文件格式损坏…")`；
+    `list_metas` 的跳过分支补收 `ValueError`。
+    `tests/test_store.py::test_load_session_rejects_non_object_top_level`、`test_list_metas_skips_non_object_file` 覆盖。
 - **L7 `spawn_subagent` 的 max_rounds 类型错会抛异常**：`tools/spawn.py` 约 200–230 行，传非数字抛 ValueError 冒到 registry，与「错误也返回字符串」的惯例不一致。
 - **L8 worktree 收尾措辞混淆**：`tools/spawn.py` 约 170–195 行，confirm 缺失时返回「用户未批准（或无确认通道）」，无法区分「无人审」与「被拒」。
 - **L9 diff 措辞误导**：`tools/files.py` 约 200–240 行，新内容为空串时 `splitlines()` 为空，unified_diff 只输出头，shrink 提示把「清空」描述成「少 N 行」。
@@ -292,6 +302,10 @@
   - **已修（2026-12-03，循环第二十一轮）**：`main()` 入口前置校验，缺失时打印「未配置 GITHUB_TOKEN（或 BOT_TOKEN）」并返回 2；
     `tests/test_github_bot.py::test_main_requires_github_token` 覆盖。
 - **L20 `_stage_whitelist` 路径解析不全**：`github_bot/worker.py`，`line[3:].split(" -> ")` 只处理 rename，未处理引号转义路径与非 ASCII 路径。
+  - **已取真实样本并修（2026-12-03，循环第二十二轮）**：macOS 实测 `core.quotepath=true`（CI 默认）时 v1 porcelain 输出
+    `"\344\270\255\346\226\207 ..."` 转义引号串、rename 为 `"old -> new"` 整段引号；`-z` 输出原始 UTF-8 且 rename 为
+    「新路径\0旧路径」两段。按 `-z` + NUL 分段重写解析（rename/copy 跳过原路径段）。
+    `tests/test_github_bot.py::test_stage_whitelist_parses_nul_separated_paths` 覆盖空格/中文/引号/rename。
 - **L21 `judge.py` 正则无法抠嵌套 JSON**：`evalkit/judge.py:18`，`\{[^{}]*\}` 遇到嵌套对象返回 None 或被判裁判失灵（已知取舍）。
 - **L22 `is_relevant` 空串恒真**：`evalkit/ranking.py:13`，`expected` 含空字符串时 `exp in chunk` 恒为 True；test 只覆盖空列表。
 - **L23 `__main__.py` provider 无白名单**：`__main__.py:52` 直接 `sys.argv[1]` 传给 `assemble`，未知 provider 以未捕获 traceback 退出（退出码 1）。

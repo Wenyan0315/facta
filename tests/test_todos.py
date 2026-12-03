@@ -5,6 +5,7 @@
 """
 
 import json
+import threading
 
 import pytest
 
@@ -15,6 +16,29 @@ from facta.tools.todo import register_todo_tools
 
 def _store(tmp_path) -> TodoStore:
     return TodoStore(tmp_path / "todos.json")
+
+
+def test_concurrent_stores_do_not_collide_on_tmp(tmp_path):
+    """L4：两个写者并发写入不互删临时文件（固定 .tmp 名曾 FileNotFoundError）。"""
+    stores = [TodoStore(tmp_path / "todos.json") for _ in range(2)]
+    errors: list[BaseException] = []
+
+    def work(store: TodoStore) -> None:
+        try:
+            for i in range(30):
+                store.add(f"t{i}")
+        except BaseException as exc:   # noqa: BLE001 —— 收集线程内异常回主线程断言
+            errors.append(exc)
+
+    threads = [threading.Thread(target=work, args=(s,)) for s in stores]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert errors == []
+    raw = json.loads((tmp_path / "todos.json").read_text(encoding="utf-8"))
+    assert raw["todos"]   # 落盘文件完整可解析（不是半截）
 
 
 def test_add_assigns_incrementing_ids(tmp_path):

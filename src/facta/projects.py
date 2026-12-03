@@ -24,10 +24,10 @@ None（外部未登记仓，注入不给、固化回落全局——115/116 触�
 from __future__ import annotations
 
 import json
-import os
 import shutil
 from pathlib import Path
 
+from facta.core.atomic import atomic_write_json
 from facta.memory.consolidate import CATEGORIES
 from facta.paths import LEARNED_DIR, PROJECTS_DIR, WORKSPACE_ROOT
 
@@ -62,9 +62,7 @@ class ProjectsManifest:
 
     def _save(self, data: dict[str, dict]) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(self.path.name + ".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, self.path)
+        atomic_write_json(self.path, data)
 
     def list(self) -> list[dict]:
         return list(self._load().values())

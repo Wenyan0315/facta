@@ -237,9 +237,27 @@ def _stage_whitelist() -> tuple[list[str], list[str]]:
     staged, blocked = [], []
     # --no-optional-locks：只读检查不刷索引、不持 index.lock（IR-20261202-14，
     # 与 tools/worktree.py 同款；此处单线程自洽，但别让两份机制漂移）
-    status = _run(["git", "--no-optional-locks", "status", "--porcelain", "--", ".", *GIT_EXCLUDES])
-    for line in status.splitlines():
-        path = line[3:].split(" -> ")[-1].strip('"')  # 兼容 rename 的 old -> new
+    # L20：用 -z（NUL 分隔）而不是 v1 文本——CI 默认 core.quotepath=true 会把
+    # 中文/引号/空格路径转义成 "\344\270\255 ..."，按 [3:].split(" -> ") 解析
+    # 会把带引号的路径当成白名单外（实测样本见台账）。-z 输出原始字节且
+    # rename 是「新路径\0旧路径」两段。
+    raw = _run([
+        "git", "--no-optional-locks", "status", "--porcelain", "-z",
+        "--", ".", *GIT_EXCLUDES,
+    ])
+    entries = raw.split("\0")
+    paths: list[str] = []
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if not entry:
+            continue
+        code, path = entry[:2], entry[3:]
+        if "R" in code or "C" in code:
+            i += 1   # 下一段是 rename/copy 的原路径，不提交
+        paths.append(path)
+    for path in paths:
         if path.startswith(COMMIT_ALLOW_PREFIXES) or path in COMMIT_ALLOW_FILES:
             staged.append(path)
         else:
