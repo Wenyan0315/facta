@@ -236,6 +236,10 @@ def _overwrite_notes(target: Path, path: str, content: str) -> tuple[str | None,
     ))
     if not diff:
         return "内容与现有文件完全相同，未写入", "", ""
+    # L9：清空是全量删除，unified diff 只剩整篇 "-" 行，加上「少 N 行」警告容易被
+    # 读成「删了一段」。显式说明意图，不再输出误导性的行数变化。
+    if not content.strip():
+        return None, "\n改动：已清空全部内容", ""
     diff_note = "\n改动（unified diff，前 40 行）：\n" + "\n".join(diff[:MAX_DIFF_LINES])
     if len(diff) > MAX_DIFF_LINES:
         diff_note += f"\n〔diff 共 {len(diff)} 行，已截断〕"

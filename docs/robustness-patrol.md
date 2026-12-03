@@ -294,11 +294,23 @@
   - **只改文案（2026-12-03，循环第二十五轮）**：`confirm is not None` 时写「用户拒绝合回」；缺失时写
     「无确认通道（当前入口不弹确认），改动已按保守默认丢弃」。裁决逻辑（两者都丢弃）不动。
 - **L9 diff 措辞误导**：`tools/files.py` 约 200–240 行，新内容为空串时 `splitlines()` 为空，unified_diff 只输出头，shrink 提示把「清空」描述成「少 N 行」。
+  - **已修（2026-12-03，循环第二十六轮）**：新内容为空白时 diff 摘要单独输出「已清空全部内容」，不再报行数变化；
+    `tests/test_files.py::test_write_file_clearing_reports_cleared` 覆盖空串与纯空白。
 - **L10 `todo.py` 的 int() 二次转换**：`tools/todo.py` 的 complete/delete/update 对 `todo_id` 再 `int()`，绕过 schema 传字符串会抛异常而不是走「不存在」提示（registry 能兜住）。
   - **已修（2026-12-03，循环第二十五轮）**：新增 `_as_id`（含 bool 拒绝——True 是 int 子类，不能静默当成 #1），
     转换失败并入「不存在」返回路径；`tests/test_todos.py::test_non_integer_todo_id_reports_missing` 覆盖三件工具。
 - **L11 `registry._validate_args` 不校验 integer 边界**：`tools/registry.py`，与 history 在函数内部判越界的风格不统一。
+  - **已修（2026-12-03，循环第二十六轮）**：新增 `_range_violation`，对 `integer`/`number` 按 schema 的
+    `minimum`/`maximum`（闭区间）越界即拒，错误串可自纠；类型校验同步抽成 `_type_error` 压回 ruff 分支预算。
+    内置工具目前未声明区间（纯类型已够），这道闸实际服务 MCP 三方 inputSchema 的全量透传。
+    用例：`tests/test_schema_validation.py` 的 below/above/boundaries/number/未声明区间五条。
 - **L12 `registry.register` 静默覆盖**：`tools/registry.py`，同名工具后者覆盖前者；内置名单目前无重名，MCP 与内置工具的重名策略未在本轮核实。
+  - **核对结论：登记为已知取舍（2026-12-03，循环第二十六轮）**，无生产风险：
+    ① 内置注册链无重名——`tests/test_files.py::test_builtin_tool_names_do_not_collide` 用记录型 registry 锁死；
+    ② MCP 侧统一加前缀（默认 `mcp__`，per-server 默认 `{name}__`，空串由 `or` 回退），`register_mcp_tools`
+       在注册前检查已占名并抛 `McpError`，`assemble_servers` 捕获后**整台服务器跳过 + warning**，不会覆盖内置；
+    ③ `register` 的覆盖语义是 skills.py 用 `replace` 重注册 `write_note`/`write_file` 改确认标注的依赖。
+    结论：同名时不会出现「后到者生效」的静默替换；启动期对 register 报错反而会破坏 ③，故保持现状。
 - **L13 Chroma 与 sync 无并发保护**：`knowledge/vector_store.py` 全类无锁；`knowledge/sync.py:127–128` 自述「先增后删」非原子窗口，并发同步会扩大新旧块共存期。
 - **L14 `related_notes` 含锚点自身笔记**：`knowledge/graph.py:283` 起，`seen = set(anchors)` 使锚点自己的笔记进入结果；与 docstring 一致属设计行为，但测试只断言 `in`，未显式锁定该语义。
   - **只补断言（2026-12-03，循环第二十五轮）**：新增 `test_related_notes_includes_anchor_note_itself`，显式锁定

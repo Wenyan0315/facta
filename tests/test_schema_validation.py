@@ -42,6 +42,64 @@ def test_bool_not_accepted_as_integer():
     assert "count 应为整数" in result  # bool 是 int 子类，必须显式排除
 
 
+def test_integer_below_minimum_rejected():
+    # L11：schema 声明的 minimum 越界即拒（MCP 三方 schema 靠它兜底）
+    registry = _registry(
+        properties={
+            "path": {"type": "string"},
+            "count": {"type": "integer", "minimum": 1, "maximum": 5},
+        },
+    )
+    result = registry.execute("demo", '{"path": "x", "count": 0}')
+    assert result.startswith("错误：参数校验失败")
+    assert "count 应不小于 1" in result
+
+
+def test_integer_above_maximum_rejected():
+    registry = _registry(
+        properties={
+            "path": {"type": "string"},
+            "count": {"type": "integer", "minimum": 1, "maximum": 5},
+        },
+    )
+    result = registry.execute("demo", '{"path": "x", "count": 6}')
+    assert "count 应不大于 5" in result
+
+
+def test_range_boundaries_inclusive():
+    # 边界本身合法（minimum/maximum 在 JSON Schema 里是闭区间）
+    registry = _registry(
+        properties={
+            "path": {"type": "string"},
+            "count": {"type": "integer", "minimum": 1, "maximum": 5},
+        },
+    )
+    assert registry.execute("demo", '{"path": "x", "count": 1}').startswith("ok:")
+    assert registry.execute("demo", '{"path": "x", "count": 5}').startswith("ok:")
+
+
+def test_number_range_checked_too():
+    registry = _registry(
+        properties={
+            "path": {"type": "string"},
+            "ratio": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+        },
+    )
+    assert "ratio 应不小于 0.0" in registry.execute("demo", '{"path": "x", "ratio": -0.1}')
+    assert "ratio 应不大于 1.0" in registry.execute("demo", '{"path": "x", "ratio": 1.5}')
+
+
+def test_undeclared_range_is_not_invented():
+    # 没声明 minimum/maximum 的字段不前摄性拒收（宽松原则不变）
+    registry = _registry(
+        properties={
+            "path": {"type": "string"},
+            "count": {"type": "integer"},
+        },
+    )
+    assert registry.execute("demo", '{"path": "x", "count": -999}').startswith("ok:")
+
+
 def test_valid_args_pass_through():
     result = _registry().execute("demo", '{"path": "x", "count": 3}')
     assert result.startswith("ok:")
