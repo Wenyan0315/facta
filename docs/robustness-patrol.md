@@ -291,12 +291,18 @@
     `max_rounds` 非整数返回 `RunResult.FAILED` + 「max_rounds 必须是整数（收到 …）」。
     `tests/test_spawn.py::test_non_integer_max_rounds_returns_error_string` 覆盖。
 - **L8 worktree 收尾措辞混淆**：`tools/spawn.py` 约 170–195 行，confirm 缺失时返回「用户未批准（或无确认通道）」，无法区分「无人审」与「被拒」。
+  - **只改文案（2026-12-03，循环第二十五轮）**：`confirm is not None` 时写「用户拒绝合回」；缺失时写
+    「无确认通道（当前入口不弹确认），改动已按保守默认丢弃」。裁决逻辑（两者都丢弃）不动。
 - **L9 diff 措辞误导**：`tools/files.py` 约 200–240 行，新内容为空串时 `splitlines()` 为空，unified_diff 只输出头，shrink 提示把「清空」描述成「少 N 行」。
 - **L10 `todo.py` 的 int() 二次转换**：`tools/todo.py` 的 complete/delete/update 对 `todo_id` 再 `int()`，绕过 schema 传字符串会抛异常而不是走「不存在」提示（registry 能兜住）。
+  - **已修（2026-12-03，循环第二十五轮）**：新增 `_as_id`（含 bool 拒绝——True 是 int 子类，不能静默当成 #1），
+    转换失败并入「不存在」返回路径；`tests/test_todos.py::test_non_integer_todo_id_reports_missing` 覆盖三件工具。
 - **L11 `registry._validate_args` 不校验 integer 边界**：`tools/registry.py`，与 history 在函数内部判越界的风格不统一。
 - **L12 `registry.register` 静默覆盖**：`tools/registry.py`，同名工具后者覆盖前者；内置名单目前无重名，MCP 与内置工具的重名策略未在本轮核实。
 - **L13 Chroma 与 sync 无并发保护**：`knowledge/vector_store.py` 全类无锁；`knowledge/sync.py:127–128` 自述「先增后删」非原子窗口，并发同步会扩大新旧块共存期。
 - **L14 `related_notes` 含锚点自身笔记**：`knowledge/graph.py:283` 起，`seen = set(anchors)` 使锚点自己的笔记进入结果；与 docstring 一致属设计行为，但测试只断言 `in`，未显式锁定该语义。
+  - **只补断言（2026-12-03，循环第二十五轮）**：新增 `test_related_notes_includes_anchor_note_itself`，显式锁定
+    「结果包含锚点自身笔记」；行为不变。
 - **L15 `executor._run_parallel` 单元素批走串行**：`orchestrator/executor.py`，`len(batch) > 1` 才并行，与 docstring「连续 spawn 段并行」在单元素批上有偏差。
   - **只对齐文档（2026-12-03，循环第二十四轮）**：`_run_parallel` docstring 写明「只有 len(batch) > 1 的批才进这里，
     单元素批由调用方按串行执行」；并行阈值不改（线程池对单任务无收益，改阈值会牵动执行语义）。
