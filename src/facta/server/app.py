@@ -249,6 +249,11 @@ def _learned_path(category: str) -> Path:
 # notes 是 agent 写的 markdown，正常几百字到几万字；1MB 已经是事故级。
 NOTE_MAX_BYTES = 1_000_000
 
+# 笔记面板「读—比—写」锁（L16）：base_hash 比较与落盘之间若留窗口，两个并发
+# PUT 带同一 base_hash 会双双通过、互相覆盖（已实测复现：两个 200）。锁只覆盖
+# 比较 + 原子写这一小段，GET 与 sidecar 不在锁内。
+_NOTES_LOCK = threading.Lock()
+
 # MCP 配置面板（106）管理的清单文件：与 assemble 的默认读位同源
 # （MCP_SERVERS env 只影响「当前进程装配」，面板恒管仓库默认文件）。
 MANAGED_MCP_PATH = WORKSPACE_ROOT / "mcp_servers.json"
@@ -3271,14 +3276,15 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     @app.put("/api/notes/{name}")
     def notes_save(name: str, body: NoteSaveRequest):
         path = _note_path(name)
-        if not path.is_file():
-            # 404 而不是「顺手创建」：新建会绕过 write_note 的查重闸门（042 裁定 1）
-            raise HTTPException(404, f"知识库里没有 {name}（面板只改已有笔记，新建请在对话里说）")
-        if body.base_hash != file_hash(path.read_text(encoding="utf-8")):
-            raise HTTPException(409, "磁盘上的版本已变（可能在 IDE 里改过），请重新载入再改")
-        # 原子写（P0-3 手法）：sync_notes/sync_graph 按内容指纹判变化，读到半截
-        # 会把半截当新事实抽进图谱。临时名每写唯一（并发 PUT 不互删）。
-        atomic_write_text(path, body.content)
+        with _NOTES_LOCK:
+            if not path.is_file():
+                # 404 而不是「顺手创建」：新建会绕过 write_note 的查重闸门（042 裁定 1）
+                raise HTTPException(404, f"知识库里没有 {name}（面板只改已有笔记，新建请在对话里说）")
+            if body.base_hash != file_hash(path.read_text(encoding="utf-8")):
+                raise HTTPException(409, "磁盘上的版本已变（可能在 IDE 里改过），请重新载入再改")
+            # 原子写（P0-3 手法）：sync_notes/sync_graph 按内容指纹判变化，读到半截
+            # 会把半截当新事实抽进图谱。临时名每写唯一（并发 PUT 不互删）。
+            atomic_write_text(path, body.content)
         # 053：面板保存＝人工改过。这是 sidecar 里 "human" 唯一的产生点，而
         # sidecar 本身在 052 的 MEMORY_WRITE_FENCE 内 → 模型伪造不了这个标记，
         # search_notes 才敢把它当「用户背书过」的信号用。

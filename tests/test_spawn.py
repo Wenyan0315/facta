@@ -356,6 +356,14 @@ def test_empty_task_rejected():
     assert "task 不能为空" in out
 
 
+def test_non_integer_max_rounds_returns_error_string():
+    # L7：类型错给可自纠错误串，而不是 ValueError 冒到 registry
+    registry, _ = _setup(ScriptedLLM([]), "search_notes")
+    status, out = spawn_subagent("干活", llm=ScriptedLLM([]), registry=registry, max_rounds="三")
+    assert status is RunResult.FAILED
+    assert "max_rounds 必须是整数" in out
+
+
 def test_rounds_clamped():
     # 预算钳制：max_rounds 超上限压到 10、低于 1 抬到 1（不信任模型给的数）
     sub_llm = ScriptedLLM([Message(role="assistant", content="结论")])

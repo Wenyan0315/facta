@@ -989,6 +989,25 @@ def _bound_sandbox(
     return registry_in_worktree(registry, wt_dir, binding=binding), wt_dir, branch, merge_into, ""
 
 
+def _validate_spawn_args(
+    task: str, max_rounds: int, worktree: bool, ctx: ToolContext | None,
+) -> tuple[int | None, str | None]:
+    """spawn 入口参数校验（抽出为独立函数：控制 spawn_subagent 的分支预算）。
+
+    L7：max_rounds 非整数返回错误串而不是抛 ValueError——与 registry
+    「错误也返回字符串」的惯例一致，模型能据此自纠。
+    """
+    if not task.strip():
+        return None, "错误：task 不能为空——说清楚要子任务做什么"
+    try:
+        rounds = max(1, min(int(max_rounds), MAX_ROUNDS))
+    except (TypeError, ValueError):
+        return None, f"错误：max_rounds 必须是整数（收到 {max_rounds!r}）"
+    if worktree and ctx is None:
+        return None, "错误：worktree 模式需要装配上下文（spawn 未接 ctx，检查注册路径）"
+    return rounds, None
+
+
 def spawn_subagent(
     task: str,
     *,
@@ -1031,12 +1050,10 @@ def spawn_subagent(
     只有 fan-out 在「Task 轮 + 主循环工具执行点」时构造并传入；普通
     spawn_subagent / spawn_step / chat / CLI 恒 None，行为与旧版逐字节一致。
     """
-    if not task.strip():
-        return RunResult.FAILED, "错误：task 不能为空——说清楚要子任务做什么"
-    rounds = max(1, min(int(max_rounds), MAX_ROUNDS))
-
-    if worktree and ctx is None:
-        return RunResult.FAILED, "错误：worktree 模式需要装配上下文（spawn 未接 ctx，检查注册路径）"
+    rounds, err = _validate_spawn_args(task, max_rounds, worktree, ctx)
+    if err is not None:
+        return RunResult.FAILED, err
+    assert rounds is not None   # 校验契约：err 为空 ⇒ rounds 已归一（供 mypy 收窄）
 
     # S6a worktree 分支：先建沙箱，子 registry 重锚，跑完裁决合回/丢弃
     wt_dir: Path | None = None

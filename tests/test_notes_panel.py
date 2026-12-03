@@ -126,6 +126,41 @@ def test_read_rejects_bad_name(client_env):
     assert client.get("/api/notes/evil.txt").status_code == 400
 
 
+def test_concurrent_save_same_base_hash_loses_update(client_env, monkeypatch):
+    """L16：两个并发 PUT 带同一 base_hash——读-比-写不收锁时都能通过并互相覆盖。"""
+    import threading
+    import time
+
+    import facta.server.app as app_mod
+
+    client, _, notes_dir = client_env
+    _note(notes_dir, "a.md", "原文\n")
+    base = file_hash("原文\n")
+    orig = app_mod.atomic_write_text
+
+    def slow_write(path, text):
+        time.sleep(0.1)   # 放大「检查通过 → 真正落盘」之间的窗口
+        orig(path, text)
+
+    monkeypatch.setattr(app_mod, "atomic_write_text", slow_write)
+    barrier = threading.Barrier(2)
+    statuses: list[int] = []
+
+    def put(text: str) -> None:
+        barrier.wait(timeout=5)
+        resp = client.put("/api/notes/a.md", json={"content": text, "base_hash": base})
+        statuses.append(resp.status_code)
+
+    threads = [threading.Thread(target=put, args=(t,)) for t in ("甲\n", "乙\n")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert sorted(statuses) == [200, 409]   # 同一 base_hash 只能落盘一次
+    assert (notes_dir / "a.md").read_text(encoding="utf-8") in {"甲\n", "乙\n"}
+
+
 def test_save_roundtrip_is_atomic(client_env):
     client, _, notes_dir = client_env
     path = _note(notes_dir, text="原文\n")
