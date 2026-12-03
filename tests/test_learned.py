@@ -9,6 +9,8 @@
 - 053：人工编辑过的行必须与程序固化的行可辨（[手改]），且原 tags 不丢
 """
 
+from pathlib import Path
+
 import pytest
 
 from facta.memory.learned import (
@@ -56,6 +58,17 @@ def test_read_missing_file_is_empty(tmp_path):
     assert read_learned(tmp_path / "nope.md") == []
 
 
+def test_read_degrades_on_undecodable_file(tmp_path):
+    """启动/开场注入路径：单个记忆文件非 UTF-8（手改/编码错）→ 空记忆，不炸会话。
+
+    read_learned 被 build_default_agent 直接调用（server / CLI / bot 三处均无外层
+    try），旧实现 read_text 抛 UnicodeDecodeError 会让整场会话起不来。
+    """
+    path = tmp_path / "constraints.md"
+    path.write_bytes(b"- [2026-09-13] \xd6\xd0\xce\xc4\n")   # GBK 编码的「中文」
+    assert read_learned(path) == []
+
+
 # ---------- update / delete：行号定位 ----------
 
 def test_update_keeps_date_prefix(tmp_path):
@@ -75,6 +88,24 @@ def test_update_preserves_blank_lines_and_tail_newline(tmp_path):
     path = _write(tmp_path, "- [2026-09-13] 甲\n\n- [2026-09-14] 乙\n")
     update_line(path, 2, "乙改")
     assert path.read_text(encoding="utf-8") == "- [2026-09-13] 甲\n\n- [2026-09-14] [手改] 乙改\n"
+
+
+def test_rewrite_is_atomic_and_keeps_original_on_failure(tmp_path, monkeypatch):
+    """整重写走原子替换：写临时文件半截后失败 → 原文件一字不动、无残留 tmp。"""
+    path = _write(tmp_path, "- [2026-09-13] 原文\n")
+    real_write = Path.write_text
+
+    def failing_write(self, data, *args, **kwargs):
+        if self.name.endswith(".tmp"):
+            real_write(self, data[:5], *args, **kwargs)   # 模拟磁盘写满的半截 tmp
+            raise OSError("模拟磁盘写满")
+        return real_write(self, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", failing_write)
+    with pytest.raises(OSError):
+        update_line(path, 0, "新内容")
+    assert path.read_text(encoding="utf-8") == "- [2026-09-13] 原文\n"
+    assert not list(tmp_path.glob("*.tmp"))           # 临时文件被 finally 清理
 
 
 def test_line_out_of_range_raises(tmp_path):

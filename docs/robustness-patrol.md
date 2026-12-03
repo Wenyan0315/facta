@@ -402,7 +402,7 @@ L26 的 4xx 烧轮次轨迹、L21 的嵌套判决结构）时回头处理。
 | 模块 | 已读 | 结论 |
 |---|---|---|
 | core | __init__/types/vector_math/audit/gateway/llm/telemetry/jev 全部 8 个源文件 | H1 H2 M1 M2 M3 L1 L2 L3；types.py、vector_math.py、__init__.py 未见问题；tests 未核对 |
-| memory | plan/todos/store/compressor/title/learned/consolidate（后两者仅部分） | H8 M4 M5 M6 L4 L5 L6；learned.py 与 title.py 的完整通读未完成，不作「未发现问题」断言；test_plan.py / test_compressor.py 未读 |
+| memory | plan/todos/store/compressor/title/learned 全文（第三十轮补完）+ consolidate 部分 | H8 M4 M5 M6 L4 L5 L6；learned.py/title.py 的完整通读见「七」；consolidate.py 完整通读未完成；test_plan.py / test_compressor.py 未读 |
 | tools 第1部分 | files/sandbox/terminal/plan/spawn 共 5 文件 + memory/plan.py | H6 M7 M8 M9 M12 M13 M14 L7 L8 L9；`_read_file`/`_list_dir`/`_search_code` 主逻辑、白名单五道闸、`format_view`/`plan_scope_check`/`_FORBIDDEN` 等未见可证实问题 |
 | tools 第2部分 | builtin/context/time/registry/todo/notes/history + mcp_client 前半 | M10 M11 L10 L11 L12；history.py（空检索与越界 start 显式返回）未见问题；unknown 工具分发与 todo「不存在」分支均正确 |
 | tools 第3部分 | web.py + graph.py + worktree.py 全文（第二十九轮补完） | 第二十九轮：graph 邻接索引重复（已修）、web 重定向 SSRF / 空 query / 外部响应边界（已修）、worktree 分支删除静默（已修）；其余登记见「六」 |
@@ -418,7 +418,7 @@ L26 的 4xx 烧轮次轨迹、L21 的嵌套判决结构）时回头处理。
 ## 五、本轮巡检的局限（如实记录）
 
 1. **未运行任何测试**：全部结论为静态代码阅读所得，未做动态复现。
-2. **未完整覆盖的代码面**：memory 的 learned.py/title.py/consolidate.py 完整通读、`.github/workflows/agent.yml`（敏感路径策略拒绝读取）。MCP 三件已在第二十七轮补读；web/graph/worktree 与 checkpoint 后半已在第二十九轮补读。
+2. **未完整覆盖的代码面**：memory 的 consolidate.py 完整通读、`.github/workflows/agent.yml`（敏感路径策略拒绝读取）。MCP 三件已在第二十七轮补读；web/graph/worktree 与 checkpoint 后半已在第二十九轮补读；learned.py/title.py 已在第三十轮补读。
 3. **未核对的测试**：test_plan.py（45KB）、test_compressor.py、test_learned.py、test_app.py 的 cancel/resume 分支用例、test_notes/test_history/test_mcp。
 4. **待证实、未计入清单的疑点**：H9（`__main__.py` 的 latest/create/load 顺序）。
 5. 首次知识库写入因「库中已有同名笔记」被拒，改为读取原文后并入本文件（原名 `robustness_patrol.md`）。
@@ -481,3 +481,44 @@ L26 的 4xx 烧轮次轨迹、L21 的嵌套判决结构）时回头处理。
   （二次调用 answered 覆盖，补 0 条），无错误分支。
 - **`tools/worktree.py`**：合入四态、前置核对、冲突 abort 保主树、产物保守保留、只读检查走 `--no-optional-locks`
   均与文档承诺一致；除 W5/W9/W10 外未见新的可证实缺陷。
+
+---
+
+## 七、第三十轮补读：memory/learned.py + title.py（2026-12-03）
+
+> 关注点：启动与会话开场的隐式行为，单点失败会不会把会话带崩。全量 1343 passed / 7 skipped，
+> ruff / mypy 全绿。
+
+### 已修（可证实缺陷）
+
+- **W12 记忆文件读取失败拖垮会话开场**：`memory/learned.py::read_learned` 直接
+  `read_text(encoding="utf-8")`——非 UTF-8（手改/编码错）或权限错误抛 UnicodeDecodeError/OSError。
+  `read_learned` 被 `agent.build_default_agent` 直接调用，而 server / CLI / github bot 三处
+  `build_agent` 调用**均无外层 try**：单个记忆文件坏掉，整场会话起不来。
+  修：读取失败记 warning 并返回空列表（降级为「没有可注入记忆」）。
+  用例：`tests/test_learned.py::test_read_degrades_on_undecodable_file`。
+- **W13 记忆整重写非原子**：`learned.py::_rewrite` 用 `path.write_text` 直接覆盖，写一半被
+  kill / 磁盘写满会截断整份记忆（不可逆数据丢失）；并发读者（agent 注入路径不带
+  `LEARNED_LOCK`）也可能读到半截文件。修：改用 `core/atomic.atomic_write_text`
+  （唯一 tmp 名 + `os.replace`），失败保留原文件。用例：
+  `tests/test_learned.py::test_rewrite_is_atomic_and_keeps_original_on_failure`。
+
+### 登记（理论风险 / 已知限制）
+
+- **W14 `summarize_title` 的异常捕获窄于契约**：`memory/title.py` 只捕 `LLMUnavailableError`；
+  `RobustLLM` 的 `CircuitOpenError` / `BudgetExceededError`（均为 RuntimeError）与
+  `reply.content=None` 都会外抛，与 docstring「任何失败都返回 None」不符。
+  唯一生产调用点 `orchestrator/assemble.py:205` 有 `except Exception` 兜底并退回
+  `derive_title`，**不会带崩归档或会话**。改判所需证据：新增直接调用方且未加兜底时，
+  再改为捕 `Exception`（或显式刷新契约）。
+
+### 通读结论（未发现可证实问题）
+
+- **title.py 的失败隔离**：归档路径的 try/except 覆盖模型异常与坏输出，标题始终落回
+  `derive_title`；空会话不烧 LLM（`_transcript` 为空直接 None）。
+- **learned.py 的写侧**：`ensure_ids`/`set_statuses`/`update_line*`/`delete_line*`/`sweep_tombstones`
+  均在 `LEARNED_LOCK` 内单次读改写；`read_learned` 不取锁，靠 `_rewrite` 的原子替换保证读者
+  不见半截文件（W13 修复后成立）。
+- **行号版编辑的负索引**：`update_line`/`delete_line` 用 Python 列表下标，负数不会抛 IndexError；
+  但 HTTP 面板自 ADR 089 起只走稳定 id（`update_line_by_id`/`delete_line_by_id`），行号版无生产入口，
+  不做改动。

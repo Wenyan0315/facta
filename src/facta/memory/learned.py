@@ -19,12 +19,17 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
+
+from facta.core.atomic import atomic_write_text
+
+logger = logging.getLogger(__name__)
 
 # 053 provenance：tag 词表是**闭集**，且单份真值（下面的正则由这几个常量拼出来，
 # 加 tag 只改常量）。三个成员各回答一件事：
@@ -162,8 +167,16 @@ def read_learned(path: Path, include_inactive: bool = False) -> list[LearnedLine
     """
     if not path.is_file():
         return []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        # 启动/开场路径（agent 注入）会读这里：单个记忆文件坏掉（非 UTF-8
+        # 手改、权限问题）不该把整场会话带崩——降级为「没有可注入记忆」，
+        # 留下 warning 供排查。
+        logger.warning("记忆文件读取失败，本次跳过：%s", path, exc_info=True)
+        return []
     result: list[LearnedLine] = []
-    for i, raw in enumerate(path.read_text(encoding="utf-8").splitlines()):
+    for i, raw in enumerate(text.splitlines()):
         if not raw.strip():
             continue
         m = _LINE_RE.match(raw)
@@ -188,8 +201,12 @@ def read_learned(path: Path, include_inactive: bool = False) -> list[LearnedLine
 
 
 def _rewrite(path: Path, lines: list[str]) -> None:
-    """行数组整重写（splitlines 丢了尾换行，统一补回；空文件写空串）。"""
-    path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    """行数组整重写（splitlines 丢了尾换行，统一补回；空文件写空串）。
+
+    原子替换（core/atomic）：整重写期间被 kill / 磁盘写满，原文件保持完好；
+    并发读者（agent 注入路径不带 LEARNED_LOCK）也不会看到半截文件。
+    """
+    atomic_write_text(path, "\n".join(lines) + ("\n" if lines else ""))
 
 
 def ensure_ids(path: Path) -> int:
