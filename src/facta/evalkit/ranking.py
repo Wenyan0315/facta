@@ -9,8 +9,13 @@ from __future__ import annotations
 
 
 def is_relevant(chunk: str, expected: list[str]) -> bool:
-    """chunk 是否命中了期望资料（指纹子串匹配，多指纹任一命中即命中）。"""
-    return any(exp in chunk for exp in expected)
+    """chunk 是否命中了期望资料（指纹子串匹配，多指纹任一命中即命中）。
+
+    L22：空/纯空白指纹先滤掉——`"" in chunk` 恒真，一个空串会把所有候选都
+    判成命中，precision/recall 虚高。全是空串时等价于「无期望」判 False，
+    与 `recall_at_k` 的 `not expected` 宽容口径一致。
+    """
+    return any(exp.strip() and exp in chunk for exp in expected)
 
 
 def precision_at_k(retrieved: list[str], expected: list[str], k: int) -> float:
@@ -26,11 +31,17 @@ def precision_at_k(retrieved: list[str], expected: list[str], k: int) -> float:
 
 
 def recall_at_k(retrieved: list[str], expected: list[str], k: int) -> float:
-    """期望指纹被覆盖的比例；无期望时返回 0.0（调用侧应跳过该题）。"""
-    if not expected:
+    """期望指纹被覆盖的比例；无期望时返回 0.0（调用侧应跳过该题）。
+
+    L22：分母只数非空指纹——与 `is_relevant` 的滤空口径一致，否则空串会
+    把分母抬高、把覆盖率压低（分子永远拿不到对应命中）。
+    """
+    # 分子按「有条候选命中了任一有效指纹」计，与 is_relevant 的单条判定同源
+    eff = [exp for exp in expected if exp.strip()]
+    if not eff:
         return 0.0
-    hits = sum(1 for c in retrieved[:k] if is_relevant(c, expected))
-    return hits / len(expected)
+    hits = sum(1 for c in retrieved[:k] if is_relevant(c, eff))
+    return hits / len(eff)
 
 
 def reciprocal_rank(retrieved: list[str], expected: list[str]) -> float:

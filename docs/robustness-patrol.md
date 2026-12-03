@@ -298,6 +298,8 @@
 - **L13 Chroma 与 sync 无并发保护**：`knowledge/vector_store.py` 全类无锁；`knowledge/sync.py:127–128` 自述「先增后删」非原子窗口，并发同步会扩大新旧块共存期。
 - **L14 `related_notes` 含锚点自身笔记**：`knowledge/graph.py:283` 起，`seen = set(anchors)` 使锚点自己的笔记进入结果；与 docstring 一致属设计行为，但测试只断言 `in`，未显式锁定该语义。
 - **L15 `executor._run_parallel` 单元素批走串行**：`orchestrator/executor.py`，`len(batch) > 1` 才并行，与 docstring「连续 spawn 段并行」在单元素批上有偏差。
+  - **只对齐文档（2026-12-03，循环第二十四轮）**：`_run_parallel` docstring 写明「只有 len(batch) > 1 的批才进这里，
+    单元素批由调用方按串行执行」；并行阈值不改（线程池对单任务无收益，改阈值会牵动执行语义）。
 - **L16 notes 乐观锁非严格 CAS**：`server/app.py` 的 `notes_save`，「读—比—写」三段无锁，两个并发 PUT 带同一 base_hash 都会通过；`os.replace` 保证不写半截。
   - **已复现并修（2026-12-03，循环第二十三轮）**：并发用例（放大检查→落盘窗口）复现两个 200。修法：新增模块级 `_NOTES_LOCK`，
     把「存在性检查 + base_hash 比较 + 原子写」收进锁；`record_provenance` 与 GET 不在锁内。
@@ -315,7 +317,14 @@
     「新路径\0旧路径」两段。按 `-z` + NUL 分段重写解析（rename/copy 跳过原路径段）。
     `tests/test_github_bot.py::test_stage_whitelist_parses_nul_separated_paths` 覆盖空格/中文/引号/rename。
 - **L21 `judge.py` 正则无法抠嵌套 JSON**：`evalkit/judge.py:18`，`\{[^{}]*\}` 遇到嵌套对象返回 None 或被判裁判失灵（已知取舍）。
+  - **登记为已声明取舍（2026-12-03，循环第二十四轮）**：全仓无生产调用方依赖嵌套对象解析；裁判输出契约为
+    「顶层扁平 JSON」。若将来引入嵌套判决结构，再换 JSON 扫描器（不是正则）——按「无证据不加复杂度」维持现状。
 - **L22 `is_relevant` 空串恒真**：`evalkit/ranking.py:13`，`expected` 含空字符串时 `exp in chunk` 恒为 True；test 只覆盖空列表。
+  - **已修（2026-12-03，循环第二十四轮）**：`is_relevant` 滤掉空/纯空白指纹；`recall_at_k` 分母同步只数非空指纹
+    （否则空串抬分母、压低覆盖率）。**附带核查结论**：扫描 `evals/dataset.py` 与 `evals/graph_ablation.py` 全部指纹，
+    **不存在空串或纯空白指纹**；仅有 4 道 absent 题 `expected=[]`（走 `form == "absent"` 分支，不进入指标计算）。
+    **因此历史报出的 P@5 / R@5 / MRR 无需重算**，本次修复是防未来数据引入空串的护栏。
+    `tests/test_evalkit.py` 覆盖 `[""]`、`["   "]`、`["", "命中"]` 与 recall 分母两条。
 - **L23 `__main__.py` provider 无白名单**：`__main__.py:52` 直接 `sys.argv[1]` 传给 `assemble`，未知 provider 以未捕获 traceback 退出（退出码 1）。
   - **已修（2026-12-03，循环第二十轮）**：入口校验白名单（`PROVIDERS` + mock/echo/repeat），未知值打印可选清单并以 2 退出；
     `tests/test_cli.py::test_unknown_provider_prints_choices_and_exits_2` 用子进程覆盖退出码与提示。
