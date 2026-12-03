@@ -30,7 +30,7 @@ L15 只对齐 docstring，L21 登记为已声明取舍。
 | 现存评测集空 expected | **核查：无空串指纹** | dataset 4 道 absent 用 `[]`，不参与 P/R/MRR 平均 |
 | 巡检 L15 单元素批文档 | **只对齐文档** | `_run_parallel` docstring；阈值未动 |
 | 巡检 L21 嵌套 JSON 正则 | **登记取舍** | 无生产调用方依赖；契约是扁平 JSON |
-| 既有 evalkit/executor 断言 | **未削弱** | 全量 1318 passed（净增 3 条） |
+| 既有 evalkit/executor 断言 | **未削弱** | 全量 1318 passed（净增 2 条） |
 
 对账结论：**1 项修复（L22） / 1 项文档（L15） / 1 项登记（L21） / 0 回归 / 历史评测数字无需重算。**
 
