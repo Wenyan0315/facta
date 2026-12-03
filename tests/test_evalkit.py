@@ -34,6 +34,13 @@ def test_is_relevant_empty_expected_never_matches():
     assert is_relevant("任何内容", []) is False
 
 
+def test_is_relevant_ignores_blank_fingerprints():
+    # L22：空/纯空白指纹不得把一切候选判成命中
+    assert is_relevant("任何内容", [""]) is False
+    assert is_relevant("任何内容", ["   "]) is False
+    assert is_relevant("命中片段", ["", "命中"]) is True
+
+
 # ---------- P@k / R@k / MRR ----------
 
 def test_precision_at_k_penalizes_wasted_depth():
@@ -59,6 +66,12 @@ def test_recall_at_k_multi_fingerprint_partial():
 
 def test_recall_at_k_empty_expected_is_zero():
     assert recall_at_k(["x"], [], 3) == 0.0
+
+
+def test_recall_at_k_ignores_blank_fingerprints_in_denominator():
+    # L22：空白指纹不抬分母——只认一条有效指纹时命中即 1.0
+    assert recall_at_k(["x"], [""], 3) == 0.0
+    assert recall_at_k(["甲指纹在场"], ["", "甲"], 3) == pytest.approx(1.0)
 
 
 def test_reciprocal_rank():

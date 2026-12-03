@@ -86,6 +86,9 @@ def _run_parallel(
 ) -> list[str]:
     """并行执行一批 spawn（线程池）；结果按提交顺序返回（点菜顺序=确定性）。
 
+    L15：只有 `len(batch) > 1` 的批才会进这里——单元素批由调用方按串行
+    执行（线程池对单个任务没有收益），与「连续 spawn 段并行」的表述不冲突。
+
     spawn 是 IO-bound（子 agent 大量时间等 LLM），GIL 不碍事——线程池
     就够，不必上进程。f.result() 按 futures 提交序取，非完成序——
     结果顺序与模型点菜顺序一致（它靠位置对应 tool_call_id）。
