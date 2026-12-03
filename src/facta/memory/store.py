@@ -138,6 +138,11 @@ def load_session(path: Path) -> Session:
     if isinstance(raw, list):
         return Session(messages=[Message(**d) for d in raw])
 
+    if not isinstance(raw, dict):
+        # L6：顶层既非 dict 也非旧版 list——给可读错误，让 list_metas 按
+        # ValueError 跳过坏文件，而不是 raw.get 抛 AttributeError 穿透清单。
+        raise ValueError(f"会话文件格式损坏（顶层应为对象或列表）：{path}")
+
     messages = [Message(**d) for d in raw.get("messages", [])]
     memory = raw.get("memory", {})
     summarized_upto = memory.get("summarized_upto", 1)
@@ -261,7 +266,7 @@ class SessionStore:
                 # test_latest_is_most_recently_touched 曾因此 flake（issue #15 收尾时发现）
                 mtime = path.stat().st_mtime_ns
                 session = load_session(path)
-            except (json.JSONDecodeError, TypeError, OSError):
+            except (json.JSONDecodeError, TypeError, ValueError, OSError):
                 # 损坏文件跳过不炸清单（写盘中途被杀会留 partial write——
                 # 清单读取是展示路径，不该被一个坏文件整垮）
                 continue

@@ -19,6 +19,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
+from facta.core.atomic import atomic_write_json
+
 TODO_VERSION = 2
 
 
@@ -61,13 +63,11 @@ class TodoStore:
 
     def _save(self, todos: list[Todo], next_id: int) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(
+        # L4：固定 .tmp 名会被并发写者互删（全仓复查共六处，统一走 atomic）
+        atomic_write_json(
+            self._path,
             {"version": TODO_VERSION, "next_id": next_id, "todos": [asdict(t) for t in todos]},
-            ensure_ascii=False, indent=2,
-        ) + "\n"
-        tmp = self._path.with_name(self._path.name + ".tmp")
-        tmp.write_text(payload, encoding="utf-8")
-        tmp.replace(self._path)   # 原子替换：崩溃不落半截文件
+        )
 
     def add(self, text: str) -> Todo:
         self._require_text(text)

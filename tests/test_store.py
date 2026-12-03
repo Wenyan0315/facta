@@ -8,6 +8,24 @@ from facta.core.types import Message
 from facta.memory.store import Session, load_session, save_session
 
 
+def test_load_session_rejects_non_object_top_level(tmp_path):
+    # L6：顶层既非 dict 也非旧版 list → 可读 ValueError（不再是 AttributeError）
+    path = tmp_path / "bad.json"
+    path.write_text("42", encoding="utf-8")
+    with pytest.raises(ValueError, match="格式损坏"):
+        load_session(path)
+
+
+def test_list_metas_skips_non_object_file(tmp_path):
+    # L6：坏文件被清单跳过，不让一个坏文件整垮列表
+    from facta.memory.store import SessionStore
+
+    store = SessionStore(tmp_path)
+    sid = store.create(Session())
+    (tmp_path / "20200101-000000.json").write_text('"not-an-object"', encoding="utf-8")
+    assert [m.id for m in store.list_metas()] == [sid]
+
+
 def test_session_round_trip(tmp_path):
     """save → load 往返无损：消息、摘要、覆盖游标一个都不能丢（P0-1 的回归）。"""
     session = Session(

@@ -38,6 +38,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 logger = logging.getLogger(__name__)   # ADR 076：finish 后的异步收官失败无人在听事件流，落日志
 
 from facta import __version__
+from facta.core.atomic import atomic_write_text
 from facta.core.telemetry import attribution, budget_scope
 from facta.core.types import Message
 from facta.knowledge.extract import sync_graph
@@ -3276,10 +3277,8 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         if body.base_hash != file_hash(path.read_text(encoding="utf-8")):
             raise HTTPException(409, "磁盘上的版本已变（可能在 IDE 里改过），请重新载入再改")
         # 原子写（P0-3 手法）：sync_notes/sync_graph 按内容指纹判变化，读到半截
-        # 会把半截当新事实抽进图谱。.tmp 后缀不匹配 *.md glob，不进任何清单。
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(body.content, encoding="utf-8")
-        os.replace(tmp, path)
+        # 会把半截当新事实抽进图谱。临时名每写唯一（并发 PUT 不互删）。
+        atomic_write_text(path, body.content)
         # 053：面板保存＝人工改过。这是 sidecar 里 "human" 唯一的产生点，而
         # sidecar 本身在 052 的 MEMORY_WRITE_FENCE 内 → 模型伪造不了这个标记，
         # search_notes 才敢把它当「用户背书过」的信号用。
@@ -3345,14 +3344,16 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         启动走「MCP 工具静默全消失」分支的坏清单（S8a 边界①记过的最难查形状）。
         """
         text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-        tmp = MANAGED_MCP_PATH.with_name(MANAGED_MCP_PATH.name + ".tmp")
-        tmp.write_text(text, encoding="utf-8")
+        tmp = MANAGED_MCP_PATH.with_name(f"{MANAGED_MCP_PATH.name}.{uuid.uuid4().hex}.tmp")
         try:
-            load_server_specs(tmp)
-        except ValueError as exc:
+            tmp.write_text(text, encoding="utf-8")
+            try:
+                load_server_specs(tmp)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from None
+            os.replace(tmp, MANAGED_MCP_PATH)
+        finally:
             tmp.unlink(missing_ok=True)
-            raise HTTPException(400, str(exc)) from None
-        os.replace(tmp, MANAGED_MCP_PATH)
         return file_hash(text)
 
     def _mcp_raw(text: str) -> list[dict]:

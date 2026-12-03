@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import queue
 import threading
 import time
@@ -36,6 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from facta.core.atomic import atomic_write_json
 from facta.paths import DATA_ROOT
 
 if TYPE_CHECKING:   # 循环引用护栏：run_log import 本模块的 RunEvent
@@ -616,12 +616,7 @@ class ApprovalStore:
         写失败照常上抛：裁决没落盘却返回成功才是丢数据。
         """
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(self.path.name + ".tmp")
-        tmp.write_text(
-            json.dumps({"items": [asdict(it) for it in items.values()]}, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        os.replace(tmp, self.path)
+        atomic_write_json(self.path, {"items": [asdict(it) for it in items.values()]})
 
     def create(self, task_id: str, run_id: str, tool: str, arguments: dict, target: str = "") -> ApprovalItem:
         """新建待审项并即存盘（读写即存盘 = 重启存活的全部机制）。"""

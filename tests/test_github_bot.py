@@ -180,6 +180,22 @@ def test_main_requires_github_token(monkeypatch, capsys):
     assert "GITHUB_TOKEN" in capsys.readouterr().out
 
 
+def test_stage_whitelist_parses_nul_separated_paths(monkeypatch):
+    # L20：-z 原始路径（空格/中文/引号）+ rename 两段格式
+    raw = (
+        " M src/facta/a.py\0"
+        "RM src/facta/new name.py\0src/facta/old name.py\0"
+        '?? scratch "文件".py\0'
+    )
+    monkeypatch.setattr(worker, "_run", lambda cmd: raw)
+    monkeypatch.setattr(worker, "COMMIT_ALLOW_PREFIXES", ("src/",))
+    monkeypatch.setattr(worker, "COMMIT_ALLOW_FILES", ())
+
+    staged, blocked = worker._stage_whitelist()
+    assert staged == ["src/facta/a.py", "src/facta/new name.py"]
+    assert blocked == ['scratch "文件".py']
+
+
 def test_progress_post_swallows_gh_failure(monkeypatch):
     # M25：进度评论是旁路——gh api 失败只丢进度，不得从 on_event 冒泡
     monkeypatch.setattr(worker, "DRY_RUN", False)

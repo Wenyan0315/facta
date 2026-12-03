@@ -21,7 +21,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import threading
@@ -31,6 +30,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from facta.core.atomic import atomic_write_json
 from facta.memory.store import Session, load_session, save_session
 from facta.paths import TASKS_DIR
 
@@ -249,14 +249,10 @@ class SubtaskStore:
         record.updated_at = _now()
         d = self.dir(record.subtask_id)
         path = d / "record.json"
-        tmp = path.with_name(path.name + ".tmp")
         try:
             d.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(
-                json.dumps(asdict(record), ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
-            os.replace(tmp, path)
+            # L4 同款：临时名每写唯一（并发写同一 record 不互删）
+            atomic_write_json(path, asdict(record))
         except OSError as exc:
             raise PersistenceError(
                 f"record 落盘失败（{record.subtask_id}）：{exc}"

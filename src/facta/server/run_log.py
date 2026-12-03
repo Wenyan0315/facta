@@ -20,10 +20,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from pathlib import Path
 from typing import Any
 
+from facta.core.atomic import atomic_write_json
 from facta.server.run_store import RunEvent
 
 logger = logging.getLogger(__name__)
@@ -71,9 +71,7 @@ class RunLog:
         try:
             path = self._meta_path(run.run_id)
             self.root.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(tmp, path)
+            atomic_write_json(path, meta)
         except (OSError, ValueError):
             logger.warning("Run 元快照落盘失败（run_id=%s）", run.run_id, exc_info=True)
 
