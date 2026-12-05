@@ -153,7 +153,64 @@ facta-quickstart 这篇笔记讲了什么？
 
 Mock 模式下任务也能跑，但模型是脚本化的，主要用于看界面和流程。
 
-## 5. 三个入口怎么选
+## 5. 另一种安装方式：wheel
+
+源码安装适合开发和改代码；只使用 Facta 时，也可以在干净 venv 里安装 wheel。
+wheel 不带演示笔记/技能，也没有 `scripts/start.sh`；默认数据根是 `~/.facta/data`，
+工作区是启动时的当前目录。
+
+### 5.1 构建 wheel
+
+```bash
+cd facta
+python -m pip install build
+python -m build --wheel
+# 产物：dist/facta-2.0.0-py3-none-any.whl
+```
+
+不想装 `build` 也可以直接用 pip 构建：
+
+```bash
+python -m pip wheel . --no-deps -w dist/
+```
+
+### 5.2 在干净 venv 安装并启动
+
+```bash
+python3.12 -m venv /tmp/facta-wheel
+source /tmp/facta-wheel/bin/activate
+
+# Web 入口需要 [web]；还要语义检索就换成 [web,rag]
+python -m pip install "dist/facta-2.0.0-py3-none-any.whl[web]"
+
+# 先看界面（无需 key）
+FACTA_PROVIDER=mock facta-server
+# 打开 http://127.0.0.1:8000/tasks
+
+# 真实模型：在当前目录 .env 填 DEEPSEEK_API_KEY，再运行
+facta-server
+
+# CLI 与环境自检
+facta mock
+facta doctor
+```
+
+pip 支持在本地 wheel 路径后带 extras，所以 `"dist/....whl[web]"` 这一条就够了；
+`[web,rag]` 组合也做过依赖解析验证。
+
+wheel 和源码运行的默认位置不同：
+
+| 项 | 源码运行 | wheel 安装 |
+|---|---|---|
+| 数据根 | 仓库内 `data/` | `~/.facta/data`（`FACTA_DATA_DIR` 可覆盖） |
+| 工作区 | 仓库根 | 启动时的当前目录 |
+| 演示笔记/技能 | 自带 | 不带；可自行放入数据根 |
+| 一键脚本 | `scripts/start.sh` | 无，直接用 `facta-server` / `facta` |
+
+首次启动空数据根不会报错：知识库/图谱同步会跳过。要加内容，把 `.md` 笔记放进
+`~/.facta/data/notes`、技能放进 `~/.facta/data/skills`。
+
+## 6. 三个入口怎么选
 
 | 入口 | 命令 | 适合 |
 |---|---|---|
@@ -162,7 +219,7 @@ Mock 模式下任务也能跑，但模型是脚本化的，主要用于看界面
 | CLI | `python -m facta [provider]` | 只想要终端对话；默认 `deepseek-flash` |
 | 自检 | `python -m facta doctor` | 启动前确认 key、依赖、端口、数据目录 |
 
-## 6. 下一步
+## 7. 下一步
 
 - 所有环境变量、供应商、数据目录与备份/重置：[configuration.md](configuration.md)
 - 端口被占、缺 key、检索降级、审批卡住等常见问题：[troubleshooting.md](troubleshooting.md)

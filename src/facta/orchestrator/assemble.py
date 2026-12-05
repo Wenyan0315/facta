@@ -50,6 +50,7 @@ from facta.orchestrator.task import TaskStore
 from facta.paths import (
     DATA_ROOT,
     GRAPH_PATH,
+    IS_SOURCE_INSTALL,
     LEARNED_DIR,
     NOTES_DIR,
     SESSIONS_DIR,
@@ -267,8 +268,11 @@ def _sync_notes_and_graph(kb: KnowledgeBase, graph_llm: LLM | None) -> GraphStor
     ——只在真有变更时落盘（extracted/removed>0），避免每次启动把
     git 工作区弄脏。
     """
+    # env 覆盖 / wheel 安装 = 全新数据根（095 口径）：notes 缺失或没有 .md
+    # 都是「还没写过笔记」的正常状态，补建目录并跳过同步。源码默认布局仍
+    # 保留两道防线——缺失/空目录是误删或目录漂移的真异常，不能静默吞。
     skip = False
-    if os.environ.get("FACTA_DATA_DIR"):
+    if os.environ.get("FACTA_DATA_DIR") or not IS_SOURCE_INSTALL:
         NOTES_DIR.mkdir(parents=True, exist_ok=True)
         skip = not any(NOTES_DIR.glob("*.md"))
     if skip:
