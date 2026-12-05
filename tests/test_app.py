@@ -700,6 +700,8 @@ def test_status_endpoint_reflects_env_levels(monkeypatch):
         "sandbox_level": "none",
         "sandbox_backend": None,
         "approval_policy": "untrusted",
+        "rag_mode": "bow",        # ER-13：mock 档固定词袋
+        "rag_reason": None,
     }
 
     # 默认档：level 落 workspace-write，policy 落 on-request；
@@ -710,6 +712,66 @@ def test_status_endpoint_reflects_env_levels(monkeypatch):
     assert body["sandbox_level"] == "workspace-write"
     assert body["approval_policy"] == "on-request"
     assert body["sandbox_backend"] in (None, "seatbelt", "bwrap")
+
+
+def test_status_exposes_rag_degrade_reason(monkeypatch):
+    # ER-13：只配 LLM key 时检索降级为词袋，/api/status 必须可见（不是只写日志）
+    import dataclasses
+
+    monkeypatch.setenv("FACTA_EMBED_PROVIDER", "openai")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    ctx = dataclasses.replace(_make_ctx(), provider="deepseek")
+    body = TestClient(create_app(ctx)).get("/api/status").json()
+    assert body["rag_mode"] == "bow"
+    assert body["rag_reason"] and "OPENAI_API_KEY" in body["rag_reason"]
+
+    # 配齐后语义检索可用：reason 清空（chromadb 是否安装不影响本断言的模式判定）
+    monkeypatch.setattr("facta.orchestrator.assemble._rag_missing_reason", lambda p: None)
+    body = TestClient(create_app(ctx)).get("/api/status").json()
+    assert body["rag_mode"] == "semantic"
+    assert body["rag_reason"] is None
+
+
+# ---------- ER-05：Host / Origin 边界 ----------
+
+def test_rejects_foreign_host_header(monkeypatch):
+    monkeypatch.setenv("FACTA_ALLOWED_HOSTS", "")   # 生产默认只认 loopback
+    client = _make_client()
+    assert client.get("/api/status").status_code == 400   # TestClient 默认 Host=testserver
+
+    rejected = client.get("/api/status", headers={"host": "evil.example"})
+    assert rejected.status_code == 400
+    accepted = client.get("/api/status", headers={"host": "127.0.0.1:8000"})
+    assert accepted.status_code == 200
+
+
+def test_rejects_cross_origin_simple_post(monkeypatch):
+    # 无请求体的 POST 不触发 CORS 预检：Origin 校验是唯一防线
+    monkeypatch.setenv("FACTA_ALLOWED_HOSTS", "")
+    client = _make_client()
+    headers = {"host": "127.0.0.1:8000", "origin": "http://evil.example"}
+
+    assert client.post("/api/sessions", headers=headers).status_code == 403
+    # 同源来源放行
+    same = client.post(
+        "/api/sessions",
+        headers={"host": "127.0.0.1:8000", "origin": "http://127.0.0.1:8000"},
+    )
+    assert same.status_code == 201
+
+
+def test_graph_rebuild_returns_503_when_notes_dir_empty(tmp_path, monkeypatch):
+    # ER-17：空/缺数据根点「重建图谱」应 503（此前 FileNotFoundError → 500）
+    import facta.server.app as app_module
+
+    empty = tmp_path / "notes"
+    empty.mkdir()
+    monkeypatch.setattr(app_module, "NOTES_DIR", empty)
+    client = TestClient(create_app(_make_ctx()))
+
+    resp = client.post("/api/graph/rebuild")
+    assert resp.status_code == 503
+    assert "笔记目录" in resp.json()["detail"]
 
 
 def test_version_single_source_of_truth():

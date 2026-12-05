@@ -148,7 +148,7 @@ bash scripts/start.sh --port 8001
 
 | 路径 | 内容 | 是否入库 |
 |---|---|---|
-| `data/notes/` | 知识库笔记（`.md`） | 入库（演示语料） |
+| `data/notes/` | 知识库笔记（`.md`） | 已跟踪演示语料入库；新增/未跟踪笔记忽略 |
 | `data/skills/` | 技能定义（一个技能一个 `.md`） | 入库（4 个内置技能） |
 | `data/graph.json` | 知识图谱投影 | 入库 |
 | `data/learned/` | 会话固化出的项目级记忆 | 仅示例文件入库，生成内容忽略 |
@@ -159,6 +159,7 @@ bash scripts/start.sh --port 8001
 | `data/audit/` | 工具调用审计日志 | 运行时，忽略 |
 | `data/worktrees/` | 任务沙箱 worktree | 运行时，忽略 |
 | `data/todos.json` | 个人待办 | 运行时，忽略 |
+| `data/approvals.json` | 待审批与已裁决的工具写入记录 | 运行时，忽略 |
 | `data/projects/projects.json` | 项目登记表 | 运行时，忽略 |
 | `~/.facta/user.md` | 用户级记忆 | 仓库外，不进任何 git |
 
@@ -179,13 +180,15 @@ tar czf facta-backup.tgz \
 ```bash
 # 保留语料与技能，只清会话/向量/任务/审计
 rm -rf data/memory data/vector_db data/checkpoints data/tasks data/audit data/worktrees
-rm -f data/todos.json
+rm -f data/todos.json data/approvals.json
 
 # 彻底回到仓库初始状态（连演示语料一起还原）
 git checkout -- data
 ```
 
 `data/notes`、`data/skills`、`data/graph.json` 是资产，不是缓存；不要为了「清干净」直接删掉。
+`data/approvals.json` 是运行态审批记录，不需要备份；曾提交过的个人笔记请从索引里移除
+（`git rm --cached`），之后新笔记按「未跟踪即忽略」的约定不会进仓库。
 
 ## 5. MCP 配置
 

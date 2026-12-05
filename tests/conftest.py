@@ -13,6 +13,12 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def _allow_testclient_host(monkeypatch):
+    """ER-05 Host/Origin 守卫：TestClient 的默认 Host 是 testserver——只给测试放行。"""
+    monkeypatch.setenv("FACTA_ALLOWED_HOSTS", "testserver")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_tasks_dir(tmp_path, monkeypatch):
     monkeypatch.setattr("facta.orchestrator.task.TASKS_DIR", tmp_path / "tasks")
     # R5：durable 子任务现场默认落在 TASKS_DIR/subtasks；同一把钥匙隔离，

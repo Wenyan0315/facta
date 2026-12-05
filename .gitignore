@@ -24,6 +24,8 @@ data/audit/
 data/checkpoints/
 data/worktrees/
 data/evals/
+# 审批仓（P1 spec 2.1）：纯运行态，含工具参数与执行结果，不应进版本控制
+data/approvals.json
 # 115：Task 快照（运行时数据，同 data/memory/ 口径）
 data/tasks/
 # 116：项目登记表与项目 learned（运行时数据；「要进版本控制就切就地式」）
@@ -37,8 +39,9 @@ servers/sandbox/
 # 外部公开基准（LongMemEval 等）：单文件数百 MB，可一键重下，不入库
 data/bench/
 
-# 实机跑出来的笔记产物（不属人工策展的语料库；逐篇点名，等有命名约定再收口）
-data/notes/阿里巴巴股价分析报告-2026年9月24日.md
+# 实机跑出来的笔记产物（不属人工策展的语料库）：未跟踪即忽略。
+# 已跟踪的演示语料不受影响；要新增策展笔记时用 `git add -f` 显式入库。
+data/notes/*.md
 
 # 笔记来源 sidecar（053）：运行时元数据，tracked 会让每次 write_note 都产生
 # diff 噪音；且 `git archive HEAD` 副本因此天然不带它，冻结集 verify 口径零影响

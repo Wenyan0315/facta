@@ -28,9 +28,10 @@ from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -64,7 +65,7 @@ from facta.orchestrator.acceptance import (
     required_ids,
 )
 from facta.orchestrator.agent import Agent
-from facta.orchestrator.assemble import AppContext, settle_session
+from facta.orchestrator.assemble import AppContext, rag_mode, settle_session
 from facta.orchestrator.checkpoint import CheckpointWriter, Ledger, heal, ledger_path, read_ledger
 from facta.orchestrator.loop import RunResult, run_turn
 from facta.orchestrator.subtask import (
@@ -106,7 +107,6 @@ from facta.paths import (
     GRAPH_PATH,
     LEARNED_DIR,
     NOTES_DIR,
-    WORKSPACE_ROOT,
     user_memory_path,
 )
 from facta.projects import ProjectsManifest, resolve_learned_dir
@@ -2206,6 +2206,25 @@ def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task)
         _release_worker(ctx, store, tasks, task.task_id)
 
 
+# ER-05：只服务本机来源。Host 校验挡 DNS rebinding；非 GET 的 Origin 校验挡
+# 恶意网页的跨源「简单请求」（无请求体的 POST 不触发 CORS 预检）。
+# FACTA_ALLOWED_HOSTS 只给测试/特殊代理留缝，默认严格 loopback。
+_TRUSTED_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _trusted_hostnames() -> set[str]:
+    extra = os.environ.get("FACTA_ALLOWED_HOSTS", "")
+    return set(_TRUSTED_HOSTNAMES) | {h.strip() for h in extra.split(",") if h.strip()}
+
+
+def _hostname_of_authority(authority: str) -> str:
+    """Host/Origin 的 authority → 主机名（剥端口与 IPv6 方括号）。"""
+    try:
+        return urlsplit(f"//{authority.strip()}").hostname or ""
+    except ValueError:   # 畸形 Host（外部输入）按不可信处理，不炸 500
+        return ""
+
+
 def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     # 并发上限（S8a）：默认 5（ADR 117 §2 从 3 上调——3 任务各占 1 槽 + 聊天
     # 余 2 槽；钉子①「3 任务并行互不阻塞」在旧默认 3 下结构性达不成。env
@@ -2306,6 +2325,27 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     ide_ctx: dict[str, str] | None = None
     ide_lock = threading.Lock()
     app = FastAPI(title="Facta")
+
+    @app.middleware("http")
+    async def _guard_host_origin(request: Request, call_next):
+        trusted = _trusted_hostnames()
+        host = _hostname_of_authority(request.headers.get("host", ""))
+        if host not in trusted:
+            return PlainTextResponse("forbidden host", status_code=400)
+        origin = request.headers.get("origin")
+        if origin and request.method not in ("GET", "HEAD", "OPTIONS"):
+            try:
+                parsed = urlsplit(origin)
+                origin_ok = (
+                    parsed.scheme in ("http", "https")
+                    and (parsed.hostname or "") in trusted
+                )
+            except ValueError:
+                origin_ok = False
+            if not origin_ok:
+                return PlainTextResponse("forbidden origin", status_code=403)
+        return await call_next(request)
+
     app.state.task_bus = bus   # M5：总线挂 state（可观测缝——测试断言推送序列）
     app.state.approvals = approvals   # P1：审批仓挂 state（可观测缝——测试直造审批项）
     static_dir = Path(__file__).parent / "static"
@@ -2378,7 +2418,9 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         if body.mode == "chat":
             return None
         if not body.repo_root:
-            return WORKSPACE_ROOT
+            # ER-07：与任务路径共用同一锚点解析——FACTA_AGENT_WORKSPACE 设了就
+            # 跟随它（demo/隔离用户），不再硬回落真实 WORKSPACE_ROOT。
+            return wt_module.default_repo_root()
         p = Path(body.repo_root).expanduser()
         if not p.is_dir():
             raise HTTPException(400, f"仓库路径不存在或不是目录：{body.repo_root}")
@@ -2658,11 +2700,14 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         version（ADR 118 §6）：跑的是哪个版本，在端点/前端页脚/壳三处可观测——
         此前版本号只活在 pyproject 与 CLI，网页上无从判断。
         """
+        mode, reason = rag_mode(ctx.provider)
         return {
             "version": __version__,
             "sandbox_level": sandbox_level(),
             "sandbox_backend": detect_backend(),
             "approval_policy": approval_policy(),
+            "rag_mode": mode,       # ER-13：semantic / bow（词袋）
+            "rag_reason": reason,   # 降级原因；教学模式与正常语义检索为 None
         }
 
     @app.put("/api/sessions/{sid}")
@@ -3482,7 +3527,8 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
                 report = sync_graph(ctx.graph, NOTES_DIR, ctx.internal_llm)
                 if report.extracted or report.removed:
                     ctx.graph.save(GRAPH_PATH)
-        except RuntimeError as exc:   # 删除安全阀：笔记目录疑似异常，如实上报
+        # 删除安全阀 + 空/缺目录（ER-17：与 /api/notes/sync 同款，500 → 503）
+        except (FileNotFoundError, RuntimeError) as exc:
             raise HTTPException(503, str(exc)) from None
         return {
             "report": {

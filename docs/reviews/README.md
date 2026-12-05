@@ -10,8 +10,9 @@
 
 ## 流程
 
-1. 评审产出 `docs/reviews/internal-review-YYYY-MM-DD.md`，问题编号 `IR-YYYYMMDD-NN`，严重度 P0–P3。
-2. 规划读取报告与当前状态，产出 `docs/reviews/plan-YYYY-MM-DD.md`：优先级队列、依赖、验收信号、需拍板项。
+1. 评审产出 `docs/reviews/internal-review-YYYY-MM-DD[-后缀].md`，问题编号 `IR-YYYYMMDD-NN`，严重度 P0–P3。
+2. 规划读取报告与当前状态，产出 `docs/reviews/plan-YYYY-MM-DD[-后缀].md`：优先级队列、依赖、验收信号、需拍板项。
+   （同日多轮用字母后缀区分，例如 `-ab`、`-ac`。）
 3. 研发按 P0 → P1 → P2 → P3 执行并验证；改完在 Spec 或提交里留下可复核的证据。
 4. 下一轮评审先读最近一份报告，逐条对账：已修复 / 仍未修复 / 复发 / 已失效。
 

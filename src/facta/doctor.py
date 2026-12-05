@@ -67,7 +67,8 @@ def _install_command(extras: str = "web") -> str:
     """按安装形态给可执行的装依赖命令（源码 editable / wheel extras）。"""
     if IS_SOURCE_INSTALL:
         return f'python -m pip install -e ".[{extras}]"'
-    return f'python -m pip install "facta[{extras}]"'
+    # PyPI 上还没有 facta 包（ER-08）：wheel 用户只能装本地文件，不能写包名。
+    return f'python -m pip install "<你的 wheel 路径>[{extras}]"'
 
 
 def _demo_command() -> str:
