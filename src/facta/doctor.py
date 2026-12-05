@@ -26,7 +26,14 @@ from dotenv import load_dotenv
 from facta import __version__
 from facta.core.llm import PROVIDERS
 from facta.knowledge.knowledge_base import EMBED_PROVIDERS, configured_embed_provider
-from facta.paths import DATA_ROOT, GRAPH_PATH, NOTES_DIR, SKILLS_DIR, WORKSPACE_ROOT
+from facta.paths import (
+    DATA_ROOT,
+    GRAPH_PATH,
+    IS_SOURCE_INSTALL,
+    NOTES_DIR,
+    SKILLS_DIR,
+    WORKSPACE_ROOT,
+)
 from facta.tools.registry import approval_policy
 from facta.tools.sandbox import detect_backend, sandbox_level
 
@@ -52,6 +59,23 @@ def _module_available(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
 
+def _install_name() -> str:
+    return "源码（仓库）" if IS_SOURCE_INSTALL else "wheel"
+
+
+def _install_command(extras: str = "web") -> str:
+    """按安装形态给可执行的装依赖命令（源码 editable / wheel extras）。"""
+    if IS_SOURCE_INSTALL:
+        return f'python -m pip install -e ".[{extras}]"'
+    return f'python -m pip install "facta[{extras}]"'
+
+
+def _mock_command() -> str:
+    if IS_SOURCE_INSTALL:
+        return "bash scripts/start.sh --mock"
+    return "FACTA_PROVIDER=mock facta-server（或 facta mock）"
+
+
 def _web_provider() -> str:
     """Web 入口实际会用的 provider（与 server/__main__.py 同口径）。"""
     return os.environ.get("FACTA_PROVIDER") or os.environ.get("AGENT_PROVIDER", "deepseek")
@@ -70,8 +94,10 @@ def _check_python() -> Check:
         return Check(
             "Python 版本",
             WARN,
-            f"当前 {version}；CI 验证的是 3.12，3.13+ 未经验证",
-            "遇到兼容问题时改用 Python 3.12 重建 .venv",
+            f"当前 {version}；Facta 只验证到 3.12，3.13+ 依赖兼容性未确认",
+            "推荐用 Python 3.12（3.11 也支持）：python3.12 -m venv .venv 并激活，"
+            '再按原方式重装：源码 python -m pip install -e ".[web]"；'
+            'wheel python -m pip install "<你的 wheel 路径>[web]"',
         )
     return Check("Python 版本", OK, f"当前 {version}（要求 3.11+，CI 验证 3.12）")
 
@@ -83,7 +109,7 @@ def _check_base_deps() -> Check:
             "基础依赖",
             FAIL,
             f"缺少 {', '.join(missing)}",
-            'python -m pip install -e ".[web]"',
+            _install_command("web"),
         )
     return Check("基础依赖", OK, "openai、python-dotenv 已安装")
 
@@ -95,20 +121,25 @@ def _check_web_deps() -> Check:
             "Web 依赖",
             FAIL,
             f"缺少 {', '.join(missing)}，Web 服务无法启动",
-            'python -m pip install -e ".[web]"',
+            _install_command("web"),
         )
     return Check("Web 依赖", OK, "fastapi、uvicorn 已安装")
 
 
 def _check_rag_deps() -> Check:
-    missing = [name for name in ("chromadb", "httpx", "html2text")
-               if not _module_available(name)]
+    impacts = {
+        "chromadb": "语义检索降级为词袋（向量不落盘）",
+        "httpx": "HTTP MCP 客户端不可用",
+        "html2text": "fetch_web 网页抓取不可用",
+    }
+    missing = [name for name in impacts if not _module_available(name)]
     if missing:
+        detail = "；".join(f"缺 {name} → {impacts[name]}" for name in missing)
         return Check(
             "RAG 可选依赖",
             WARN,
-            f"缺少 {', '.join(missing)}；语义向量库 / HTTP MCP / 网页抓取不可用",
-            'python -m pip install -e ".[rag]"',
+            f"{detail}。不影响启动与 mock 对话",
+            _install_command("rag"),
         )
     return Check("RAG 可选依赖", OK, "chromadb、httpx、html2text 已安装")
 
@@ -117,12 +148,16 @@ def _check_env_file() -> Check:
     env_path = WORKSPACE_ROOT / ".env"
     if env_path.exists():
         return Check(".env 配置", OK, f"已找到 {env_path}")
-    return Check(
-        ".env 配置",
-        WARN,
-        "未找到 .env；没有 shell 导出的 key 时只能走 mock",
-        "cp .env.example .env",
-    )
+    if IS_SOURCE_INSTALL:
+        detail = "未找到 .env；没有 shell 导出的 key 时只能走 mock"
+        fix = "cp .env.example .env"
+    else:
+        detail = "未找到 .env；wheel 安装没有示例模板，没有 shell 导出的 key 时只能走 mock"
+        fix = (
+            "在当前目录创建 .env，写入 DEEPSEEK_API_KEY=sk-...；"
+            "或直接 export DEEPSEEK_API_KEY=sk-..."
+        )
+    return Check(".env 配置", WARN, detail, fix)
 
 
 def _check_llm_key() -> Check:
@@ -146,7 +181,12 @@ def _check_llm_key() -> Check:
             else:
                 status = FAIL
                 lines.append(f"缺 {key_name}，Web 启动会直接报错")
-                fix = f"在 .env 填 {key_name}；或先运行 bash scripts/start.sh --mock"
+                fix = (
+                    f"在 .env 填 {key_name}；或先运行 bash scripts/start.sh --mock"
+                    if IS_SOURCE_INSTALL
+                    else f"在 .env 填 {key_name}（或 export {key_name}=...）；"
+                    f"或先运行 {_mock_command()}"
+                )
 
     # CLI 省略供应商时默认 deepseek-flash，与 Web 默认值不同——单独标注，
     # 但只有 Web 主路径缺 key 才算失败（mock 用户不该被 CLI 默认值挡住）。
@@ -156,9 +196,15 @@ def _check_llm_key() -> Check:
         if os.environ.get(cli_key):
             lines.append(f"CLI 默认 deepseek-flash: {cli_key} 已配置")
         else:
-            lines.append(f"CLI 默认 deepseek-flash: 缺 {cli_key}（CLI 省略供应商时会失败）")
+            lines.append(
+                f"CLI 默认 deepseek-flash 需要 {cli_key}；当前未配置，"
+                "直接运行 `python -m facta` 会报错"
+            )
             if status == OK:
                 status = WARN
+                fix = (
+                    f"在 .env 填 {cli_key}，或改用 `python -m facta mock`"
+                )
 
     return Check("LLM key", status, "；".join(lines), fix)
 
@@ -194,7 +240,7 @@ def _check_embedding() -> Check:
             "Embedding / RAG",
             WARN,
             f"{name}：{'；'.join(missing)} → 检索降级为词袋，仅影响检索质量，对话仍可用",
-            f'在 .env 配 {key_name} 并执行 python -m pip install -e ".[rag]"',
+            f"在 .env 配 {key_name}；并执行 {_install_command('rag')}",
         )
     return Check(
         "Embedding / RAG",
@@ -218,7 +264,12 @@ def _check_data_dir() -> Check:
             f"{DATA_ROOT} 不可写：{exc}",
             "设置 FACTA_DATA_DIR 指向可写目录，或修正目录权限",
         )
-    source = "FACTA_DATA_DIR" if os.environ.get("FACTA_DATA_DIR") else "默认仓库内 data/"
+    if os.environ.get("FACTA_DATA_DIR"):
+        source = "FACTA_DATA_DIR"
+    elif IS_SOURCE_INSTALL:
+        source = "源码默认仓库内 data/"
+    else:
+        source = "wheel 默认 ~/.facta/data"
     return Check("数据目录", OK, f"{DATA_ROOT} 可写（来源：{source}）")
 
 
@@ -229,18 +280,30 @@ def _check_corpus() -> Check:
     detail = f"笔记 {len(notes)} 篇 / 技能 {len(skills)} 个 / graph.json {graph}"
 
     if not notes and not skills:
+        if IS_SOURCE_INSTALL:
+            return Check(
+                "演示语料",
+                WARN,
+                f"{detail}；空数据根（新建 FACTA_DATA_DIR 时需自行放入语料与技能）",
+                "从仓库 data/notes 与 data/skills 复制演示资产，或直接使用仓库默认 data/",
+            )
         return Check(
             "演示语料",
-            WARN,
-            f"{detail}；空数据根（新建 FACTA_DATA_DIR 时需自行放入语料与技能）",
-            "从仓库 data/notes 与 data/skills 复制演示资产，或直接使用仓库默认 data/",
+            OK,
+            f"{detail}；wheel 安装默认空数据根（正常），不影响启动；"
+            f"可把笔记放到 {NOTES_DIR}、技能放到 {SKILLS_DIR}",
         )
     if not skills:
+        fix = (
+            "从仓库 data/skills 复制 4 个内置技能到当前数据根"
+            if IS_SOURCE_INSTALL
+            else f"把技能 .md 文件放入 {SKILLS_DIR}（格式见 docs/configuration.md）"
+        )
         return Check(
             "演示语料",
             WARN,
             f"{detail}；无技能文件，任务委派没有可选技能",
-            "从仓库 data/skills 复制 4 个内置技能到当前数据根",
+            fix,
         )
     if not GRAPH_PATH.exists():
         return Check(
@@ -271,7 +334,9 @@ def _check_port() -> Check:
             "Web 端口",
             FAIL,
             f"127.0.0.1:{port} 不可用：{exc}",
-            f"bash scripts/start.sh --port {port + 1}，或设 FACTA_SERVER_PORT={port + 1}",
+            f"bash scripts/start.sh --port {port + 1}，或设 FACTA_SERVER_PORT={port + 1}"
+            if IS_SOURCE_INSTALL
+            else f"设 FACTA_SERVER_PORT={port + 1} 后重新运行 facta-server",
         )
     finally:
         sock.close()
@@ -352,6 +417,7 @@ def main() -> int:
 
     print(f"Facta v{__version__} 环境自检")
     print(f"工作目录：{WORKSPACE_ROOT}")
+    print(f"安装方式：{_install_name()}")
     print()
     for check in checks:
         print(f"[{_LABELS[check.status]}] {check.name}：{check.detail}")
@@ -363,7 +429,7 @@ def main() -> int:
     print()
     if failed:
         print(f"结果：{failed} 项失败、{warned} 项警告。按上面的修复建议处理后重跑 doctor。")
-        print("提示：没有 API key 时可以先看界面：bash scripts/start.sh --mock")
+        print(f"提示：没有 API key 时可以先看界面：{_mock_command()}")
         return 1
     if warned:
         print(f"结果：全部必需项通过，{warned} 项警告（能力可能降级，见上）。")

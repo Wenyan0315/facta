@@ -219,20 +219,28 @@ python -m facta doctor
 
 **现象**：wheel 安装后没有演示笔记、技能为空，或静态页面 404。
 
-**原因**：第一批只保证**源码 editable 安装**（`pip install -e .`）可用。
-wheel 安装时数据目录与静态资源的布局不同，已有部分修复，但仍需单独验收。
+**原因**：
+
+- wheel **不自带演示笔记和技能**（避免把用户语料写进 site-packages），默认数据根是
+  `~/.facta/data`；首次启动空数据根是正常状态，日志会显示「知识库/图谱同步跳过」。
+- 静态页面已打进 wheel（`facta/server/static/`）；如果仍 404，多半是装了旧 wheel
+  或从源码目录之外启动了错误环境。
 
 **命令**
 
 ```bash
-# 推荐路径：源码 editable
-python -m pip install -e ".[web]"
-
-# 如果已经是 wheel 安装，先看数据根与技能数量
+# 确认安装方式、数据根与语料数量
 python -m facta doctor
+ls ~/.facta/data            # wheel 默认；设了 FACTA_DATA_DIR 就看那个目录
+
+# 重新安装本地 wheel（带 Web extras）
+python -m pip install --force-reinstall "dist/facta-2.0.0-py3-none-any.whl[web]"
 ```
 
-**预期**：doctor 能指出空数据根/技能缺失；wheel 的完整验收放在下一批，不在这批承诺。
+**预期**：doctor 显示「安装方式：wheel」「数据目录：~/.facta/data 可写」「演示语料：
+笔记 0 / 技能 0…（正常）」；把笔记放进 `~/.facta/data/notes`、技能放进
+`~/.facta/data/skills` 后重启即可看到。wheel 的 mock 启动与两个入口已在
+2026-12-05 验收通过（见 [验收记录](reviews/onboarding-acceptance-2026-12-05.md) 第 7 节）。
 
 ## 附：Python 版本不对
 

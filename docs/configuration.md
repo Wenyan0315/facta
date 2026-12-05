@@ -132,7 +132,13 @@ bash scripts/start.sh --port 8001
 
 ## 4. 数据布局
 
-默认数据根是仓库内 `data/`；设置 `FACTA_DATA_DIR` 后整体迁移。
+数据根的默认值取决于安装方式：
+
+- 源码运行（`pip install -e .`）：仓库内 `data/`。
+- wheel 安装（`pip install facta-*.whl`）：`~/.facta/data`，避免写进 site-packages；
+  工作区默认是启动时的当前目录。
+
+设置 `FACTA_DATA_DIR` 后两边都整体迁移。
 
 | 路径 | 内容 | 是否入库 |
 |---|---|---|

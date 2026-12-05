@@ -226,7 +226,8 @@ python -m pytest --collect-only -q | tail -n 1
   doctor 显示语义检索可用。用户按 `bash scripts/start.sh --real --with-rag` 时会安装。
 - ~~**真实 `git clone`**：本次用 `git archive HEAD` + 覆盖改动模拟；提交后应重跑一次。~~
   已在合并后用真实 clone 复验，见 3.6，通过。
-- **wheel 安装**：按第一批拍板不在范围内，仍放 P1。
+- ~~**wheel 安装**：按第一批拍板不在范围内，仍放 P1。~~
+  P1 已打通，见第 7 节。
 - 未改动巡检已冻结的代码路径；`data/graph.json` 的既有未提交改动未被本批处理。
 
 ## 6. 复验命令（2026-12-05 已执行，见 3.6）
@@ -238,3 +239,72 @@ bash scripts/start.sh --mock          # 应自动建环境并起在 8000
 curl -fsS http://127.0.0.1:8000/api/status
 bash scripts/start.sh --real --no-install   # 无 key 时应退出码 2 且无 traceback
 ```
+
+## 7. P1 wheel 验收（2026-12-05，通过）
+
+### 7.1 构建
+
+```bash
+python -m pip wheel . --no-deps -w /tmp/facta-wheel-dist2
+```
+
+产物：`facta-2.0.0-py3-none-any.whl`，512K，105 个文件；其中
+`facta/server/static/` 27 个、`static/fw/` 19 个、`fw/assets/` 11 个、
+`vendor/` 1 个；`dist-info/entry_points.txt` 存在（`facta` / `facta-server`）。
+
+### 7.2 干净 venv 安装
+
+```bash
+python3 -m venv /tmp/facta-wheel-venv2
+/tmp/facta-wheel-venv2/bin/python -m pip install \
+  '/tmp/facta-wheel-dist2/facta-2.0.0-py3-none-any.whl[web]'
+```
+
+实际结果：安装 22 个包成功（openai 3.64.0、fastapi 0.165.1、uvicorn 0.55.0 等），
+`facta-2.0.0` 来自 wheel；`facta` / `facta-server` 两个入口脚本生成。
+`[web,rag]` 组合 extras 另做 `pip install --dry-run`，依赖解析通过。
+
+### 7.3 wheel 运行验收
+
+在空目录 `/tmp/facta-wheel-run2`（无 `.env`、非源码仓）执行：
+
+```bash
+FACTA_PROVIDER=mock facta doctor
+FACTA_PROVIDER=mock FACTA_SERVER_PORT=8012 facta-server
+```
+
+doctor 输出：
+
+```text
+安装方式：wheel
+工作目录：/private/tmp/facta-wheel-run2
+[警告] Python 版本：当前 3.14.7；Facta 只验证到 3.12，3.13+ 依赖兼容性未确认
+        修复：推荐用 Python 3.12（3.11 也支持）：python3.12 -m venv .venv 并激活，...
+[警告] RAG 可选依赖：缺 chromadb → 语义检索降级为词袋（向量不落盘）；缺 httpx → HTTP MCP 客户端不可用；缺 html2text → fetch_web 网页抓取不可用。不影响启动与 mock 对话
+        修复：python -m pip install "facta[rag]"
+[警告] .env 配置：未找到 .env；wheel 安装没有示例模板，没有 shell 导出的 key 时只能走 mock
+        修复：在当前目录创建 .env，写入 DEEPSEEK_API_KEY=sk-...；或直接 export DEEPSEEK_API_KEY=sk-...
+[警告] LLM key：Web（FACTA_PROVIDER）: mock；教学模型，无需 API key；CLI 默认 deepseek-flash 需要 DEEPSEEK_API_KEY；当前未配置，直接运行 `python -m facta` 会报错
+        修复：在 .env 填 DEEPSEEK_API_KEY，或改用 `python -m facta mock`
+[通过] 数据目录：/Users/wenyan/.facta/data 可写（来源：wheel 默认 ~/.facta/data）
+[通过] 演示语料：笔记 0 篇 / 技能 0 个 / graph.json 缺失；wheel 安装默认空数据根（正常），不影响启动
+...
+结果：全部必需项通过，4 项警告（能力可能降级，见上）。
+```
+
+- 服务启动在 `127.0.0.1:8012`；日志显示「数据根 notes 尚无笔记：知识库/图谱同步跳过」；
+  全局工具 18 个（wheel 无演示技能，符合预期）。
+- HTTP 探测：`/`、`/tasks`、`/api/status` 均 200；`/api/status` 返回
+  `{"version":"2.0.0","sandbox_level":"workspace-write","sandbox_backend":"seatbelt","approval_policy":"on-request"}`。
+- `Ctrl-C` 干净退出。
+- CLI：`printf 'quit\n' | facta mock` 正常结束并保存会话（`~/.facta/data/memory/sessions/`）。
+
+### 7.4 为 wheel 做的代码调整
+
+1. `paths.py`：区分源码/wheel。源码工作区仍是仓库根、数据根仍是仓库内 `data/`；
+   wheel 工作区 = 启动时 cwd，数据根 = `~/.facta/data`（`FACTA_DATA_DIR` 两边都可覆盖），
+   不再把数据写进 venv 的 `lib/python3.x`。
+2. `assemble._sync_notes_and_graph`：wheel / `FACTA_DATA_DIR` 全新数据根下 notes 为空时
+   跳过知识库与图谱同步（源码布局仍保留缺失即报错的真异常防线）。
+3. `doctor`：按安装形态给出可执行修复命令；3 条警告分别说明 Python 版本选择、
+   `[rag]` 缺失影响、CLI 默认 key 去哪配；wheel 空数据根从「警告」改为「正常」。

@@ -28,15 +28,33 @@ from pathlib import Path
 # 之外，data/ 写不进散落且首次启动找不到 notes 语料 → 升级补 FACTA_DATA_DIR 覆盖。
 # 边界仍锚硬保证：`paths.MEMORY_WRITE_FENCE` 写的相对路径是「data/notes/learned/graph.json」，
 # FACTA_DATA_DIR 设了就把它替换为绝对根，开发态（pip install -e）零变化。
-WORKSPACE_ROOT = Path(__file__).resolve().parents[2]
+# 安装形态（P1 wheel）：源码仓里 paths.py 上两级就是仓库根，带 pyproject.toml
+# 与 src/facta；wheel 安装时上两级是 venv 的 lib/python3.x（site-packages 的
+# 父目录），没有这两个文件。不能再用`parents[2]`无条件当工作区——否则 wheel
+# 用户的文件工具会锚到 Python 安装目录，数据也会写进 site-packages 旁边。
+_FILE_PATH = Path(__file__).resolve()
+_IMPORT_ROOT = _FILE_PATH.parents[2]
+IS_SOURCE_INSTALL = (
+    (_IMPORT_ROOT / "pyproject.toml").is_file()
+    and (_IMPORT_ROOT / "src" / "facta" / "__init__.py").is_file()
+)
+# 源码：工作区 = 仓库根（S4a 裁定，行为不变）。
+# wheel：工作区 = 启动时 cwd（个人 agent 的常规语义：在当前项目里干活），
+# 不再落到 venv/lib/python3.x。
+WORKSPACE_ROOT = _IMPORT_ROOT if IS_SOURCE_INSTALL else Path.cwd().resolve()
 # DATA_ROOT 在导入期一次性结算（其他模块 `from facta.paths import DATA_ROOT`
 # 拿到的仍是 Path 对象，行为与原常量一致）。相对路径**允许**（M27 定性）：
 # 按进程启动时的 cwd resolve 并固定——不报错把现有配置挡在门外，也不在运行
 # 期跟随 chdir 漂移；要跨启动稳定就配绝对路径。
+#
+# wheel 默认数据根 = ~/.facta/data（用户可写、跨目录稳定）；源码默认仍是仓库
+# 内 data/。FACTA_DATA_DIR 两边都能覆盖（ADR 095）。
+SOURCE_DATA_ROOT = WORKSPACE_ROOT / "data"
+USER_DATA_ROOT = Path.home() / ".facta" / "data"
 DATA_ROOT = (
     Path(os.environ["FACTA_DATA_DIR"]).resolve()
     if os.environ.get("FACTA_DATA_DIR")
-    else WORKSPACE_ROOT / "data"
+    else (SOURCE_DATA_ROOT if IS_SOURCE_INSTALL else USER_DATA_ROOT)
 )
 # M28：上面的「导入期结算」与 `user_memory_path()` 的「每次调用重读 env」是
 # 刻意不同的两种时机：DATA_ROOT 的消费方（围栏/seatbelt profile/相对路径推导）
