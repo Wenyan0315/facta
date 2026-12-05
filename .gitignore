@@ -58,6 +58,9 @@ data/learned/*.md
 /私人任务台账/外部专家对原作者的评价。文档如有重构后版本，再单独加入。
 docs/internal/
 
+# 测试失败现场转储（CI 失败时上传 artifact，不属源码资产）
+artifacts/
+
 # IDE / agent 工作区规则
 .trae/
 

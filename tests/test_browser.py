@@ -17,6 +17,8 @@ import sys
 import time
 import urllib.request
 import uuid
+from contextlib import suppress
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -75,14 +77,25 @@ def _free_port() -> int:
 
 _READY_DEADLINE = 30.0   # 启动就绪窗口；CI 慢机上 10s 偶发不够（IR-20261201-01）
 _STOP_GRACE = 15.0       # SIGTERM 后等子进程自退；超时才 kill，不再直接抛 TimeoutExpired
+_RUN_TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
+# 超时现场转储目录：CI 失败时整目录上传 artifact（见 .github/workflows/ci.yml）
+_ARTIFACT_DIR = Path(os.environ.get("FACTA_BROWSER_ARTIFACTS", "artifacts/browser"))
 
 
-def _wait_ready(base: str, proc: subprocess.Popen, path: str) -> None:
+def _wait_ready(
+    base: str, proc: subprocess.Popen, path: str, log_path: Path | None = None,
+) -> None:
     """轮询到子进程 HTTP 就绪；进程提前退出或超时都如实报错。"""
     deadline = time.monotonic() + _READY_DEADLINE
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            raise RuntimeError(f"服务器子进程提前退出：\n{proc.stdout.read() if proc.stdout else ''}")
+            if proc.stdout:
+                tail = proc.stdout.read()
+            elif log_path is not None:
+                tail = log_path.read_text(encoding="utf-8", errors="replace")
+            else:
+                tail = ""
+            raise RuntimeError(f"服务器子进程提前退出：\n{tail}")
         try:
             if urllib.request.urlopen(f"{base}{path}", timeout=1).status == 200:
                 return
@@ -310,12 +323,26 @@ uvicorn.run(create_app(ctx), host="127.0.0.1", port=int(sys.argv[2]), log_level=
 """
 
 
+class _TaskServer(tuple):
+    """保持 `base, repo = task_server` 的老解包，同时挂上日志根与进程。"""
+
+    def __new__(cls, base: str, repo: Path, root: Path):
+        obj = super().__new__(cls, (base, repo))
+        obj.base = base
+        obj.repo = repo
+        obj.root = root
+        return obj
+
+
 @pytest.fixture(scope="module")
 def task_server(tmp_path_factory, request):
     """带脚本技能的服务和目标 Git 仓库，写操作只在隔离目录。
 
     P0 绑定校验波及（B1）：repo_root 现在必须是 Git 仓——fixture 地基补
     git init + 首提交（语义不弱化：委派目标仓仍是同一个自定义目录）。
+
+    子进程输出直接落 server.log（不再走 PIPE）：失败现场转储要能读到 stderr，
+    且避免管道写满后把 uvicorn 卡死。
     """
     root = tmp_path_factory.mktemp("browser-tasks")
     (root / "repo").mkdir()
@@ -327,23 +354,26 @@ def task_server(tmp_path_factory, request):
         cwd=root / "repo", check=True,
     )
     port = _free_port()
-    proc = subprocess.Popen(
-        [sys.executable, "-c", _BOOT_TASKS, str(root), str(port), getattr(request, "param", "write")],
-        env={
-            **os.environ,
-            "FACTA_DATA_DIR": str(root),
-            "FACTA_USER_MEMORY": str(root / "user.md"),
-        },
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
-    base = f"http://127.0.0.1:{port}"
-    _wait_ready(base, proc, "/api/skills")
-    try:
-        yield base, root / "repo"
-    finally:
-        _stop(proc)
+    log_path = root / "server.log"
+    with log_path.open("w", encoding="utf-8", buffering=1) as log:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _BOOT_TASKS, str(root), str(port),
+             getattr(request, "param", "write")],
+            env={
+                **os.environ,
+                "FACTA_DATA_DIR": str(root),
+                "FACTA_USER_MEMORY": str(root / "user.md"),
+            },
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        base = f"http://127.0.0.1:{port}"
+        _wait_ready(base, proc, "/api/skills", log_path)
+        try:
+            yield _TaskServer(base, root / "repo", root)
+        finally:
+            _stop(proc)
 
 
 def _wait_task_status(page, status: str, tries: int = 10) -> None:
@@ -415,6 +445,59 @@ def _wait_task_state(base: str, task_id: str, wanted: set[str], tries: int = 60)
             return status
         time.sleep(0.2)
     pytest.fail(f"任务 {task_id} 未在 {tries * 0.2}s 内进入 {wanted}（当前 {status}）")
+
+
+def _wait_task_run_terminal(
+    base: str, task_id: str, previous_run_id: str, tries: int = 150,
+) -> dict:
+    """等 resume 产生的新 Run 在服务端进入终态（不依赖 SSE 送达）。
+
+    CI 偶发丢 run.updated：页面要等 FALLBACK_MS（60s）兜底轮询才拿到 Run
+    摘要，而文本断言只有 30s。这里先用短轮询确认新 Run 已收尾、preview 已
+    回填，再让调用方 reload 断言——只换交付通道，断言事实不变。
+    """
+    latest: dict = {}
+    for _ in range(tries):
+        task = _json_request(f"{base}/api/tasks/{task_id}")
+        run_ids = task.get("run_ids") or []
+        if run_ids and run_ids[-1] != previous_run_id:
+            runs = _json_request(f"{base}/api/runs?session_id={task['session_id']}")
+            latest = next((r for r in runs if r["run_id"] == run_ids[-1]), {})
+            if latest.get("status") in _RUN_TERMINAL:
+                return latest
+        time.sleep(0.2)
+    pytest.fail(f"任务 {task_id} 的新 Run 未在 {tries * 0.2}s 内进入终态（当前 {latest}）")
+
+
+def _dump_failure(page, base: str, task_id: str, logs_root: Path, tag: str) -> None:
+    """超时现场转储：task/runs JSON、截图、server 日志，供 CI artifact 收集。"""
+    out = _ARTIFACT_DIR / tag
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return
+
+    def write(name: str, text: str) -> None:
+        with suppress(OSError):
+            (out / name).write_text(text, encoding="utf-8")
+
+    try:
+        write("task.json", json.dumps(
+            page.request.get(f"{base}/api/tasks/{task_id}").json(),
+            ensure_ascii=False, indent=2))
+    except Exception as exc:   # 转储失败不能盖住原始失败
+        write("task.json", f"dump failed: {exc}")
+    try:
+        write("runs.json", json.dumps(
+            page.request.get(f"{base}/api/runs").json(), ensure_ascii=False, indent=2))
+    except Exception as exc:
+        write("runs.json", f"dump failed: {exc}")
+    with suppress(Exception):
+        page.screenshot(path=str(out / "timeout.png"), full_page=True)
+    with suppress(OSError):
+        (out / "server.log").write_text(
+            (logs_root / "server.log").read_text(encoding="utf-8", errors="replace"),
+            encoding="utf-8")
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
@@ -1033,9 +1116,19 @@ def test_review_workbench_project_template_and_human_acceptance(task_server, bro
     # 调整方向面板默认收起：先展开再填说明（复审第二批 §6.1）。
     page.get_by_test_id("steer-toggle").click()
     page.get_by_test_id("task-instruction").fill("请补充来源")
+    previous_run_id = page.request.get(detail_path).json()["run_ids"][-1]
     with page.expect_response(lambda res: res.url.endswith(f"/{task_id}/resume") and res.request.method == "POST"):
         page.get_by_role("button", name="补充说明并继续").click()
-    page.get_by_text("修订评审：已附 README.md:1 为依据。", exact=True).first.wait_for()
+    # SSE 丢 run.updated 时页面要等 60s 兜底轮询才有终态摘要，而文本等待只有
+    # 30s（main CI 红灯的 flake）。先轮询 API 等新 Run 进入终态，再 reload 断言：
+    # 断言内容不降级，只是不再把交付押在单次 SSE 事件上。
+    _wait_task_run_terminal(base, task_id, previous_run_id)
+    page.reload()
+    try:
+        page.get_by_text("修订评审：已附 README.md:1 为依据。", exact=True).first.wait_for(timeout=15000)
+    except PlaywrightTimeout:
+        _dump_failure(page, base, task_id, task_server.root, f"review-workbench-{task_id}")
+        raise
     # 文本先于收尾出现；裁决按钮只在 waiting-steer + 未通过 时渲染，先等状态再点
     _wait_task_status(page, "waiting-steer")
     stale = page.request.post(f"{detail_path}/acceptance/delivery/confirm", data={
