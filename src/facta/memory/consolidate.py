@@ -25,6 +25,7 @@ learned 入 RAG→注入成本越阈值（032 裁定二 v2 信号）；审查升
 """
 
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass
@@ -44,6 +45,8 @@ from facta.memory.learned import (
     sweep_tombstones,
 )
 from facta.memory.store import Session
+
+logger = logging.getLogger(__name__)
 
 CATEGORIES = ("decisions", "constraints", "other")
 SCOPES = ("project", "user")
@@ -174,6 +177,22 @@ def _transcript(session: Session, window: int) -> str:
     return "\n".join(parts)
 
 
+def _read_known_text(path: Path) -> str | None:
+    """读一份「已知记忆」材料；读不了就跳过（return None），不阻断固化。
+
+    与 learned.read_learned 的 W12 同款降级：固化跑在会话收尾的旁路里，
+    单个记忆文件坏掉（非 UTF-8 手改、权限问题）若直接把异常抛出去，
+    settle_session 会把它当可重试失败、游标永不推进——之后每次收尾都撞
+    同一面墙，固化被永久阻断。少一份对照材料的代价只是「可能重复记」
+    （入口闸门还会兜），远小于整条管线停摆。
+    """
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        logger.warning("记忆文件读取失败，已从对照材料中跳过：%s", path, exc_info=True)
+        return None
+
+
 def _load_known(learned_dir: Path, user_memory_path: Path | None,
                 base_prompt: str = "") -> str:
     """把已固化的全部条目读出来当「已知记忆」——写前比对的 v1 是提示词级。
@@ -190,9 +209,13 @@ def _load_known(learned_dir: Path, user_memory_path: Path | None,
     parts = []
     if learned_dir.is_dir():
         for path in sorted(learned_dir.glob("*.md")):
-            parts.append(f"== {path.name} ==\n{path.read_text(encoding='utf-8')}")
+            text = _read_known_text(path)
+            if text is not None:
+                parts.append(f"== {path.name} ==\n{text}")
     if user_memory_path is not None and user_memory_path.is_file():
-        parts.append(f"== user.md（用户记忆）==\n{user_memory_path.read_text(encoding='utf-8')}")
+        text = _read_known_text(user_memory_path)
+        if text is not None:
+            parts.append(f"== user.md（用户记忆）==\n{text}")
     if base_prompt.strip():
         parts.append("== 基础人设与工具清单（每轮已注入，不要再记）==\n" + base_prompt.strip())
     return "\n".join(parts) if parts else "（暂无）"
@@ -246,7 +269,13 @@ def _expire_perishable(learned_dir: Path, user_memory_path: Path | None) -> int:
         paths.append(user_memory_path)
     total = 0
     for path in paths:
-        changes = {e.line: "已过期" for e in read_learned(path) if _is_perishable(e.content)}
+        # date is None = 手写/坏行：learned._restamp_status 对它原样返回（没日期
+        # 位置就挂不上状态 tag）。不过滤就会「报已过期、文件一字未动」，而且
+        # 每轮固化都重复报同一条。
+        changes = {
+            e.line: "已过期" for e in read_learned(path)
+            if e.date is not None and _is_perishable(e.content)
+        }
         if changes:
             set_statuses(path, today, changes)
             total += len(changes)
@@ -254,10 +283,27 @@ def _expire_perishable(learned_dir: Path, user_memory_path: Path | None) -> int:
 
 
 def _parse_int_list(text: str) -> list[int]:
-    """把模型回的序号清单解析成整数列表。宽容（剥围栏 + 抓所有数字），
-    非法文本 → 空列表（宁漏勿误删——序号在调用方再按范围过滤）。"""
-    stripped = text.strip().removeprefix("```").removesuffix("```").strip()
-    return [int(n) for n in re.findall(r"\d+", stripped)]
+    """把模型回的序号清单解析成整数列表。只认「整数数组」形态（容忍 ``` 围栏
+    与数组两侧的散文包裹），其余一律空列表。
+
+    为什么不再扫全文数字：旧实现「抓所有数字」与 docstring 的「宁漏勿误删」
+    正好相反——模型回「共 3 条，无需取代」会被读成 [3]，把一条无关的旧记忆
+    打成 [被取代]（不可逆污染）。序号必须来自显式数组才是可采信的声明。
+    """
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        stripped = stripped.removeprefix("```").removeprefix("json")
+        stripped = stripped.removesuffix("```").strip()
+    start, end = stripped.find("["), stripped.rfind("]")
+    if start < 0 or end < start:
+        return []
+    try:
+        data = json.loads(stripped[start:end + 1])
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, list):
+        return []
+    return [x for x in data if isinstance(x, int) and not isinstance(x, bool)]
 
 
 def _supersede_scope(
@@ -298,14 +344,17 @@ def _supersede_duplicates(
         [user_memory_path] if user_memory_path is not None and user_memory_path.is_file() else []
     )
     total = 0
+    # 只把「能挂状态 tag 的规范行」交给模型裁决：坏行（date=None）即使被选中
+    # 也打不上 [被取代]（_restamp_status 原样返回），计入 active 只会产生
+    # 「报已取代、文件没动」的假账。
     project_new = [e.content for e in entries if e.scope == "project"]
     if project_new:
-        active = [(p, e) for p in project_paths for e in read_learned(p)]
+        active = [(p, e) for p in project_paths for e in read_learned(p) if e.date is not None]
         if active:
             total += _supersede_scope(project_new, active, llm, today)
     user_new = [e.content for e in entries if e.scope == "user"]
     if user_new:
-        active = [(p, e) for p in user_paths for e in read_learned(p)]
+        active = [(p, e) for p in user_paths for e in read_learned(p) if e.date is not None]
         if active:
             total += _supersede_scope(user_new, active, llm, today)
     return total
@@ -626,9 +675,14 @@ def consolidate(  # noqa: PLR0912
     written = _append(entries, learned_dir, user_memory_path, sid)
     n_user = sum(1 for e in entries if e.scope == "user")
     n_verified = sum(1 for e in entries if e.verified)
+    # 「驳回」只算审查/硬校验真正拒掉的：未配置位置而丢弃的用户级条目已在
+    # 下面单列（原因分开说不混报），这里必须扣掉，否则同一条被报两次。
+    rejected = (
+        len(raw) - len(entries) - len(candidates) - len(perishable) - dropped_unplaced
+    )
     report = (
         f"记忆固化：新增 {len(entries)} 条（已验证 {n_verified} 条，"
-        f"驳回 {len(raw) - len(entries) - len(candidates) - len(perishable)} 条）"
+        f"驳回 {rejected} 条）"
         f"→ {', '.join(written)}"
     )
     if n_user:

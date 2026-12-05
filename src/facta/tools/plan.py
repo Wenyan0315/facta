@@ -35,6 +35,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 from collections.abc import Callable
@@ -52,6 +53,8 @@ from facta.memory.plan import Plan, PlanBoard, StepStatus
 from facta.paths import DATA_ROOT, LEARNED_DIR
 from facta.tools.context import ToolContext
 from facta.tools.registry import Tool, ToolRegistry
+
+logger = logging.getLogger(__name__)
 
 _MARKS = {   # 视图渲染记号：pending 空、in_progress 半、done 满、skipped/failed 各式否决
     "pending": "○",
@@ -160,8 +163,15 @@ def _record_failures(board: PlanBoard, summary: str) -> None:
         "failed": failed,
         "summary": summary,
     }
-    with _FAILURES_LOCK, _FAILURES_PATH.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    try:
+        with _FAILURES_LOCK, _FAILURES_PATH.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError:
+        # 台账是派生索引（读侧 _check_history 对缺席/坏文件同款宽容）：写不进去
+        # 不能让**已归档**的收官回滚成「工具执行失败」——计划已不可逆转档，模型
+        # 会重试 finish_plan 并撞「没有活跃计划」，真正丢的是这次收官的结论。
+        logger.warning("计划失败台账写入失败，本次收官不回滚：%s",
+                       _FAILURES_PATH, exc_info=True)
 
 
 def _check_history(steps: list[dict]) -> str:

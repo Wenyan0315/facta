@@ -181,6 +181,18 @@ def test_revision_requires_reason_and_inherits_status():
     assert view.steps[0].note == "好"
 
 
+def test_revision_requires_explicit_status():
+    """append 修订的审计契约：新表必须逐条显式声明 status，缺省不得静默继承
+    ——静默丢执行史就再也查不到「哪一步当时是 done」。"""
+    board = Session().plan
+    board.make_plan([{"title": "甲"}, {"title": "乙"}])
+    with pytest.raises(ValueError, match="显式声明 status"):
+        board.make_plan([{"title": "甲"}], reason="只留甲")   # 缺 status
+    assert [s.title for s in board.view().steps] == ["甲", "乙"]   # 拒绝后计划未动
+    board.make_plan([{"title": "甲", "status": "pending"}], reason="只留甲")
+    assert [s.title for s in board.view().steps] == ["甲"]
+
+
 def test_fold_skips_orphan_events_after_revision():
     # 修订重排后，旧 step_updated 指向的 id 不在新表——跳过不报错
     board = Session().plan
@@ -601,6 +613,30 @@ def test_finish_plan_all_done_writes_nothing(tmp_path, monkeypatch):
         Message(role="assistant", content="收官"),
     ]))
     assert not ledger.exists()
+
+
+def test_finish_plan_survives_ledger_write_failure(tmp_path, monkeypatch, caplog):
+    """计划联动失败路径：失败台账是派生索引，写不进去不能让已归档的收官
+    变成「工具执行失败」——否则模型会重试 finish_plan 并撞「没有活跃计划」。"""
+    blocker = tmp_path / "not_a_dir"
+    blocker.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(
+        "facta.tools.plan._FAILURES_PATH", blocker / "plan_failures.jsonl")
+    session = Session()
+    registry = ToolRegistry()
+    ctx = ToolContext(notes_dir=None, session=session)   # type: ignore[arg-type]
+    register_plan_tools(registry, ctx)
+    approve = lambda name, args: True   # noqa: E731
+
+    registry.execute("make_plan", '{"steps": [{"title": "甲"}, {"title": "乙"}]}', approve)
+    registry.execute("update_plan_step", '{"step_id": 1, "status": "done", "note": "好"}', approve)
+    registry.execute("update_plan_step", '{"step_id": 2, "status": "failed", "note": "404"}', approve)
+    with caplog.at_level("WARNING"):
+        out = registry.execute("finish_plan", '{"summary": "甲成乙败"}', approve)
+
+    assert out.startswith("任务收官（全部步骤已终态化")   # 不是「错误：工具执行失败」
+    assert session.plan.active is None and len(session.plan.archive) == 1
+    assert "台账写入失败" in caplog.text                  # 丢失可观测，不静默
 
 
 def test_failed_step_before_revision_still_recorded(tmp_path, monkeypatch):
