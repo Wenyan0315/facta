@@ -211,7 +211,7 @@ def test_wheel_contains_demo_data(tmp_path: Path) -> None:
     subprocess.run(
         [
             sys.executable, "-m", "pip", "wheel", ".",
-            "--no-deps", "--no-build-isolation", "-w", str(dist),
+            "--no-deps", "-w", str(dist),
         ],
         cwd=REPO_ROOT,
         check=True,
