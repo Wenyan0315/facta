@@ -32,6 +32,22 @@ def test_history_numbering_consistent():
     assert "#1 [user] 第一句话是海星" in read_out
 
 
+def test_history_empty_query_and_out_of_range_are_self_correctable():
+    """空检索词/负起点/越界起点/count 越界都回可自纠提示，不抛异常——
+    这些是模型最容易点错的分支，错误文案本身就是提示词（M5 反馈环）。"""
+    history = [
+        Message(role="system", content="人设"),
+        Message(role="user", content="第一句话是海星"),
+    ]
+    registry = _make_registry(history)
+
+    assert "检索词为空" in registry.execute("search_history", '{"query": "  "}')
+    assert "从 0 开始" in registry.execute("read_history", '{"start": -1}')
+    assert "超出范围" in registry.execute("read_history", '{"start": 99}')
+    assert "1~20" in registry.execute("read_history", '{"start": 0, "count": 0}')
+    assert "1~20" in registry.execute("read_history", '{"start": 0, "count": 21}')
+
+
 def test_history_is_live_reference():
     """List identity trap 回归测试：ctx.history 必须是列表对象本身。
 

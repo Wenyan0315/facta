@@ -130,6 +130,23 @@ def test_failed_writes_record_no_origin(tmp_path):
     assert not (notes / PROVENANCE_NAME).exists()
 
 
+def test_note_tools_refuse_escape_and_bad_names(tmp_path):
+    """工具层围栏：越界/子目录/非 md 回可自纠拒绝串（不是「工具执行失败」）。
+
+    围栏本体（resolve_note_path）在 test_notes_panel 已锁；这里锁工具侧把
+    ValueError 翻成给模型看的提示词——少了这层，registry 兜底文案就变成
+    无指路的「工具执行失败」。
+    """
+    registry, _ = _registry(tmp_path)
+    for bad in ("../evil.md", "sub/evil.md", "evil.txt"):
+        out = registry.execute("read_notes", json.dumps({"filename": bad}))
+        assert out.startswith("拒绝：") and "工具执行失败" not in out
+
+    out = _write(registry, "../逃逸.md", "不该落盘")
+    assert out.startswith("拒绝：")
+    assert not (tmp_path / "逃逸.md").exists()      # 围栏外零残留
+
+
 def test_write_note_creates_missing_notes_dir(tmp_path):
     """巡检 M10：notes_dir 不存在时 write_note 自己建库（首次在空工作区可用）。
 
