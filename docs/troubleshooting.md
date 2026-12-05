@@ -242,6 +242,46 @@ python -m pip install --force-reinstall "dist/facta-2.0.0-py3-none-any.whl[web]"
 `~/.facta/data/skills` 后重启即可看到。wheel 的 mock 启动与两个入口已在
 2026-12-05 验收通过（见 [验收记录](reviews/onboarding-acceptance-2026-12-05.md) 第 7 节）。
 
+## 11. `facta demo` 的问题
+
+**端口被占用**
+
+现象与第 3 节相同（`Address already in use`）。demo 只绑 `127.0.0.1`，不自动换端口：
+
+```bash
+python -m facta demo --port 8001
+```
+
+**缺 Web 依赖**
+
+```text
+缺少 Web 依赖：fastapi, uvicorn
+```
+
+demo 需要 `[web]`。源码安装用 `python -m pip install -e ".[web]"`，wheel 用
+`python -m pip install "facta[web]"`，再重跑 `facta demo`。
+
+**想重置演示内容**
+
+```bash
+python -m facta demo --reset
+```
+
+`--reset` 只用随包示例覆盖同名演示文件，不删除你自己放进演示根的内容；换一个全新的
+演示根用 `--data-dir /tmp/facta-demo`。
+
+**任务建不了沙箱**
+
+演示工作区不是 Git 仓库，无技能的自由聊天任务在创建沙箱时会落 `blocked`。这是隔离
+边界的一部分，不是故障。演示里请用技能任务（如 `demo-guide`）或普通只读对话；需要
+真实沙箱时，改用正式工作区并绑定一个 Git 仓库。
+
+**数据到底写在哪**
+
+默认 `~/.facta/demo`。`FACTA_DATA_DIR`、`FACTA_USER_MEMORY`、`MCP_SERVERS` 和
+`FACTA_AGENT_WORKSPACE` 都只在这个演示根内生效，不会碰 `~/.facta/data`、
+`~/.facta/user.md` 或仓库里的个人 MCP 清单。
+
 ## 附：Python 版本不对
 
 **现象**：安装依赖失败，或启动时报语法/类型错误。

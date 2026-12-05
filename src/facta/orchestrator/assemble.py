@@ -48,6 +48,7 @@ from facta.orchestrator.agent import (
 )
 from facta.orchestrator.task import TaskStore
 from facta.paths import (
+    AGENT_WORKSPACE,
     DATA_ROOT,
     GRAPH_PATH,
     IS_SOURCE_INSTALL,
@@ -395,7 +396,7 @@ def assemble(provider: str) -> AppContext:
         llm=internal_llm,
         web=web_client,
         todos=todos,
-        workspace_root=WORKSPACE_ROOT,   # S6a：主 agent 文件/终端锚点（子 agent 由 spawn 覆盖为 worktree）
+        workspace_root=AGENT_WORKSPACE,   # S6a：主 agent 文件/终端锚点（子 agent 由 spawn 覆盖为 worktree）；demo 经 FACTA_AGENT_WORKSPACE 指向演示根
         graph=graph,   # S7a：知识图谱（活对象注入——查询原语读最新图）
     )
     register_builtin(mother, mother_ctx)   # time + notes（history 两件因 ctx.history is None 自跳）

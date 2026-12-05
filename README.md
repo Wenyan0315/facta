@@ -31,6 +31,40 @@ The first run creates `.venv`, installs `.[web]`, seeds `.env`, runs a self-chec
 - 常见故障与自查：[docs/troubleshooting.md](docs/troubleshooting.md) / Troubleshooting
 - 环境自检：`python -m facta doctor` / Environment self-check
 
+## 零配置演示 / Zero-Config Demo
+
+```bash
+python -m facta demo     # 源码仓库；wheel 安装后：facta demo
+```
+
+一条命令建独立演示工作区（默认 `~/.facta/demo`），灌入随包分发的示例笔记与技能，
+再以 mock 模型启动 Web（<http://127.0.0.1:8000/>）。mock 不调用真实模型、不产生
+token 费用。<br>
+One command creates an isolated demo workspace (default `~/.facta/demo`), seeds the
+bundled notes and skills, and starts the web UI with a scripted mock model. No API
+calls, no token cost.
+
+与 `bash scripts/start.sh --mock` 的区别：后者是源码安装的一键启动脚本，直接使用
+仓库 `data/` 作为工作区；`facta demo` 源码和 wheel 都能用，并把演示数据放在独立根，
+不碰你的正式数据、用户记忆、个人 MCP 与工具工作区。<br>
+Unlike `scripts/start.sh --mock`, `facta demo` works from source or a wheel and keeps
+the demo data in its own root.
+
+| 参数 | 作用 |
+|---|---|
+| `--data-dir DIR` | 换演示数据根（默认 `~/.facta/demo`） |
+| `--reset` | 用随包示例覆盖同名演示文件（不删除你自己加的内容） |
+| `--port PORT` | Web 端口（默认 8000，只绑 `127.0.0.1`） |
+
+隔离边界：`FACTA_DATA_DIR`、`FACTA_USER_MEMORY`、`MCP_SERVERS` 与
+`FACTA_AGENT_WORKSPACE` 全部指向演示根；个人 MCP 清单不会加载。演示工作区不是
+Git 仓库，所以无技能的自由聊天任务无法创建沙箱；请用技能任务（如 `demo-guide`）
+或普通只读对话。详见 [ADR 119](docs/decisions/119-demo-isolation-boundary.md)。<br>
+Isolation: data, user memory, MCP manifest, and the tool workspace all stay inside
+the demo root; personal MCP servers are not loaded. The demo workspace is not a Git
+repository, so free-form chat tasks cannot create a sandbox—use skill tasks or
+read-only chat.
+
 ## 委派长任务 / Delegate a Long-Running Task
 
 1. 在工作台输入目标，切到「委派」，或从任务页点「委派任务」。两个入口打开同一输入框。<br>

@@ -29,6 +29,7 @@ P0 绑定化（Spec 1 工作区绑定 + Spec 2 产物保留与安全合入）：
 
 from __future__ import annotations
 
+import os
 import subprocess
 import threading
 import uuid
@@ -53,6 +54,18 @@ _TIMEOUT = 30   # git 命令超时（本地操作，给足但不无限等）
 WORKTREE_LOCK = threading.Lock()
 
 
+def default_repo_root() -> Path:
+    """binding-none 沙箱的默认仓库根：FACTA_AGENT_WORKSPACE > WORKSPACE_ROOT。
+
+    函数体解析而非 import 期固化（与 _git 的 cwd 同款）：测试 monkeypatch
+    模块名仍生效；`facta demo` 用环境变量把沙箱锚到演示工作区，不改
+    全局 WORKSPACE_ROOT。演示工作区不是 Git 仓库时，create_worktree 会
+    如实报错，任务落 blocked——demo 的隔离边界见 README。
+    """
+    env = os.environ.get("FACTA_AGENT_WORKSPACE")
+    return Path(env).expanduser().resolve() if env else WORKSPACE_ROOT
+
+
 def _git(*args: str, cwd: Path | None = None) -> tuple[int, str]:
     """跑一条 git 命令，返回 (exit_code, 合并输出)。
 
@@ -61,7 +74,7 @@ def _git(*args: str, cwd: Path | None = None) -> tuple[int, str]:
     worktree 建到了真项目里）。函数体内解析名字，patch 运行时生效。
     """
     if cwd is None:
-        cwd = WORKSPACE_ROOT
+        cwd = default_repo_root()
     try:
         proc = subprocess.run(
             ["git", *args],
@@ -135,7 +148,7 @@ def create_worktree(
 
     返回 (目录, 错误串)。错误串非空 = 创建失败（调用方走反馈环）。
     """
-    repo = WORKSPACE_ROOT if repo_root is None else repo_root
+    repo = default_repo_root() if repo_root is None else repo_root
     name = uuid.uuid4().hex[:8]
     wt_dir = WORKTREES_DIR / name
     if branch is None:
@@ -318,7 +331,7 @@ def commit_and_merge_back(
     """
     if branch is None:
         branch = f"agent/{wt.name}"   # 兼容反推：仅限无绑定旧任务路径
-    dest = WORKSPACE_ROOT if merge_into is None else merge_into
+    dest = default_repo_root() if merge_into is None else merge_into
 
     # ① 四段产物检查：确认零产物（且检查无错）才允许丢弃
     changes = worktree_changes(wt, baseline, target_branch)
@@ -390,7 +403,7 @@ def discard_worktree(wt: Path, repo_root: Path | None = None, branch: str | None
     repo_root 缺省 WORKSPACE_ROOT；branch 缺省 agent/<wt.name> 反推——仅限
     无绑定旧任务路径，绑定路径必须显式传 Task.worktree_branch。返回错误串或空。
     """
-    repo = WORKSPACE_ROOT if repo_root is None else repo_root
+    repo = default_repo_root() if repo_root is None else repo_root
     if branch is None:
         branch = f"agent/{wt.name}"
     with WORKTREE_LOCK:
