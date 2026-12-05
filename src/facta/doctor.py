@@ -70,10 +70,9 @@ def _install_command(extras: str = "web") -> str:
     return f'python -m pip install "facta[{extras}]"'
 
 
-def _mock_command() -> str:
-    if IS_SOURCE_INSTALL:
-        return "bash scripts/start.sh --mock"
-    return "FACTA_PROVIDER=mock facta-server（或 facta mock）"
+def _demo_command() -> str:
+    """无 key 时的最短路径：一条命令灌示例 + 起 mock。"""
+    return "python -m facta demo" if IS_SOURCE_INSTALL else "facta demo"
 
 
 def _web_provider() -> str:
@@ -182,10 +181,8 @@ def _check_llm_key() -> Check:
                 status = FAIL
                 lines.append(f"缺 {key_name}，Web 启动会直接报错")
                 fix = (
-                    f"在 .env 填 {key_name}；或先运行 bash scripts/start.sh --mock"
-                    if IS_SOURCE_INSTALL
-                    else f"在 .env 填 {key_name}（或 export {key_name}=...）；"
-                    f"或先运行 {_mock_command()}"
+                    f"在 .env 填 {key_name}（或 export {key_name}=...）；"
+                    f"或先运行 {_demo_command()} 一键看演示"
                 )
 
     # CLI 省略供应商时默认 deepseek-flash，与 Web 默认值不同——单独标注，
@@ -202,9 +199,7 @@ def _check_llm_key() -> Check:
             )
             if status == OK:
                 status = WARN
-                fix = (
-                    f"在 .env 填 {cli_key}，或改用 `python -m facta mock`"
-                )
+                fix = f"在 .env 填 {cli_key}，或运行 {_demo_command()} 先看演示"
 
     return Check("LLM key", status, "；".join(lines), fix)
 
@@ -285,13 +280,14 @@ def _check_corpus() -> Check:
                 "演示语料",
                 WARN,
                 f"{detail}；空数据根（新建 FACTA_DATA_DIR 时需自行放入语料与技能）",
-                "从仓库 data/notes 与 data/skills 复制演示资产，或直接使用仓库默认 data/",
+                "从仓库 data/notes 与 data/skills 复制演示资产，或运行 "
+                f"{_demo_command()} 在独立演示根里灌示例",
             )
         return Check(
             "演示语料",
             OK,
             f"{detail}；wheel 安装默认空数据根（正常），不影响启动；"
-            f"可把笔记放到 {NOTES_DIR}、技能放到 {SKILLS_DIR}",
+            f"可运行 {_demo_command()} 一键灌入示例笔记/技能",
         )
     if not skills:
         fix = (
@@ -429,7 +425,7 @@ def main() -> int:
     print()
     if failed:
         print(f"结果：{failed} 项失败、{warned} 项警告。按上面的修复建议处理后重跑 doctor。")
-        print(f"提示：没有 API key 时可以先看界面：{_mock_command()}")
+        print(f"提示：没有 API key 时先看演示：{_demo_command()}")
         return 1
     if warned:
         print(f"结果：全部必需项通过，{warned} 项警告（能力可能降级，见上）。")

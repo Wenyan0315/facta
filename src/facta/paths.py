@@ -42,6 +42,17 @@ IS_SOURCE_INSTALL = (
 # wheel：工作区 = 启动时 cwd（个人 agent 的常规语义：在当前项目里干活），
 # 不再落到 venv/lib/python3.x。
 WORKSPACE_ROOT = _IMPORT_ROOT if IS_SOURCE_INSTALL else Path.cwd().resolve()
+
+# P2 `facta demo` 隔离缝：agent 工具/沙箱的默认根。
+# 与 WORKSPACE_ROOT 刻意分开——数据根、写围栏、MCP 子进程 cwd 仍锚
+# WORKSPACE_ROOT（那些是「事实上的仓库」语义）；只有 file/terminal 工具
+# 与 binding-none 任务沙箱的默认仓库根跟随本变量。demo 把它指向演示数据根，
+# 正式仓库不再被模型读写；不设时与 WORKSPACE_ROOT 逐字节一致（零行为变化）。
+AGENT_WORKSPACE = (
+    Path(os.environ["FACTA_AGENT_WORKSPACE"]).expanduser().resolve()
+    if os.environ.get("FACTA_AGENT_WORKSPACE")
+    else WORKSPACE_ROOT
+)
 # DATA_ROOT 在导入期一次性结算（其他模块 `from facta.paths import DATA_ROOT`
 # 拿到的仍是 Path 对象，行为与原常量一致）。相对路径**允许**（M27 定性）：
 # 按进程启动时的 cwd resolve 并固定——不报错把现有配置挡在门外，也不在运行

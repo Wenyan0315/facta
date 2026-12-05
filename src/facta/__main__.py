@@ -5,6 +5,7 @@
     python -m facta mock     # 用 mock 假模型（不花钱、不联网）
     python -m facta echo     # 其他测试模型（只读第一个参数）
     python -m facta doctor   # 环境自检（不启动对话）
+    python -m facta demo     # 建演示工作区并以 mock 启动 Web
 """
 
 import logging
@@ -39,7 +40,11 @@ def _settle_async(session, sid, ctx) -> threading.Thread:
 
 
 def main() -> None:
-    # 子命令先于 provider 解析：doctor 不是模型名，别让它掉进「未知供应商」分支
+    # 子命令先于 provider 解析：demo/doctor 不是模型名，别让它们掉进「未知供应商」分支
+    if len(sys.argv) > 1 and sys.argv[1] == "demo":
+        from facta.demo import main as demo_main
+
+        raise SystemExit(demo_main(sys.argv[2:]))
     if len(sys.argv) > 1 and sys.argv[1] == "doctor":
         from facta.doctor import main as doctor_main
 

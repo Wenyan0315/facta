@@ -101,7 +101,14 @@ from facta.orchestrator.task import (
     usage_delta,
 )
 from facta.orchestrator.task import to_dict as task_to_dict
-from facta.paths import GRAPH_PATH, LEARNED_DIR, NOTES_DIR, WORKSPACE_ROOT, user_memory_path
+from facta.paths import (
+    AGENT_WORKSPACE,
+    GRAPH_PATH,
+    LEARNED_DIR,
+    NOTES_DIR,
+    WORKSPACE_ROOT,
+    user_memory_path,
+)
 from facta.projects import ProjectsManifest, resolve_learned_dir
 from facta.server.run_log import RunLog
 from facta.server.run_store import (
@@ -255,8 +262,9 @@ NOTE_MAX_BYTES = 1_000_000
 _NOTES_LOCK = threading.Lock()
 
 # MCP 配置面板（106）管理的清单文件：与 assemble 的默认读位同源
-# （MCP_SERVERS env 只影响「当前进程装配」，面板恒管仓库默认文件）。
-MANAGED_MCP_PATH = WORKSPACE_ROOT / "mcp_servers.json"
+# （MCP_SERVERS env 只影响「当前进程装配」，面板恒管 agent 工作区的默认文件；
+# demo 下 AGENT_WORKSPACE 指向演示根，面板不会读写真实仓库配置）。
+MANAGED_MCP_PATH = AGENT_WORKSPACE / "mcp_servers.json"
 
 # IDE 上下文（107）：VS Code 壳投递「当前文件 + 选中区」的单槽信箱上限。
 # 超长直接 400 而不截断——web.py 的〔正文超长，已截断〕截的是连续散文，
@@ -522,7 +530,7 @@ def _agent_for_mode(
         return ctx.build_agent(session, repo_root)
     if ctx.build_skill_agent is None:
         raise RuntimeError(f"技能模式不可用：AppContext 未装配 build_skill_agent（mode={mode}）")
-    return ctx.build_skill_agent(session, mode, repo_root or WORKSPACE_ROOT, authorization)
+    return ctx.build_skill_agent(session, mode, repo_root or AGENT_WORKSPACE, authorization)
 
 
 def _drop_leftover_steer(run: Run, task: Task | None) -> None:
@@ -1494,8 +1502,9 @@ def _sandbox_repo(task: Task, binding: WorkspaceBinding | None) -> Path:
         return binding.repo_root
     if task.repo_root:
         return Path(task.repo_root)
-    common = wt_module._worktree_repo_root(wt_module.WORKSPACE_ROOT)
-    return common if common is not None else wt_module.WORKSPACE_ROOT
+    root = wt_module.default_repo_root()
+    common = wt_module._worktree_repo_root(root)
+    return common if common is not None else root
 
 
 def _sandbox_owned(task: Task, binding: WorkspaceBinding | None, wt: Path) -> str:

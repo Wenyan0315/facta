@@ -87,9 +87,15 @@ bash scripts/start.sh --port 8001
 | `FACTA_DATA_DIR` | 仓库内 `data/` | 数据根。设为绝对路径后，笔记/技能/图谱/会话/向量库等全部跟着走 |
 | `FACTA_USER_MEMORY` | `~/.facta/user.md` | 用户级记忆单文件；跨项目共享，不进任何 git |
 | `MCP_SERVERS` | 仓库根 `mcp_servers.json` | 个人 MCP 配置路径；默认文件含一个 notes 演示服务器 |
+| `FACTA_AGENT_WORKSPACE` | 仓库根（源码）/ 启动目录（wheel） | 工具与 binding-none 任务沙箱的默认工作区。一般不用设；`facta demo` 用它把工具锚点隔离到演示根，不改全局 `WORKSPACE_ROOT` |
 
 `FACTA_DATA_DIR` 指向新目录时，仓库自带的演示语料和技能不会自动复制过去；
-`facta doctor` 会提示「空数据根」，需要你从仓库 `data/notes`、`data/skills` 复制过去。
+`facta doctor` 会提示「空数据根」，需要你从仓库 `data/notes`、`data/skills` 复制过去，
+或者直接运行 `facta demo` 让它在独立演示根里自动灌入。
+
+`facta demo` 会为子进程固定四个变量：`FACTA_DATA_DIR`、`FACTA_USER_MEMORY`、
+`MCP_SERVERS`、`FACTA_AGENT_WORKSPACE`，全部指向 `~/.facta/demo`（或 `--data-dir`）。
+其中 `MCP_SERVERS` 指向 demo 自带的空清单，个人 MCP 不会进入演示进程。
 
 ### 3.4 可选能力
 

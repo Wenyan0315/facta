@@ -59,6 +59,8 @@ where = ["src"]
 # setuptools glob 不跨目录，逐层枚举；static/ 新增子目录时这里要跟着加。
 [tool.setuptools.package-data]
 "facta.server" = ["static/*", "static/fw/*", "static/fw/assets/*", "static/vendor/*"]
+# P2 `facta demo`：示例笔记/技能随 wheel 分发，demo 按需复制到用户数据根
+"facta.demo_data" = ["notes/*.md", "skills/*.md"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]   # ".": evals/ 在仓库根目录，接线测试需要 import 它
