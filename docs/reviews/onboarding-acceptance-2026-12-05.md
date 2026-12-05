@@ -22,8 +22,8 @@
 - macOS（arm64），seatbelt 沙箱可用。
 - 项目 venv：Python 3.14.7（doctor 如实标为「警告：CI 验证 3.12，3.13+ 未经验证」）。
 - 干净树副本：`/tmp/facta-acceptance-20261205`，由 `git archive HEAD` 取出，
-  再覆盖本次改动的 8 个文件/目录。**不是 `git clone`**，因为改动尚未提交；
-  提交后应按同样步骤重跑一次真实 clone。
+  再覆盖本次改动的 8 个文件/目录。**不是 `git clone`**，因为改动尚未提交。
+- 合并后补跑真实 clone：见 3.6（PR #137 合并为 `3e673a6` 后执行）。
 
 ## 3. 验收结果
 
@@ -137,7 +137,66 @@ LLM key 同时缺失时（`FACTA_PROVIDER=openai`）：
 
 退出码 1。
 
-### 3.6 静态检查与测试（通过）
+### 3.6 真实 `git clone` 复验（合并后，通过）
+
+PR #137（`feat/onboarding-first-batch`）CI 全绿后 squash 合入 `main`，合并提交
+`3e673a6`。随后用真实 clone 重跑验收记录最后一节：
+
+```bash
+rm -rf /tmp/facta-realclone-20261205
+git clone --depth 1 git@github.com:Wenyan0315/facta.git /tmp/facta-realclone-20261205
+cd /tmp/facta-realclone-20261205
+git log --oneline -1        # 3e673a6 feat: 对外可用性第一批...
+ls data/notes | wc -l       # 15
+test -f .env || echo "no .env"
+test -d .venv || echo "no .venv"
+bash scripts/start.sh --mock
+```
+
+实际结果：
+
+- clone 后确认：HEAD = `3e673a6`，15 篇演示笔记，无 `.env`、无 `.venv`。
+- `start.sh` 自动创建 `.venv`（Python 3.14.7）并安装 `.[web]` 的 22 个包
+  （openai 3.64.0、fastapi 0.165.1、uvicorn 0.55.0、starlette 1.10.0 等），构建
+  editable wheel 成功。
+- 自动从 `.env.example` 创建 `.env`。
+- doctor：9 项通过、3 项警告（Python 3.14 未验证 / 未装 `[rag]` / CLI 默认 key 缺失），
+  退出码 0；数据目录可写，笔记 15 / 技能 4 / graph.json 存在。
+- 服务监听 `127.0.0.1:8000`；HTTP 探测：
+
+```text
+/        -> 200
+/tasks   -> 200
+/api/status -> 200
+```
+
+- `/api/status`：
+
+```json
+{"version":"2.0.0","sandbox_level":"workspace-write","sandbox_backend":"seatbelt","approval_policy":"on-request"}
+```
+
+- 知识库同步：新增 15 篇；图谱同步：不变 15、删除 1（HEAD 图谱里的陈旧条目）。
+- `Ctrl-C` 后干净退出（`Shutting down` → `Finished server process`）。
+- console scripts 已生成：`.venv/bin/facta`、`.venv/bin/facta-server`。
+- 缺 key 路径：
+
+```bash
+bash scripts/start.sh --real --no-install
+```
+
+```text
+依赖已就绪（跳过安装）。
+错误：FACTA_PROVIDER=deepseek 缺少 DEEPSEEK_API_KEY，无法连接真实模型。
+  1) 编辑 .env，填入 DEEPSEEK_API_KEY
+  2) 先看界面：bash scripts/start.sh --mock
+```
+
+退出码 2，无 traceback。
+
+结论：真实 clone 流程通过，无需修复。
+
+### 3.7 静态检查与测试（通过）
 
 ```text
 ruff check src/ evals/ tests/   -> All checks passed!
@@ -165,11 +224,12 @@ python -m pytest --collect-only -q | tail -n 1
   doctor 已确认当前 `.env` 的 key 与依赖就绪。真实对话/首次 embedding 费用需在有预算时复验。
 - **干净树 `--with-rag`**：未在临时副本里再装 chromadb（下载量大）；项目 venv 已装，
   doctor 显示语义检索可用。用户按 `bash scripts/start.sh --real --with-rag` 时会安装。
-- **真实 `git clone`**：本次用 `git archive HEAD` + 覆盖改动模拟；提交后应重跑一次。
+- ~~**真实 `git clone`**：本次用 `git archive HEAD` + 覆盖改动模拟；提交后应重跑一次。~~
+  已在合并后用真实 clone 复验，见 3.6，通过。
 - **wheel 安装**：按第一批拍板不在范围内，仍放 P1。
 - 未改动巡检已冻结的代码路径；`data/graph.json` 的既有未提交改动未被本批处理。
 
-## 6. 复验命令（提交后）
+## 6. 复验命令（2026-12-05 已执行，见 3.6）
 
 ```bash
 git clone https://github.com/Wenyan0315/facta.git /tmp/facta-clean
