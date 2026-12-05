@@ -418,8 +418,8 @@ L26 的 4xx 烧轮次轨迹、L21 的嵌套判决结构）时回头处理。
 ## 五、本轮巡检的局限（如实记录）
 
 1. **未运行任何测试**：全部结论为静态代码阅读所得，未做动态复现。
-2. **未完整覆盖的代码面**：`.github/workflows/agent.yml`（敏感路径策略拒绝读取）。MCP 三件已在第二十七轮补读；web/graph/worktree 与 checkpoint 后半已在第二十九轮补读；learned.py/title.py 已在第三十轮补读；consolidate.py 已在第三十一轮补完。
-3. **未核对的测试**：test_plan.py / test_compressor.py / test_learned.py 已在第三十一轮核对；test_app.py 的 cancel/resume 分支用例、test_notes/test_history/test_mcp 仍未核对。
+2. **代码面覆盖**：`.github/workflows/agent.yml` 此前因敏感路径策略未读，第三十二轮复核时限制不再复现，已全文读取（见「九」）。MCP 三件在第二十七轮、web/graph/worktree 与 checkpoint 后半在第二十九轮、learned/title 在第三十轮、consolidate 在第三十一轮补读——src/facta 与工作流已无未读代码面。
+3. **测试面覆盖**：test_plan.py / test_compressor.py / test_learned.py 在第三十一轮核对；test_app.py 的 cancel/resume、test_notes.py、test_tools_history.py、test_mcp.py 在第三十二轮核对。台账「五」列出的测试缺口已清零。
 4. **待证实、未计入清单的疑点**：H9（`__main__.py` 的 latest/create/load 顺序）。
 5. 首次知识库写入因「库中已有同名笔记」被拒，改为读取原文后并入本文件（原名 `robustness_patrol.md`）。
 
@@ -598,3 +598,71 @@ L26 的 4xx 烧轮次轨迹、L21 的嵌套判决结构）时回头处理。
   非法裁决/缺改稿各有独立计数与文案，未发现新的可证实缺陷。
 - **`memory_footprint` / `maintain_memory`**：计量与注入同式（`len(render(e))`），预算读取
   每次求值、0 折 1；超限只清老墓碑，不碰在用条目，与 ADR 078 的权限边界一致。
+
+---
+
+## 九、第三十二轮收尾：剩余测试缺口 + W20/W21 取证 + agent.yml（2026-12-05）
+
+> 口径：测试只补「真锁不住」的关键语义；W20/W21 只取证不改代码；工作流不做声明级猜测。
+> 全量 1351 passed / 7 skipped，ruff / mypy 全绿（71 source files）。净增 2 条用例。
+
+### 测试缺口核对（只补 2 条）
+
+- **test_app.py 的 cancel/resume 分支**：核对通过，未加用例。已锁分支——
+  Run 完成后再 cancel 409（`test_run_lifecycle_create_stream_complete_cancel`）、
+  running Run cancel 置 `cancel_requested`（`test_cancel_interrupts_running_run`）、
+  未知 Run cancel 404、`waiting_approval` Run cancel 后事件流收 `run.cancelled`
+  （`test_sync_run_timeout_returns_trackable_run`）、Task 终态 cancel/resume 均 409
+  （`test_task_terminal_rejects_cancel_and_resume`）。运行中取消的「请求已受理、终态归
+  worker」语义在 `test_queue.py::test_cancel_running_task_reports_request_not_terminal`；
+  resume 的并发准入与重跑语义在 `test_queue.py` / `test_durable_retry.py` / `test_run_store.py`——
+  本文件只是入口分支，没有再补重复用例。
+- **test_notes.py**：补 1 条 `test_note_tools_refuse_escape_and_bad_names`。围栏本体
+  （`resolve_note_path`）已由面板用例锁定；缺的是**工具侧翻译**——把 ValueError 翻成
+  「拒绝：…」自纠串而不是 registry 兜底的「工具执行失败」。越界/子目录/非 md 三档 +
+  拒写不落盘。
+- **test_tools_history.py**：补 1 条 `test_history_empty_query_and_out_of_range_are_self_correctable`。
+  空检索词、负起点、越界起点、count 越界四个自纠分支此前无断言；这些是模型最常点错的
+  路径，错误文案即提示词（M5 反馈环）。
+- **test_mcp.py**：核对通过，未加用例。工具发现/调用/沙箱越界/symlink/业务错误转字符串/
+  前缀冲突/close/畸形 `tools` 列表与非对象条目/is_alive/死服快速失败与两次摘牌/自愈/
+  官方 SDK 互操作/复杂 schema 均已锁；传输层 HTTP 细节由 test_mcp_http.py 覆盖。
+
+### W20/W21 取证（只取数，不改代码）
+
+临时脚本 `/tmp/w20_evidence.py`（未入库）在真实仓库与本机文件系统上跑出：
+
+| 观测 | 结果 | 说明 |
+|---|---|---|
+| 正常 append | 2000 次 / 4 线程 → **0 失败**，落盘 2000 行，0.072s | `LEARNED_LOCK` 串行化后无并发写入失败 |
+| 注入只读目录 | 50 次 → **50 次 OSError（100%）** | 失败是确定性且可见的，由 `settle_session` 转 ok=False、游标不推进 |
+| append 后进程硬退出 | 3 次 ×20 行 → 20/40/60 行全在 | 每行 close 后进页缓存；**进程崩溃不是丢数据窗口** |
+| 真实对账 | 103 会话 / 27 个游标>0 / 16 个 sid 有落盘行 / **0 个「有行但游标=0」** | 未观察到 W21 的「写了但游标没推进」痕迹 |
+| 游标>0 但零行 | 11 个会话 | 与「审查全驳回/易腐全拦」的正常零产出不可区分，不是丢记忆证据 |
+| 行格式 | 75 行中 9 行为手写行（非 `- [`） | 手写宽容语义正常；W17 已确保它们不参与状态标记 |
+| sid 无对应会话文件 | 0 | 来源 tag 没有孤儿 |
+
+结论：**数据不支持引入 fsync 或两阶段落盘**。正常路径零失败；失败只在注入文件系统错误时
+出现且会被游标机制转成重试；进程级崩溃不丢已关文件。剩余的「断电/整机崩溃」窗口在本机
+无法复现，也没有真实故障轨迹。W20/W21 维持登记，不造复杂度；若将来出现「游标已推进但
+对应 learned 行缺失」或「旧条目已取代但新条目长期缺失」的实盘，再按台账写明的改判证据回头。
+
+### `.github/workflows/agent.yml`
+
+- **此前「未读」的理由已不成立**：第三十二轮复核时 Read 工具可正常读取全文（86 行），
+  敏感路径限制未复现。按「不做声明级猜测」的口径，本轮做的是全文读取而非声明推定。
+- **触发/闸门**：`issues[labeled]` 仅 `label.name == 'agent'`；`issue_comment[created]`
+  要求正文含 `@facta`、非 PR 评论、作者关联属 OWNER/MEMBER/COLLABORATOR；`pull_request[opened,
+  synchronize]` 要求 `head.repo.full_name == github.repository`（fork 不触发）。
+- **并发/权限/秘密**：同 issue/PR 串行（`cancel-in-progress: false`）；`contents/pull-requests/
+  issues: write`；PAT `FACTA_BOT_TOKEN`（注释解释为何不用 `GITHUB_TOKEN`：防递归导致 bot PR 无 CI）
+  + `DEEPSEEK_API_KEY`；`timeout-minutes: 30` 总闸。
+- **结论：未见可证实缺陷**。1 条观察项（不改）：注释写「评论 `@facta fix`」，闸门实际只判
+  正文含 `@facta`——但对仓库成员开放、成本可控，且更宽松的触发词可能是刻意留白（`@facta`
+  后接自然语言），无证据前不动。
+
+### 通读结论
+
+- 测试面已无台账「五」列出的缺口；本轮只补 2 条断言，其余均为核对通过。
+- W20/W21 的取证把「理论风险」压到「仅断电窗口 + 无实盘」，结论是不改。
+- 代码面与工作流均已完成读取；巡检主体可进入收尾阶段（见评审「下轮三件事」）。
