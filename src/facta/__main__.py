@@ -4,6 +4,7 @@
     python -m facta          # 默认用 deepseek 真模型
     python -m facta mock     # 用 mock 假模型（不花钱、不联网）
     python -m facta echo     # 其他测试模型（只读第一个参数）
+    python -m facta doctor   # 环境自检（不启动对话）
 """
 
 import logging
@@ -38,6 +39,12 @@ def _settle_async(session, sid, ctx) -> threading.Thread:
 
 
 def main() -> None:
+    # 子命令先于 provider 解析：doctor 不是模型名，别让它掉进「未知供应商」分支
+    if len(sys.argv) > 1 and sys.argv[1] == "doctor":
+        from facta.doctor import main as doctor_main
+
+        raise SystemExit(doctor_main())
+
     # CLI 入口：配置 logging——内核库的 logger.info 在此可见（Web 由 server/app.py 配）
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     print(f"Facta v{VERSION}")

@@ -10,27 +10,26 @@
 
 ## 快速开始 / Quick Start
 
-需要 Python 3.11+。以下命令在 macOS 或 Linux 上运行，mock 模式无需 API key。<br>
-Requires Python 3.11+. Run the commands below on macOS or Linux. Mock mode needs no API key.
+需要 Python 3.11+，macOS 或 Linux；mock 模式无需 API key。<br>
+Requires Python 3.11+ on macOS or Linux. Mock mode needs no API key.
 
 ```bash
 git clone https://github.com/Wenyan0315/facta.git
 cd facta
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e ".[web]"
-python -m facta mock
+bash scripts/start.sh --mock
 ```
 
-输入一句话试试，输入 `quit` 退出。要打开 Web 界面，在同一个环境运行下面的命令，然后访问 [本机任务面板](http://127.0.0.1:8000/tasks)。<br>
-Send a message, then type `quit` to exit. For the Web UI, run the command below in the same environment and open the [local task panel](http://127.0.0.1:8000/tasks).
+首次运行会自动创建 `.venv`、安装 `.[web]`、复制 `.env` 模板并做环境自检，然后启动
+<http://127.0.0.1:8000/tasks>。接真实模型：在 `.env` 填 `DEEPSEEK_API_KEY`，再运行
+`bash scripts/start.sh --real`；语义检索还需 `SILICONFLOW_API_KEY` 与 `--with-rag`。<br>
+The first run creates `.venv`, installs `.[web]`, seeds `.env`, runs a self-check, and starts
+<http://127.0.0.1:8000/tasks>. For a real model, fill `DEEPSEEK_API_KEY` in `.env` and run
+`bash scripts/start.sh --real`; semantic retrieval also needs `SILICONFLOW_API_KEY` and `--with-rag`.
 
-```bash
-FACTA_PROVIDER=mock python -m facta.server
-```
-
-mock 可以用来查看界面和测试对话。要委派实际工作，按下方配置真实模型。<br>
-Use mock mode to explore the UI and test chat. Configure a real model below to delegate work.
+- 上手步骤：[docs/getting-started.md](docs/getting-started.md) / Step-by-step guide
+- 全部配置项与数据布局：[docs/configuration.md](docs/configuration.md) / Configuration & data layout
+- 常见故障与自查：[docs/troubleshooting.md](docs/troubleshooting.md) / Troubleshooting
+- 环境自检：`python -m facta doctor` / Environment self-check
 
 ## 委派长任务 / Delegate a Long-Running Task
 
@@ -97,10 +96,14 @@ Providers not listed need no code changes: override defaults directly with `{PRE
 
 ```bash
 python -m pip install -e ".[dev,rag,web]"
-python -m pytest   # 1000+ 用例（实测 1009）/ 1000+ tests (1009 as measured)
+python -m pytest --collect-only -q | tail -n 1   # 当前用例数，以本次输出为准
+python -m pytest
 ruff check src/ evals/ tests/
 mypy
 ```
+
+用例数随代码演进，不在文档里手抄固定数字。<br>
+The test count changes with the code; read it from the command above instead of a hard-coded number.
 
 浏览器冒烟用例另需 Chromium，可用 `python -m playwright install chromium` 安装。<br>
 The browser smoke tests also need Chromium. Install it with `python -m playwright install chromium`.

@@ -1,0 +1,252 @@
+# Facta 故障排查
+
+先跑一遍自检，多数问题会直接指出原因和修复命令：
+
+```bash
+python -m facta doctor
+```
+
+每条按「现象 → 原因 → 命令 → 预期」组织。命令都假设你在仓库根目录。
+
+## 1. 启动时报 `RuntimeError: 缺少 DEEPSEEK_API_KEY`
+
+**现象**
+
+```text
+RuntimeError: 缺少 DEEPSEEK_API_KEY：请先在项目根目录 .env 文件里配置它
+```
+
+**原因**：Web 默认供应商是 `deepseek`，没有 key 时 `assemble` 会诚实报错；
+`python -m facta.server` 本身不会自动退到 mock。
+
+**命令**
+
+```bash
+# 先确认到底缺哪个 key
+python -m facta doctor
+
+# 路线 A：先用 mock 看界面
+bash scripts/start.sh --mock
+
+# 路线 B：填 key 后用真实模型
+cp .env.example .env
+# 编辑 .env，填入 DEEPSEEK_API_KEY=...
+bash scripts/start.sh --real
+```
+
+**预期**：doctor 的 `LLM key` 一项从「失败」变为「通过」；Web 能正常启动。
+
+## 2. 对话正常，但检索明显变差（语义检索静默降级）
+
+**现象**：问知识库里的概念，命中的却是字面相似的无关笔记；界面没有报错。
+
+**原因**：只配了 LLM key，没有配 embedding key 或没装 `[rag]`。检索会降级为词袋，
+只在日志里写一条 `logger.info`，不阻断对话。
+
+**命令**
+
+```bash
+python -m facta doctor
+```
+
+看 `Embedding / RAG` 一项。典型输出：
+
+```text
+[警告] Embedding / RAG：siliconflow：缺 SILICONFLOW_API_KEY → 检索降级为词袋，仅影响检索质量，对话仍可用
+```
+
+**修复**
+
+```dotenv
+SILICONFLOW_API_KEY=sk-...
+```
+
+```bash
+python -m pip install -e ".[rag]"
+bash scripts/start.sh --real --with-rag
+```
+
+**预期**：doctor 显示「语义检索可用」；重启后检索按语义相似度命中。
+
+## 3. 端口 8000 被占用，服务起不来
+
+**现象**
+
+```text
+ERROR: [Errno 48] error while attempting to bind on address ('127.0.0.1', 8000)
+```
+
+**原因**：8000 已被其他进程占用。Facta 只绑 `127.0.0.1`，不会自动换端口。
+
+**命令**
+
+```bash
+# 看谁占了
+lsof -nP -iTCP:8000 -sTCP:LISTEN
+
+# 换端口启动
+bash scripts/start.sh --port 8001
+# 或
+FACTA_SERVER_PORT=8001 python -m facta.server
+```
+
+**预期**：doctor 的 `Web 端口` 一项显示新端口可用；服务在新端口启动。
+
+## 4. 首次启动看起来「卡住」了很久
+
+**现象**：终端停在知识库/图谱同步日志，或 Web 起来后第一次提问很慢。
+
+**原因**：首次真实模型启动会为 `data/notes` 生成 embedding，并抽取知识图谱，
+需要调用模型，可能花几分钟并产生少量费用。之后是增量同步。
+
+**命令**
+
+```bash
+# 先确认模型和 embedding 是否都已就绪
+python -m facta doctor
+
+# 不想等/不想花钱：先用 mock 看界面
+bash scripts/start.sh --mock
+```
+
+**预期**：同步完成后日志出现「知识库同步：新增 N / 删除 N / 不变 N」与图谱同步统计；
+后续启动笔记没改就不再重复花钱。
+
+## 5. 不知道该用 CLI、Web 还是哪个地址
+
+**原因**：项目同时提供 CLI 和 Web，Web 又有对话页与任务页。
+
+**对照**
+
+| 想做的事 | 入口 |
+|---|---|
+| 终端聊天 | `python -m facta mock`（或真实供应商） |
+| 网页聊天 | <http://127.0.0.1:8000/> |
+| 任务面板 | <http://127.0.0.1:8000/tasks> |
+| 笔记 | <http://127.0.0.1:8000/notes> |
+| 记忆 / 图谱 | <http://127.0.0.1:8000/memory>、<http://127.0.0.1:8000/graph> |
+
+**预期**：Web 未启动时浏览器显示连接失败；先运行 `bash scripts/start.sh`。
+
+## 6. 任务状态不动，像是卡死了
+
+**现象**：任务详情的工具调用停在某个写入/终端操作，没有后续。
+
+**原因**：可能正在等待审批。
+
+- 带 `write` 授权的技能，第一次文件或笔记写入会等待任务级授权；
+- `FACTA_APPROVAL_POLICY=untrusted` 时所有工具都要确认；
+- 终端里的高危命令也会停确认。
+
+**命令**
+
+- Web：打开任务详情或 <http://127.0.0.1:8000/tasks>，处理待审批项。
+- CLI：终端会直接询问；没有确认通道时会按拒绝处理。
+
+**预期**：批准后任务继续；拒绝后模型收到拒绝理由并调整方案。
+
+## 7. 委派任务返回 400 / 422
+
+**现象**
+
+```text
+400 仓库路径不存在 / 不是 Git 仓库 / 分支不存在
+422 未知 skill：'xxx'（可用技能：[...]）
+```
+
+**原因**：任务可绑定 Git 仓库和目标分支，路径或分支不合法会在创建时直接拒绝；
+技能名必须等于 `data/skills/*.md` 的 H1/文件名。
+
+**命令**
+
+```bash
+# 确认路径是 Git 仓库根
+git -C /path/to/repo rev-parse --show-toplevel
+
+# 确认分支存在
+git -C /path/to/repo branch --list
+
+# 列出可用技能（或打开 /api/skills）
+curl -s http://127.0.0.1:8000/api/skills
+```
+
+**预期**：不填项目/仓库也能跑任务；填了就必须是合法 Git 仓库与已存在分支。
+
+## 8. 不知道数据存在哪、不敢删也不敢备份
+
+**原因**：默认数据根在仓库内 `data/`，但会话、向量库、任务、审计等是运行时数据，
+笔记、技能、图谱是资产。
+
+**命令**
+
+```bash
+python -m facta doctor          # 会打印实际数据根
+ls data                         # notes / skills / graph.json 是资产
+```
+
+备份与重置的完整清单见 [configuration.md](configuration.md#4-数据布局)。
+
+**预期**：能分清「可删的运行时目录」与「不可删的语料资产」；`FACTA_DATA_DIR`
+可以把数据整体迁到仓库外。
+
+## 9. 技能或 MCP 配错，服务直接起不来
+
+**现象**
+
+```text
+ValueError: 技能文件缺 H1 标题行：...
+ValueError: 技能名（H1='x'）与文件名 stem（'y'）不一致：...
+ValueError: 未知分节 'xxx'（可用：...）：...
+```
+
+**原因**：技能文件格式严格，坏文件会让装配直接失败（宁可不启动，也不带残缺技能表）。
+MCP 单台失败只警告，不会阻断启动。
+
+**命令**
+
+```bash
+# 技能文件第一行必须是 "# <文件名去掉 .md>"
+head -5 data/skills/*.md
+
+# 用 doctor 确认数据根与技能数量
+python -m facta doctor
+```
+
+**预期**：修好技能文件后服务正常启动；MCP 失败信息出现在启动日志的警告里，
+可用服务器以 Web「MCP」页面为准。
+
+## 10. `pip install` 后和源码运行行为不一样（wheel 安装）
+
+**现象**：wheel 安装后没有演示笔记、技能为空，或静态页面 404。
+
+**原因**：第一批只保证**源码 editable 安装**（`pip install -e .`）可用。
+wheel 安装时数据目录与静态资源的布局不同，已有部分修复，但仍需单独验收。
+
+**命令**
+
+```bash
+# 推荐路径：源码 editable
+python -m pip install -e ".[web]"
+
+# 如果已经是 wheel 安装，先看数据根与技能数量
+python -m facta doctor
+```
+
+**预期**：doctor 能指出空数据根/技能缺失；wheel 的完整验收放在下一批，不在这批承诺。
+
+## 附：Python 版本不对
+
+**现象**：安装依赖失败，或启动时报语法/类型错误。
+
+**原因**：要求 Python 3.11+；CI 验证的是 3.12，3.13+ 未经验证。
+
+**命令**
+
+```bash
+python3 -V
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[web]"
+```
+
+**预期**：`facta doctor` 的 Python 一项显示「通过」。
