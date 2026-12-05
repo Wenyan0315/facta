@@ -217,12 +217,13 @@ python -m facta doctor
 
 ## 10. `pip install` 后和源码运行行为不一样（wheel 安装）
 
-**现象**：wheel 安装后没有演示笔记、技能为空，或静态页面 404。
+**现象**：wheel 安装后数据根里没有笔记、技能为空，或静态页面 404。
 
 **原因**：
 
-- wheel **不自带演示笔记和技能**（避免把用户语料写进 site-packages），默认数据根是
-  `~/.facta/data`；首次启动空数据根是正常状态，日志会显示「知识库/图谱同步跳过」。
+- wheel **自带**随包示例笔记/技能（`facta.demo_data`）；`facta-server` 不会自动灌入，
+  用 `facta demo` 把它们放进独立演示根（默认 `~/.facta/demo`）。正式数据根
+  `~/.facta/data` 首次启动为空是正常状态，日志会显示「知识库/图谱同步跳过」。
 - 静态页面已打进 wheel（`facta/server/static/`）；如果仍 404，多半是装了旧 wheel
   或从源码目录之外启动了错误环境。
 
@@ -258,8 +259,9 @@ python -m facta demo --port 8001
 缺少 Web 依赖：fastapi, uvicorn
 ```
 
-demo 需要 `[web]`。源码安装用 `python -m pip install -e ".[web]"`，wheel 用
-`python -m pip install "facta[web]"`，再重跑 `facta demo`。
+demo 需要 `[web]`。源码安装用 `python -m pip install -e ".[web]"`；wheel 安装用
+`python -m pip install "<你的 wheel 路径>[web]"`（PyPI 上还没有 `facta` 包），再重跑
+`facta demo`。
 
 **想重置演示内容**
 
@@ -280,7 +282,9 @@ python -m facta demo --reset
 
 默认 `~/.facta/demo`。`FACTA_DATA_DIR`、`FACTA_USER_MEMORY`、`MCP_SERVERS` 和
 `FACTA_AGENT_WORKSPACE` 都只在这个演示根内生效，不会碰 `~/.facta/data`、
-`~/.facta/user.md` 或仓库里的个人 MCP 清单。
+`~/.facta/user.md` 或仓库里的个人 MCP 清单。演示子进程也不会使用仓库 `.env` 里的
+联网/路由凭据（`BOCHA_API_KEY`、`TAVILY_API_KEY`、`JEV_API_KEY` 会先被置空），
+所以联网搜索工具不会出现在演示菜单里。
 
 ## 附：Python 版本不对
 

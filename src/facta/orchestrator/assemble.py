@@ -92,6 +92,19 @@ AUDIT_DIR = DATA_ROOT / "audit"                   # S3 审计日志（2026-09-17
 CONSOLIDATE_THRESHOLD = max(1, int(os.environ.get("FACTA_CONSOLIDATE_THRESHOLD", "20")))
 
 
+def rag_mode(provider: str) -> tuple[str, str | None]:
+    """当前检索模式与降级原因（/api/status 与装配共用同一判定）。
+
+    返回 ("semantic" | "bow", 原因|None)。教学组合本来就词袋（不是降级），
+    原因返回 None；真模型缺 key/依赖时 mode="bow" 且带原因——让界面和
+    doctor 一样看得见，而不是只写 logger.info（ER-13）。
+    """
+    if provider in ("mock", "echo", "repeat"):
+        return "bow", None
+    reason = _rag_missing_reason(provider)
+    return ("bow", reason) if reason else ("semantic", None)
+
+
 def _rag_missing_reason(provider: str) -> str | None:
     """语义 RAG 是否需要降级及原因（P1-1 评审修复）：None=不降级。
 
@@ -324,10 +337,10 @@ def assemble(provider: str) -> AppContext:
     #    P1-1 评审修复：真模型不再无条件要求 embedding key——缺 key 或缺
     #    chromadb 时降级词袋 + 内存库（教学组合同款路径）。语义 RAG 是检索
     #    增益，不该挡住主聊天；README「最低只要一个 LLM key」由此兑现。
-    rag_missing = _rag_missing_reason(provider)
+    rag_kind, rag_missing = rag_mode(provider)
     embedder = (
         get_embedder("bow", ledger)
-        if provider in ("mock", "echo", "repeat") or rag_missing
+        if rag_kind == "bow"
         else get_embedder(configured_embed_provider(), ledger)
     )
     if rag_missing:
@@ -356,7 +369,7 @@ def assemble(provider: str) -> AppContext:
     #    只为真正新增/修改的笔记花 embedding 的钱；改过的自动删旧块重建
     #    P1-1 同款：降级路径用内存库（词袋维度与既有 Chroma 的 BGE 集合不兼容，
     #    降级时绝不打开磁盘库——补齐 key/依赖后自动回到增量路径，旧向量仍在）
-    if rag_missing or provider in ("mock", "echo", "repeat"):
+    if rag_kind == "bow":
         kb = KnowledgeBase(embedder)   # 教学组合 / 降级路径：内存库，不碰 Chroma
     else:
         kb = KnowledgeBase(embedder, ChromaVectorStore(VECTOR_DB_DIR))

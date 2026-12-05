@@ -4,13 +4,17 @@ on:
   push:
   pull_request:
 
+# ER-18：默认 token 只读——CI 不需要写仓库
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-22.04   # 072 甲案：与 bot 运行态同版本，bwrap 裸跑可用
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -25,7 +29,7 @@ jobs:
       - name: 安装 chromium（094：test_browser 的三条冒烟在 CI 恒跑）
         run: python -m playwright install --with-deps chromium
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "20"
 
@@ -63,9 +67,9 @@ jobs:
   vscode:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "20"
 

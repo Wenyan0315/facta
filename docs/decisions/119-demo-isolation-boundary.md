@@ -27,6 +27,11 @@ demo 子进程固定四个环境变量，全部指向演示数据根（默认 `~
 （[paths.py](../../src/facta/paths.py) 的 `AGENT_WORKSPACE`，worktree 的
 `default_repo_root()` 每次调用重读 env）。不设该变量时行为与旧版逐字节一致。
 
+补充（2026-12-05 外部评审 ER-06/07）：子进程启动前把 `BOCHA_API_KEY` /
+`TAVILY_API_KEY` / `JEV_API_KEY` 置空（空值不会被 `load_dotenv` 覆盖），联网工具与
+Jev 路由因此不会进演示菜单；交互式技能 Run 省略 `repo_root` 时改走
+`default_repo_root()`，与任务路径同锚，不再硬回落真实 `WORKSPACE_ROOT`。
+
 演示工作区**不做 `git init`**。因此无技能的自由聊天任务会在创建沙箱时落 `blocked`；
 demo 明确只支持技能任务（技能任务不套沙箱）与普通只读对话。这是隔离的代价，
 写进 README/configuration/troubleshooting。

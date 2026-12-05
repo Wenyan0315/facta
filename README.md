@@ -149,8 +149,8 @@ The browser smoke tests also need Chromium. Install it with `python -m playwrigh
 Facta 无需 Agent 框架。编排、记忆、检索、工具和模型接入分层实现，可以独立替换。<br>
 Facta implements orchestration, memory, retrieval, tools, and model access without an agent framework. Each layer can be replaced independently.
 
-完整设计见[架构文档](docs/architecture.md)与 118 份[决策记录](docs/decisions/)。<br>
-See the [architecture guide](docs/architecture.md) and 118 [decision records](docs/decisions/) for the full design.
+完整设计见[架构文档](docs/architecture.md)与 119 份[决策记录](docs/decisions/)。<br>
+See the [architecture guide](docs/architecture.md) and 119 [decision records](docs/decisions/) for the full design.
 
 ## 特性 / Features
 
@@ -172,8 +172,8 @@ See the [architecture guide](docs/architecture.md) and 118 [decision records](do
   A ledger is persisted at tool boundaries; after a kill -9 the process self-heals on restart — recorded results are restored as-is, and side effects with unknown outcomes prompt the model to verify before continuing.
 - **安全收口 / Safety gates**：L0/L1 命令白名单 + L2 确认缝、外部命令三档执行隔离（`FACTA_SANDBOX`：none / workspace-write / container；后端按平台探测 seatbelt 或 bwrap，无可用后端时诚实降级不假装有围栏）× 三档确认策略（`FACTA_APPROVAL_POLICY`：untrusted / on-request / never）、记忆写入围栏、审计 append-only；当前档位与实际后端在 Web 侧栏徽章直接可见。<br>
   L0/L1 command whitelists + an L2 confirmation gate, three-tier sandboxing for external commands (`FACTA_SANDBOX`: none / workspace-write / container; seatbelt or bwrap backend detected per platform, with honest degradation when no backend is available) × three-tier approval policy (`FACTA_APPROVAL_POLICY`: untrusted / on-request / never), a memory-write fence, and append-only audit logs; the configured level and actual backend are visible on the web sidebar badge.
-- **CLI + Web 双壳 + VS Code 宿主 / CLI + Web shells + VS Code host**：FastAPI + SSE 流式（仅绑 127.0.0.1），零构建对话壳 + Preact 七入口（任务 / 记忆 / 知识图谱 / 语料 / MCP 配置 / 方案评审 / 开工 Brief）；VS Code 壳单跳 iframe 复用同一界面，附任务面板命令（`facta.openTasks`）与状态栏只读计数。<br>
-  FastAPI + SSE streaming (bound to 127.0.0.1 only): a zero-build chat shell plus seven Preact entries — tasks / memory / knowledge graph / corpus / MCP config / review / brief. The VS Code host reuses the same UI via a single-hop iframe, adding a task-panel command and read-only status-bar counts.
+- **CLI + Web 双壳 + VS Code 宿主 / CLI + Web shells + VS Code host**：FastAPI + SSE 流式（仅绑 127.0.0.1），零构建对话壳 + Preact 八入口（任务 / 记忆 / 知识图谱 / 语料 / MCP 配置 / 方案评审 / 开工 Brief / 项目）；VS Code 壳单跳 iframe 复用同一界面，附任务面板命令（`facta.openTasks`）与状态栏只读计数。<br>
+  FastAPI + SSE streaming (bound to 127.0.0.1 only): a zero-build chat shell plus eight Preact entries — tasks / memory / knowledge graph / corpus / MCP config / review / brief / projects. The VS Code host reuses the same UI via a single-hop iframe, adding a task-panel command and read-only status-bar counts.
 - **离线评估 / Offline evaluation**：冻结题库 + git archive 副本剥离 + 注入金丝雀 + LLM-as-judge，CI 中与单元测试同跑。<br>
   A frozen scenario bank + git-archive copy isolation + injection canaries + LLM-as-judge, running in CI alongside unit tests.
 
@@ -230,16 +230,19 @@ Honest about current boundaries (M1–M4 ledger; nothing undelivered is claimed 
 src/facta/
 ├── orchestrator/   # 编排层：run_turn 主循环、Agent 对象、依赖装配、崩溃账本 / orchestration: run_turn loop, Agent, DI assembly, crash ledger
 ├── tools/          # 工具层：ToolRegistry + 九族工具 + MCP 客户端 + 沙箱 / tools: ToolRegistry + nine families + MCP client + sandbox
-├── core/           # 地基层：LLM 接口、网关四件套、场景路由、evalkit / core: LLM interface, gateway suite, scenario routing, evalkit
+├── core/           # 地基层：LLM 接口、网关四件套、场景路由 / core: LLM interface, gateway suite, scenario routing
+├── evalkit/        # 评测内核：指标、指纹、归因、judge 解析 / evalkit: metrics, fingerprints, attribution, judge parsing
 ├── knowledge/      # 知识层：RAG 检索、向量库、知识图谱 / knowledge: RAG retrieval, vector store, knowledge graph
 ├── memory/         # 记忆层：会话、压缩、固化三桶、计划板 / memory: sessions, compression, three-bucket consolidation, plan board
 ├── server/         # Web 壳（FastAPI + SSE）与前端静态资源 / web shell (FastAPI + SSE) and frontend static assets
-└── github_bot/     # GitHub bot 壳：非交互 worker、任务提示词 / GitHub bot shell: non-interactive worker, task prompts
+├── github_bot/     # GitHub bot 壳：非交互 worker、任务提示词 / GitHub bot shell: non-interactive worker, task prompts
+├── cli.py / doctor.py / demo.py / demo_data/   # 对外入口：CLI、自检、演示与随包示例数据 / entry points: CLI, doctor, demo, bundled demo data
+├── paths.py / skills.py / projects.py          # 路径真值源、技能表、项目登记 / path source of truth, skills, projects
 evals/              # 离线评估：冻结题库、注入题库、judge / offline evals: frozen scenarios, injection bank, judge
 servers/            # MCP 演示服务器 / MCP demo servers
 vscode/             # VS Code 壳（单跳 iframe + 任务面板命令 + 状态栏计数 + IDE 上下文桥）/ VS Code shell (single-hop iframe, task-panel command, status-bar counts, IDE context bridge)
 tests/              # pytest 测试 / pytest tests
-docs/               # 架构文档与 ADR（118 份）/ architecture docs and ADRs (118)
+docs/               # 架构文档与 ADR（119 份）/ architecture docs and ADRs (119)
 data/               # 语料与运行时数据（notes/learned.example 入库，其余 gitignore）/ corpus & runtime data (notes + learned.example tracked; the rest gitignored)
 ```
 
@@ -271,9 +274,9 @@ On a fresh clone the dev server root has no index page — open a subpage direct
 
 | 文档 / Doc | 内容 / Contents |
 |---|---|
-| [docs/architecture.md](docs/architecture.md) | 系统架构（分层图、118 份 ADR 索引、在册触发信号）/ System architecture (layered diagram, index of 118 ADRs, registered trigger signals) |
+| [docs/architecture.md](docs/architecture.md) | 系统架构（分层图、119 份 ADR 索引、在册触发信号）/ System architecture (layered diagram, index of 119 ADRs, registered trigger signals) |
 | [统一工作入口](docs/product-unified-delegation.md) · [开发 Spec](docs/spec-unified-delegation.md) | 输入框、委派模板、任务详情与兼容契约 / Shared composer, delegation templates, task details, and compatibility |
-| [docs/decisions/](docs/decisions/) | 架构决策记录（ADR 001–118，含否决档案）/ Architecture decision records (ADR 001–118, incl. rejected alternatives) |
+| [docs/decisions/](docs/decisions/) | 架构决策记录（ADR 001–119，含否决档案）/ Architecture decision records (ADR 001–119, incl. rejected alternatives) |
 | [docs/posts/](docs/posts/) | 对外设计文章（先仓库后外发）/ Outward design articles (repo-first) |
 | [docs/manual-test-cases.md](docs/manual-test-cases.md) | 人工测试用例集 / Manual test cases |
 | [docs/github-bot.md](docs/github-bot.md) | facta-bot 接入指南（issue 打 label 自动修、PR 自动审查的 GitHub 接入层配置手册）/ facta-bot integration guide (GitHub entry layer: label an issue to auto-fix, auto-review PRs) |

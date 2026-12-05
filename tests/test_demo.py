@@ -1,5 +1,6 @@
 """P2 `facta demo`：示例语料播种 + 隔离环境 + 错误路径 + 入口/文档/分发冒烟。"""
 
+import io
 import json
 import os
 import socket
@@ -102,6 +103,44 @@ def test_main_exports_isolated_env(tmp_path: Path, monkeypatch) -> None:
     assert Path(env["MCP_SERVERS"]) == data_dir / "mcp_servers.json"
     assert Path(env["FACTA_AGENT_WORKSPACE"]) == data_dir
     assert (data_dir / "mcp_servers.json").is_file()
+    # ER-06：搜索/路由凭据先置空，子进程 load_dotenv 不会把它们从仓库 .env 补回来
+    for key in demo.ISOLATED_ENV_KEYS:
+        assert env[key] == ""
+
+
+def test_main_clears_search_keys_even_when_shell_has_them(tmp_path, monkeypatch):
+    captured: dict = {}
+    _fake_execvpe(monkeypatch, captured)
+    monkeypatch.setenv("BOCHA_API_KEY", "sk-real")
+    monkeypatch.setenv("JEV_API_KEY", "sk-real")
+
+    demo.main(["--data-dir", str(tmp_path / "demo")])
+
+    assert captured["env"]["BOCHA_API_KEY"] == ""
+    assert captured["env"]["JEV_API_KEY"] == ""
+
+
+class _RecordingStdout(io.StringIO):
+    """记录 flush 次数：exec 前的 flush 是横幅不丢的唯一保证（ER-16）。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.flush_calls = 0
+
+    def flush(self) -> None:
+        self.flush_calls += 1
+        super().flush()
+
+
+def test_main_flushes_banner_before_exec(tmp_path, monkeypatch):
+    captured: dict = {}
+    _fake_execvpe(monkeypatch, captured)
+    recorder = _RecordingStdout()
+    monkeypatch.setattr(sys, "stdout", recorder)
+
+    assert demo.main(["--data-dir", str(tmp_path / "demo")]) == 0
+    assert recorder.flush_calls >= 1
+    assert "Facta demo" in recorder.getvalue()
 
 
 def test_main_reset_forwards_force(tmp_path: Path, monkeypatch) -> None:
@@ -181,6 +220,15 @@ def test_doctor_demo_command_follows_install_shape(monkeypatch) -> None:
     assert doctor._demo_command() == "python -m facta demo"
     monkeypatch.setattr(doctor, "IS_SOURCE_INSTALL", False)
     assert doctor._demo_command() == "facta demo"
+
+
+def test_doctor_wheel_install_hint_does_not_reference_pypi(monkeypatch) -> None:
+    """ER-08：PyPI 上没有 facta——wheel 提示只能指向本地 wheel 文件。"""
+    from facta import doctor
+
+    monkeypatch.setattr(doctor, "IS_SOURCE_INSTALL", False)
+    assert '"facta[' not in doctor._install_command("web")
+    assert '"<你的 wheel 路径>[web]"' in doctor._install_command("web")
 
 
 def test_doctor_points_to_demo_when_key_missing(monkeypatch, capsys) -> None:

@@ -31,6 +31,9 @@ DEMO_PACKAGE = "facta.demo_data"
 DEFAULT_DEMO_DIR = Path.home() / ".facta" / "demo"
 # demo 专用空 MCP 清单：不把用户个人 MCP（可能带 key、带真实副作用）带进演示。
 EMPTY_MCP_SERVERS = '{\n  "servers": []\n}\n'
+# ER-06：子进程仍会 load_dotenv() 读到仓库 .env。先置空这些凭据键（空值也算
+# 「已存在」，load_dotenv 默认不覆盖），联网搜索工具与 Jev 路由就不会进演示菜单。
+ISOLATED_ENV_KEYS = ("BOCHA_API_KEY", "TAVILY_API_KEY", "JEV_API_KEY")
 
 
 def _web_deps_missing() -> list[str]:
@@ -112,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     if missing:
         print(f"缺少 Web 依赖：{', '.join(missing)}")
         print('  源码安装：python -m pip install -e ".[web]"')
-        print('  wheel 安装：python -m pip install "facta[web]"')
+        print('  wheel 安装：python -m pip install "<你的 wheel 路径>[web]"')
         return 2
 
     try:
@@ -160,6 +163,10 @@ def main(argv: list[str] | None = None) -> int:
     env["FACTA_USER_MEMORY"] = str(data_dir / "user.md")
     env["MCP_SERVERS"] = str(data_dir / "mcp_servers.json")
     env["FACTA_AGENT_WORKSPACE"] = str(data_dir)
+    for key in ISOLATED_ENV_KEYS:
+        env[key] = ""
+    # exec 换进程不 flush Python 缓冲：stdout 非终端时横幅会整段丢失。
+    sys.stdout.flush()
     # 用 exec 换进程：Ctrl-C 直接交给 uvicorn，父进程不留壳；子进程重新导入
     # paths，FACTA_DATA_DIR / FACTA_AGENT_WORKSPACE 才会在导入期生效。
     os.execvpe(sys.executable, [sys.executable, "-m", "facta.server"], env)

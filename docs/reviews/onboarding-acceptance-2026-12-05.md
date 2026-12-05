@@ -200,8 +200,8 @@ bash scripts/start.sh --real --no-install
 
 ```text
 ruff check src/ evals/ tests/   -> All checks passed!
-mypy                            -> Success: no issues found in 72 source files
-python -m pytest -q             -> 1351 passed, 7 skipped, 2 warnings in 76.69s
+mypy                            -> Success: no issues found in 74 source files
+python -m pytest -q             -> 1373 passed, 7 skipped, 2 warnings in 78.58s
 ```
 
 README 已把「实测 1009」替换为可复现命令：
@@ -210,7 +210,7 @@ README 已把「实测 1009」替换为可复现命令：
 python -m pytest --collect-only -q | tail -n 1
 ```
 
-当前输出：`1358 tests collected in 0.28s`（1358 = 1351 passed + 7 skipped）。
+当前输出：`1380 tests collected in 0.28s`（1380 = 1373 passed + 7 skipped）。
 
 ## 4. 验收中发现并修复的问题
 

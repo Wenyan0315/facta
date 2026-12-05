@@ -237,6 +237,22 @@ def test_chat_mode_ignores_repo_root():
     assert calls["chat"][0][1] is None   # 116：chat 的 repo_root 恒被忽略成 None
 
 
+def test_skill_run_without_repo_root_follows_agent_workspace(tmp_path, monkeypatch):
+    """ER-07：技能 Run 省略 repo_root 时与任务路径同锚——跟随 FACTA_AGENT_WORKSPACE。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setenv("FACTA_AGENT_WORKSPACE", str(workspace))
+    ctx, calls = _make_ctx()
+    client = TestClient(create_app(ctx))
+
+    resp = client.post("/api/runs/sync", json={"text": "材料", "mode": "review"})
+
+    assert resp.status_code == 200
+    _session, name, root = calls["skill"][0]
+    assert name == "review"
+    assert root == workspace.resolve()
+
+
 def test_review_mode_dispatches_skill_agent_with_resolved_repo_root(tmp_path):
     repo = tmp_path / "external"
     repo.mkdir()
