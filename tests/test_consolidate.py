@@ -152,6 +152,28 @@ def test_review_bad_json_stops_before_disk(tmp_path):
     assert not (tmp_path / "learned").exists()
 
 
+def test_corrupt_known_file_does_not_block_consolidation(tmp_path, caplog):
+    """收尾联动失败路径：单个记忆文件坏掉（非 UTF-8）不能让固化每次重试都炸。
+
+    旧实现 _load_known 直接 read_text，坏文件抛 UnicodeDecodeError → 上抛到
+    settle_session → ok=False、游标永不推进——之后每次收尾都撞同一面墙，
+    固化被永久阻断（对话本身不崩，但记忆一条也进不来）。
+    """
+    learned = tmp_path / "learned"
+    learned.mkdir(parents=True)
+    (learned / "constraints.md").write_bytes(b"- [2026-01-01] \xd6\xd0\xce\xc4\n")
+    (learned / "other.md").write_text("- [2026-01-01] 正常对照条目\n", encoding="utf-8")
+    llm = ScriptedLLM([Message(role="assistant", content="[]")])
+
+    with caplog.at_level("WARNING"):
+        report, ok = consolidate(_session(_dialogue()), llm, learned)
+
+    assert ok is True                       # 降级成功，不是可重试失败
+    assert "无条目可沉淀" in report
+    assert "记忆文件读取失败" in caplog.text  # 坏文件留了可排查信号
+    assert "正常对照条目" in llm.calls[0][-1].content   # 好文件照常进对照材料
+
+
 def test_known_entries_are_fed_to_extract_prompt(tmp_path):
     learned = tmp_path / "learned"
     learned.mkdir(parents=True)
@@ -246,6 +268,8 @@ def test_user_scope_dropped_when_unconfigured(tmp_path):
     report, _ = consolidate(session, llm, tmp_path / "learned", user_memory_path=None)
 
     assert "新增 1 条" in report
+    # 未配置位置丢弃是独立原因，不并入「审查驳回」（同一条不许报两次）
+    assert "驳回 0 条" in report
     assert "1 条用户级候选因未配置位置丢弃" in report
     assert (tmp_path / "learned" / "constraints.md").exists()
     for md in (tmp_path / "learned").glob("*.md"):
@@ -703,6 +727,59 @@ def test_expire_perishable_marks_existing(tmp_path):
     assert "循环体在 loop.py" in raw
     assert "1 条在用条目已过期" in report
     assert [e.content for e in read_learned(learned / "other.md")] == ["循环体在 loop.py"]
+
+
+def test_parse_int_list_only_accepts_explicit_array():
+    """序号只认显式整数数组：散文里的数字不是声明（宁漏勿误删）。
+
+    旧实现扫全文数字——模型回「共 2 条，无需取代」会被读成 [2]，把一条无关的
+    旧记忆打成 [被取代]（不可逆污染）。"""
+    from facta.memory.consolidate import _parse_int_list
+
+    assert _parse_int_list("[1, 3]") == [1, 3]
+    assert _parse_int_list("```json\n[0]\n```") == [0]
+    assert _parse_int_list("结果：[2]。") == [2]          # 数组两侧的散文可容忍
+    assert _parse_int_list("共 2 条，无需取代") == []      # 散文数字不是裁决
+    assert _parse_int_list("没有取代") == []
+    assert _parse_int_list("[1, \"2\"]") == [1]           # 非整数元素不采信
+
+
+def test_expire_skips_unparseable_lines(tmp_path):
+    """坏行（date=None）挂不上状态 tag：不能「报已过期、文件一字未动」，
+    更不能每轮固化重复报同一条。"""
+    learned = tmp_path / "learned"
+    learned.mkdir(parents=True)
+    (learned / "other.md").write_text("手写参考：见 loop.py 第 113 行\n", encoding="utf-8")
+    entries = json.dumps([{"category": "other", "content": "稳定条目"}], ensure_ascii=False)
+    llm = ScriptedLLM([Message(role="assistant", content=entries)] * 2)
+
+    report, _ = consolidate(_session(_dialogue()), llm, learned)
+
+    raw = (learned / "other.md").read_text(encoding="utf-8")
+    assert "已过期" not in report
+    assert "[已过期" not in raw
+    assert raw.splitlines()[0] == "手写参考：见 loop.py 第 113 行"   # 坏行原样保留
+
+
+def test_supersede_skips_unparseable_lines(tmp_path):
+    """同上：坏行进不了「可标记池」——不给模型选、也不计假账、不白烧调用。"""
+    learned = tmp_path / "learned"
+    learned.mkdir(parents=True)
+    (learned / "decisions.md").write_text("手写裸行：旧决定\n", encoding="utf-8")
+    entries = json.dumps([{"category": "decisions", "content": "新决定"}], ensure_ascii=False)
+    llm = ScriptedLLM([
+        Message(role="assistant", content=entries),
+        Message(role="assistant", content=entries),
+        Message(role="assistant", content="[0]"),
+    ])
+
+    report, _ = consolidate(_session(_dialogue()), llm, learned)
+
+    assert "被取代" not in report
+    assert len(llm.calls) == 2          # 无可标记行 → 不发起第三次（取代）调用
+    raw = (learned / "decisions.md").read_text(encoding="utf-8")
+    assert raw.startswith("手写裸行：旧决定")
+    assert "[被取代" not in raw
 
 
 def test_supersede_marks_old_entry_via_model(tmp_path):

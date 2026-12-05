@@ -402,7 +402,7 @@ L26 的 4xx 烧轮次轨迹、L21 的嵌套判决结构）时回头处理。
 | 模块 | 已读 | 结论 |
 |---|---|---|
 | core | __init__/types/vector_math/audit/gateway/llm/telemetry/jev 全部 8 个源文件 | H1 H2 M1 M2 M3 L1 L2 L3；types.py、vector_math.py、__init__.py 未见问题；tests 未核对 |
-| memory | plan/todos/store/compressor/title/learned 全文（第三十轮补完）+ consolidate 部分 | H8 M4 M5 M6 L4 L5 L6；learned.py/title.py 的完整通读见「七」；consolidate.py 完整通读未完成；test_plan.py / test_compressor.py 未读 |
+| memory | plan/todos/store/compressor/title/learned 全文 + consolidate 全文（第三十一轮补完） | H8 M4 M5 M6 L4 L5 L6 W15–W22；learned.py/title.py 见「七」，consolidate.py 见「八」；test_plan.py / test_compressor.py / test_learned.py 已核对（第三十一轮） |
 | tools 第1部分 | files/sandbox/terminal/plan/spawn 共 5 文件 + memory/plan.py | H6 M7 M8 M9 M12 M13 M14 L7 L8 L9；`_read_file`/`_list_dir`/`_search_code` 主逻辑、白名单五道闸、`format_view`/`plan_scope_check`/`_FORBIDDEN` 等未见可证实问题 |
 | tools 第2部分 | builtin/context/time/registry/todo/notes/history + mcp_client 前半 | M10 M11 L10 L11 L12；history.py（空检索与越界 start 显式返回）未见问题；unknown 工具分发与 todo「不存在」分支均正确 |
 | tools 第3部分 | web.py + graph.py + worktree.py 全文（第二十九轮补完） | 第二十九轮：graph 邻接索引重复（已修）、web 重定向 SSRF / 空 query / 外部响应边界（已修）、worktree 分支删除静默（已修）；其余登记见「六」 |
@@ -418,8 +418,8 @@ L26 的 4xx 烧轮次轨迹、L21 的嵌套判决结构）时回头处理。
 ## 五、本轮巡检的局限（如实记录）
 
 1. **未运行任何测试**：全部结论为静态代码阅读所得，未做动态复现。
-2. **未完整覆盖的代码面**：memory 的 consolidate.py 完整通读、`.github/workflows/agent.yml`（敏感路径策略拒绝读取）。MCP 三件已在第二十七轮补读；web/graph/worktree 与 checkpoint 后半已在第二十九轮补读；learned.py/title.py 已在第三十轮补读。
-3. **未核对的测试**：test_plan.py（45KB）、test_compressor.py、test_learned.py、test_app.py 的 cancel/resume 分支用例、test_notes/test_history/test_mcp。
+2. **未完整覆盖的代码面**：`.github/workflows/agent.yml`（敏感路径策略拒绝读取）。MCP 三件已在第二十七轮补读；web/graph/worktree 与 checkpoint 后半已在第二十九轮补读；learned.py/title.py 已在第三十轮补读；consolidate.py 已在第三十一轮补完。
+3. **未核对的测试**：test_plan.py / test_compressor.py / test_learned.py 已在第三十一轮核对；test_app.py 的 cancel/resume 分支用例、test_notes/test_history/test_mcp 仍未核对。
 4. **待证实、未计入清单的疑点**：H9（`__main__.py` 的 latest/create/load 顺序）。
 5. 首次知识库写入因「库中已有同名笔记」被拒，改为读取原文后并入本文件（原名 `robustness_patrol.md`）。
 
@@ -522,3 +522,79 @@ L26 的 4xx 烧轮次轨迹、L21 的嵌套判决结构）时回头处理。
 - **行号版编辑的负索引**：`update_line`/`delete_line` 用 Python 列表下标，负数不会抛 IndexError；
   但 HTTP 面板自 ADR 089 起只走稳定 id（`update_line_by_id`/`delete_line_by_id`），行号版无生产入口，
   不做改动。
+
+---
+
+## 八、第三十一轮补读：memory/consolidate.py + 三份测试语义核对（2026-12-05）
+
+> 关注点：append 落盘契约、与装配层/计划域的联动失败路径。全量 1349 passed / 7 skipped，
+> ruff / mypy 全绿（71 source files）。净增 6 条用例。
+
+### 已修（可证实缺陷）
+
+- **W15 单个坏记忆文件永久阻断固化**：`consolidate._load_known` 直接 `read_text`，非 UTF-8
+  手改/权限错误抛 UnicodeDecodeError/OSError。固化在 `settle_session` 的旁路里，异常被当成
+  可重试失败（ok=False、游标不推进）——之后每次收尾都撞同一面墙，记忆一条也进不来
+  （与 W12 的读侧同族，但这里是写侧入口）。修：新增 `_read_known_text`，读失败 warning +
+  跳过该文件，其余对照材料照常拼装。用例：
+  `tests/test_consolidate.py::test_corrupt_known_file_does_not_block_consolidation`。
+- **W16 去重序号解析把散文数字当裁决**：`_parse_int_list` 旧实现「剥围栏 + 抓所有数字」，
+  与 docstring 的「非法文本 → 空列表（宁漏勿误删）」相反——模型回「共 2 条，无需取代」
+  会被读成 `[2]`，把一条无关旧记忆打上 `[被取代]`（不可逆污染）。修：只认显式整数数组
+  （容忍围栏与数组两侧散文），其余一律空列表。用例：
+  `test_parse_int_list_only_accepts_explicit_array`。
+- **W17 坏行参与过期/取代产生假账**：`_expire_perishable` 与 `_supersede_duplicates` 会把
+  `read_learned` 带出的手写坏行（date=None）纳入可标记池；而 `_restamp_status` 对坏行原样
+  返回（没日期位置挂不上状态 tag）——结果是「报告已过期/已取代 N 条、文件一字未动」，且
+  每轮固化重复报同一条。修：两条出口都只把规范行（date 非 None）交给规则/模型，坏行不参与
+  计数、不白烧取代调用。用例：`test_expire_skips_unparseable_lines`、
+  `test_supersede_skips_unparseable_lines`。
+- **W18 「驳回」计数与「未配置位置丢弃」双计**：未配置 user_memory_path 时，用户级条目先被
+  过滤出 `entries`、随后单列「另有 N 条…丢弃」，但「驳回」公式仍用过滤后的 `entries`，
+  同一条被报两次（且明明是审查放行的）。修：驳回数扣掉 `dropped_unplaced`，原因分开说不混报。
+  断言补在 `test_user_scope_dropped_when_unconfigured`（`驳回 0 条`）。
+- **W19 计划失败台账写失败会把已归档的收官报成工具失败**：`tools/plan.py::_record_failures`
+  在 `board.finish_plan` 成功（计划已不可逆转档）之后直接 `open("a")` 写台账，OSError 上抛
+  → registry 兜底成「错误：工具执行失败」；模型据此重试 finish_plan 只会撞「没有活跃计划」，
+  真正丢的是这次收官的结论。台账是派生索引（读侧 `_check_history` 对缺席/坏文件同款宽容），
+  修：写失败 warning 不阻断收官。用例：
+  `tests/test_plan.py::test_finish_plan_survives_ledger_write_failure`。
+
+### 登记（理论风险 / 已知限制）
+
+- **W20 append 无 fsync，与游标推进的持久化顺序未保证**：`_append` 用缓冲写追加行，随后
+  `settle_session` 推进 `consolidated_upto` 并原子落盘。正常进程退出由 OS 回写兜住；但断电/
+  整机崩溃窗口内可能「游标已推进、记忆行未落盘」→ 该批记忆永久丢失。全仓写点同款（无 fsync
+  约定），单为此处加 fsync 会把每次收尾变成同步盘写，收益需真实证据。改判所需证据：出现
+  「游标已推进但对应 learned 行缺失」的实盘（如断电后审计对不上），或用户明确要求落盘
+  持久性等级。
+- **W21 取代标记先于本批 append**：`_supersede_duplicates` 先给旧条目打 `[被取代]`，随后
+  `_append` 才写新条目；若 append 抛 OSError，旧条目已退出召回而新内容还没落盘。本次未改
+  顺序（先 append 再取代会让刚写的新行进入 active 池、可能被模型自我取代；拆成「先算后落」
+  要动两次调用/两份快照）。既有兜底：异常 → ok=False、游标不推进，下次收尾重烧同一批可自愈
+  （P2-7「宁可重复」取舍）。改判所需证据：出现「旧条目已被取代但新条目长期缺失」的实盘，
+  或 append 失败率可观测地非零。
+
+### 测试语义核对（只补关键缺口，不为覆盖率造用例）
+
+- **test_plan.py**：已锁状态机、终态锁、in_progress 不可退回、skipped/failed 必带 note、
+  悬空/空总结拒收官、修订需 reason、孤儿事件 fold、序列化 roundtrip、预算扩容、失败台账、
+  召回/x-ray、收官回验六档。缺口两条：**修订强制显式 status**（append 修订的审计契约）与
+  **台账写失败不阻断收官**（W19）——各补 1 条；tools 作用域语义在 test_plan_scope.py 已覆盖。
+- **test_compressor.py**：窗口落 user、孤儿防御、M18 单调性、死区不丢消息、阈值零成本复用、
+  决定节缺失/轨迹丢失 warning、文件清单成败核对、孤儿裁剪均已锁；未发现关键语义缺口，未加用例。
+- **test_learned.py**：解析宽容（坏行/空行/缺文件/非 UTF-8）、原子重写失败保原文件、行号与
+  稳定 id 双协议、tombstone/状态/物理回收、懒迁移幂等、并发删 id 不串行、面板四类端点与
+  乐观锁 409/删后 404 均已锁；未发现关键语义缺口，未加用例。
+- **consolidate 自身**：既有 30+ 条用例覆盖管线五段与各闸门；本批新增 4 条只补上述失败路径。
+
+### 通读结论（未发现可证实问题）
+
+- **`_append` 的落盘形状**：一行一写、`LEARNED_LOCK` 内批量完成；`format_line` 是写读两侧
+  单一真值源，tag 顺序固定（[已验证] 在来源 tag 前），`sid` 空时逐字节回到 053 之前。
+- **装配层联动**：`settle_session` 对 consolidate 的异常统一兜底为 ok=False、游标不推进，
+  不会带崩会话；`_merge` 的「前缀共享才推进」逻辑正确（W15/W21 是其中两条失败路径的收口）。
+- **`_apply_verdicts` 的对账**：keep 取萃取原文、edit 显式留痕、幻觉 id/重复裁决/未裁决/
+  非法裁决/缺改稿各有独立计数与文案，未发现新的可证实缺陷。
+- **`memory_footprint` / `maintain_memory`**：计量与注入同式（`len(render(e))`），预算读取
+  每次求值、0 折 1；超限只清老墓碑，不碰在用条目，与 ADR 078 的权限边界一致。
