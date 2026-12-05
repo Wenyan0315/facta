@@ -402,7 +402,7 @@ L26 的 4xx 烧轮次轨迹、L21 的嵌套判决结构）时回头处理。
 | 模块 | 已读 | 结论 |
 |---|---|---|
 | core | __init__/types/vector_math/audit/gateway/llm/telemetry/jev 全部 8 个源文件 | H1 H2 M1 M2 M3 L1 L2 L3；types.py、vector_math.py、__init__.py 未见问题；tests 未核对 |
-| memory | plan/todos/store/compressor/title/learned 全文 + consolidate 全文（第三十一轮补完） | H8 M4 M5 M6 L4 L5 L6 W15–W22；learned.py/title.py 见「七」，consolidate.py 见「八」；test_plan.py / test_compressor.py / test_learned.py 已核对（第三十一轮） |
+| memory | plan/todos/store/compressor/title/learned 全文 + consolidate 全文（第三十一轮补完） | H8 M4 M5 M6 L4 L5 L6 W15–W21；learned.py/title.py 见「七」，consolidate.py 见「八」；test_plan.py / test_compressor.py / test_learned.py 已核对（第三十一轮） |
 | tools 第1部分 | files/sandbox/terminal/plan/spawn 共 5 文件 + memory/plan.py | H6 M7 M8 M9 M12 M13 M14 L7 L8 L9；`_read_file`/`_list_dir`/`_search_code` 主逻辑、白名单五道闸、`format_view`/`plan_scope_check`/`_FORBIDDEN` 等未见可证实问题 |
 | tools 第2部分 | builtin/context/time/registry/todo/notes/history + mcp_client 前半 | M10 M11 L10 L11 L12；history.py（空检索与越界 start 显式返回）未见问题；unknown 工具分发与 todo「不存在」分支均正确 |
 | tools 第3部分 | web.py + graph.py + worktree.py 全文（第二十九轮补完） | 第二十九轮：graph 邻接索引重复（已修）、web 重定向 SSRF / 空 query / 外部响应边界（已修）、worktree 分支删除静默（已修）；其余登记见「六」 |
@@ -417,10 +417,10 @@ L26 的 4xx 烧轮次轨迹、L21 的嵌套判决结构）时回头处理。
 
 ## 五、本轮巡检的局限（如实记录）
 
-1. **未运行任何测试**：全部结论为静态代码阅读所得，未做动态复现。
+1. **首轮为纯静态阅读**：2026-11-01 首轮结论未运行测试；后续补读与修复轮次均跑了全量 pytest / ruff / mypy，各节已记录当时的通过数。
 2. **代码面覆盖**：`.github/workflows/agent.yml` 此前因敏感路径策略未读，第三十二轮复核时限制不再复现，已全文读取（见「九」）。MCP 三件在第二十七轮、web/graph/worktree 与 checkpoint 后半在第二十九轮、learned/title 在第三十轮、consolidate 在第三十一轮补读——src/facta 与工作流已无未读代码面。
 3. **测试面覆盖**：test_plan.py / test_compressor.py / test_learned.py 在第三十一轮核对；test_app.py 的 cancel/resume、test_notes.py、test_tools_history.py、test_mcp.py 在第三十二轮核对。台账「五」列出的测试缺口已清零。
-4. **待证实、未计入清单的疑点**：H9（`__main__.py` 的 latest/create/load 顺序）。
+4. **待证实、未计入清单的疑点**：无。H9（`__main__.py` 的 latest/create/load 顺序）已于 2026-12-01 结案（不成立）。
 5. 首次知识库写入因「库中已有同名笔记」被拒，改为读取原文后并入本文件（原名 `robustness_patrol.md`）。
 
 ---
@@ -666,3 +666,44 @@ L26 的 4xx 烧轮次轨迹、L21 的嵌套判决结构）时回头处理。
 - 测试面已无台账「五」列出的缺口；本轮只补 2 条断言，其余均为核对通过。
 - W20/W21 的取证把「理论风险」压到「仅断电窗口 + 无实盘」，结论是不改。
 - 代码面与工作流均已完成读取；巡检主体可进入收尾阶段（见评审「下轮三件事」）。
+
+---
+
+## 十、第三十三轮：零条目抽样 + 收口冻结（2026-12-05）
+
+> 巡检到此**冻结**。收口页（一页版）见
+> [docs/reviews/patrol-closeout-2026-12-05.md](reviews/patrol-closeout-2026-12-05.md)：
+> 87 项全量状态、20 项未决登记与再评估条件、W20/W21 可对账口径、冻结后方向。
+> 本批无代码改动、无新增用例；全量 1351 passed / 7 skipped 基线不变。
+
+### 零条目会话抽样（11 → 抽 3，确认不是漏记）
+
+11 个「游标>0 但该 sid 无落盘行」的会话按内容持久性归类后抽 3 个逐条复核：
+
+- **`20261031-134725` 分批统计 .py 文件数量**：结果为「8 个 / 9 个」这类计数，被 ADR 045 易腐禁令
+  明确拦截（「共 N 个/文件」）；且开场召回已注入同类记忆，去重闸也成立 → **正常零产出**。
+- **`20260929-114226` 测试待办增删**：临时待办 #9/#10 的增删与 `/tmp` 清理测试，属瞬时状态
+  （摘要里的「当前未完成 5 条」同样是计数）→ **正常零产出**。
+- **`20260929-114434` RAG/Embedding/向量库笔记**：总结既有笔记、检索向量库、新建
+  《语义检索链路.md》——持久产物已落在笔记里，无项目决定/约束/用户偏好，摘要内容属「已知记忆」
+  → **正常零产出**。
+
+其余 8 个同族（天气/时间闲聊 3、笔记问答 3、能力介绍 1、mock 1），均无「跨会话仍成立且以后
+用得上」的项目事实。结论：**未发现漏记**；零条目是入口三问 + 易腐禁令 + 去重闸的正常结果。
+
+### W20/W21 观测口径（可对账、可 grep，不加运行时代码）
+
+- **W20（报告新增 N>0 但行数未增）**：收尾前后各跑
+  `grep -ho '\[固化:[^]]*\]' data/learned/*.md | sort | uniq -c`，与收尾报告里的「新增 N 条」
+  对账；增量 < N 才命中。**「游标>0 且零行」本身不是证据**（本轮 11 个全是正常零产出）。
+- **W21（有被取代标记但无同日新行）**：
+  `for d in $(grep -ho '\[被取代:[0-9-]*\]' data/learned/*.md | sed 's/.*://;s/]//' | sort -u); do …`
+  检查事件日 D 是否至少有一条同日创建的仍在用行；当前真实资产**尚无 `[被取代]` 事件**（合法空集，
+  循环 0 命中），口径已备好，首次出现取代时即可对账。
+
+### 冻结裁定
+
+- 代码面、测试面、工作流均已覆盖；H/M/L/W 共 87 项中 67 项已修/结案（含 M5 部分修），
+  20 项按「等真实运行证据 / 已声明取舍」登记，均写明再评估条件。
+- 此后不再主动扫代码；出现新运行证据（RSS 归因、MCP 4xx 烧轮次、挂死轨迹、落盘增量对账不合）
+  时按收口页第 2 节的条件恢复巡检。
