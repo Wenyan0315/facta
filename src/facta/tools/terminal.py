@@ -86,6 +86,9 @@ _SHELL_META = frozenset(";&|><`$()\n")
 _SAFE_SYSTEM_DIRS = frozenset({
     "/usr/bin", "/bin", "/usr/sbin", "/sbin",
     "/usr/local/bin", "/opt/homebrew/bin",      # Homebrew
+    # Homebrew 的 bin 是符号链接，realpath 会跳进 Cellar——与上面两个 bin
+    # 同等信任（macOS runner 的 git 走这条，否则所有 git 只读命令都误弹确认）
+    "/usr/local/Cellar", "/opt/homebrew/Cellar",
     str(WORKSPACE_ROOT / ".venv" / "bin"),       # 开发虚拟环境
     # 运行中解释器自己的 bin（ADR 071 语义延伸）：agent 跑在哪个 venv 里，
     # 那个 venv 就是「系统程序的指针」的公认落点——CI 的 setup-python 环境
