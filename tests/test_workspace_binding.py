@@ -133,6 +133,23 @@ def _wait_task(client: TestClient, tid: str, timeout: float = 15.0) -> str:
     return ""
 
 
+def _schedule_until_blocked(client, tid, real_sched, box, timeout: float = 10.0) -> dict:
+    """反复触发调度直到任务落 blocked（生产调度本身也是「入队/终态/tick」多点重试）。
+
+    macOS CI 慢机上出现过单次 `real_sched` 与首个 worker 收口窗口交错、第二个
+    任务仍停在 queued 的偶发：测试不该把「一次调用必须立即起跑」当作不变量。
+    重复调用安全——非 queued 的任务会被调度器跳过，active_workers 防双起。
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        real_sched(*box["args"])
+        d = client.get(f"/api/tasks/{tid}").json()
+        if d["status"] == TASK_BLOCKED:
+            return d
+        time.sleep(0.05)
+    return client.get(f"/api/tasks/{tid}").json()
+
+
 def _make_repo(path: Path, base: str = "base.py") -> Path:
     """现做即弃的真 git 仓（fixture git_repo 的复用版，B5/E2 双仓用）。"""
     path.mkdir(parents=True, exist_ok=True)
@@ -502,15 +519,8 @@ def test_b10_binding_invalid_blocks_and_reports(git_repo, monkeypatch):
     # 靶一：target_branch 被删
     _git(git_repo, "checkout", "-q", "-b", "other")
     _git(git_repo, "branch", "-D", "main")
-    real_sched(*box["args"])   # 手工触发调度（打桩环境下唯一放行的 worker 入口）
-
-    deadline = time.time() + 10
-    while time.time() < deadline:
-        d = client.get(f"/api/tasks/{tid}").json()
-        if d["status"] == TASK_BLOCKED:
-            break
-        time.sleep(0.05)
-    d = client.get(f"/api/tasks/{tid}").json()
+    # 手工触发调度（打桩环境下唯一放行的 worker 入口）；重试见 helper 说明
+    d = _schedule_until_blocked(client, tid, real_sched, box)
     assert d["status"] == TASK_BLOCKED
     assert "绑定失效" in d["blocked_reason"] and "main" in d["blocked_reason"]
     assert d["worktree"] == "" and d["run_ids"] == []   # 不硬跑，不虚构
@@ -521,14 +531,7 @@ def test_b10_binding_invalid_blocks_and_reports(git_repo, monkeypatch):
         "/api/tasks", json={"goal": "干活", "repo_root": str(repo2)}
     ).json()["task_id"]
     shutil.move(str(repo2 / ".git"), str(repo2 / ".git.bak"))
-    real_sched(*box["args"])
-    deadline = time.time() + 10
-    while time.time() < deadline:
-        d2 = client.get(f"/api/tasks/{tid2}").json()
-        if d2["status"] == TASK_BLOCKED:
-            break
-        time.sleep(0.05)
-    d2 = client.get(f"/api/tasks/{tid2}").json()
+    d2 = _schedule_until_blocked(client, tid2, real_sched, box)
     assert d2["status"] == TASK_BLOCKED
     assert "绑定失效" in d2["blocked_reason"] and "Git" in d2["blocked_reason"]
     assert d2["run_ids"] == []
