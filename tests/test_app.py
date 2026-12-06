@@ -1344,3 +1344,239 @@ def test_runs_response_fields_snapshot():
     assert rows
     for row in rows:
         assert set(row) == {"run_id", "session_id", "status", "title", "preview"}
+
+
+# ---------- app.py 覆盖率边界：路由错误分支 / SSE 接线 / 长任务阻塞 ----------
+
+
+def test_skill_endpoints_reject_bad_input(monkeypatch):
+    """技能安装端点的可修正错误统一 400；ZIP 超限 413。"""
+    import facta.server.app as mod
+
+    client = _make_client()
+    monkeypatch.setattr(mod, "MAX_ZIP_BYTES", 10)
+    assert client.post("/api/skills/upload", content=b"x" * 11).status_code == 413
+    assert client.post("/api/skills/upload", content=b"").status_code == 400
+
+    assert client.post("/api/skills/preview", json={"source": {"kind": "zip"}}).status_code == 400
+    assert client.post("/api/skills/preview", json={"source": {"kind": "nope"}}).status_code == 400
+    assert client.post(
+        "/api/skills/preview", json={"source": {"kind": "curated", "id": "nope"}},
+    ).status_code == 400
+    assert client.post(
+        "/api/skills/install", json={"preview_id": "nope", "mode": "enable"},
+    ).status_code == 409
+
+    assert client.post("/api/skills/sk_nope/enable").status_code == 400
+    assert client.post("/api/skills/sk_nope/disable").status_code == 400
+    assert client.delete("/api/skills/sk_nope").status_code == 400
+
+    assert client.post(
+        "/api/skills/sources", json={"id": "nope", "enabled": False},
+    ).status_code == 400
+    assert client.post("/api/skills/sources", json={"label": "x"}).status_code == 400
+    assert client.post(
+        "/api/skills/sources", json={"url": "https://example.com/x", "label": "x"},
+    ).status_code == 400
+    assert client.delete("/api/skills/sources/nope").status_code == 400
+
+
+def test_fw_pages_and_note_errors(monkeypatch, tmp_path):
+    """静态入口页可开；笔记过大 413；未启用向量库时同步 503。"""
+    import facta.server.app as mod
+
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "big.md").write_text("x" * 20, encoding="utf-8")
+    monkeypatch.setattr(mod, "NOTES_DIR", notes)
+    monkeypatch.setattr(mod, "NOTE_MAX_BYTES", 10)
+
+    client = _make_client()
+    for path in ("/tasks", "/skills", "/projects", "/memory", "/graph", "/notes", "/mcp", "/review", "/brief"):
+        resp = client.get(path)
+        assert resp.status_code == 200, path
+        assert "text/html" in resp.headers["content-type"]
+
+    assert client.get("/api/notes/big.md").status_code == 413
+    assert client.post("/api/notes/sync").status_code == 503
+
+
+def test_notes_sync_maps_directory_error_to_503(monkeypatch):
+    """sync_notes 的目录/删除安全阀异常 → 503，不漏成 500。"""
+    import facta.server.app as mod
+
+    ctx = _make_ctx()
+    ctx.kb = object()
+
+    def boom(kb, notes_dir):
+        raise RuntimeError("目录异常")
+
+    monkeypatch.setattr(mod, "sync_notes", boom)
+    resp = TestClient(create_app(ctx)).post("/api/notes/sync")
+    assert resp.status_code == 503
+    assert "目录异常" in resp.json()["detail"]
+
+
+def test_project_endpoint_error_branches(tmp_path, monkeypatch):
+    """项目登记/切换的 409/400/404 分支。"""
+    monkeypatch.setattr("facta.projects.PROJECTS_DIR", tmp_path / "projects")
+    client = _make_client()
+    root = tmp_path / "repo"
+    root.mkdir()
+
+    # 就地式记忆未确认 → 400
+    assert client.post("/api/projects", json={
+        "name": "p", "repo_root": str(root), "memory_mode": "in-repo",
+    }).status_code == 400
+    assert client.post("/api/projects", json={
+        "name": "p", "repo_root": str(root),
+    }).status_code == 201
+    # 重名 → 409
+    assert client.post("/api/projects", json={
+        "name": "p", "repo_root": str(tmp_path),
+    }).status_code == 409
+    assert client.put("/api/projects/nope", json={"memory_mode": "centralized"}).status_code == 404
+    assert client.put("/api/projects/p", json={"memory_mode": "bogus"}).status_code == 400
+
+
+def test_cancel_blocked_task_terminates_immediately():
+    """挂起态取消就地落终态，不悬着等 worker。"""
+    from facta.orchestrator.task import TASK_BLOCKED, TaskStore
+
+    client = _make_client()
+    sid = client.post("/api/sessions").json()["id"]
+    task = TaskStore().create("等待恢复", session_id=sid)
+    task.status = TASK_BLOCKED
+    TaskStore().save(task)
+
+    resp = client.post(f"/api/tasks/{task.task_id}/cancel")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "cancelled"
+    assert client.get(f"/api/tasks/{task.task_id}").json()["status"] == "cancelled"
+
+
+def test_cancel_running_task_requests_active_run_cancel():
+    """running 任务的取消是异步受理：登记 cancel_requested 并叫停在飞 Run。"""
+    from facta.orchestrator.task import TASK_RUNNING, TaskStore
+    from facta.server.run_store import RunStore
+
+    rs = RunStore()
+    client = TestClient(create_app(_make_ctx(), store=rs))
+    sid = client.post("/api/sessions").json()["id"]
+    run = rs.create_if_idle(sid)
+    task = TaskStore().create("在跑", session_id=sid)
+    task.status = TASK_RUNNING
+    TaskStore().save(task)
+    run.task_id = task.task_id
+
+    resp = client.post(f"/api/tasks/{task.task_id}/cancel")
+    assert resp.status_code == 200
+    assert resp.json()["cancel_requested"] is True
+    assert run.cancel_requested is True
+
+
+def test_worktree_settle_error_branches(tmp_path, monkeypatch):
+    """收口端点的状态/动作/无沙箱/元数据冲突/归属冲突五档拒绝。"""
+    import facta.server.app as mod
+    from facta.orchestrator.task import TASK_BLOCKED, TASK_RUNNING, TaskStore
+
+    client = _make_client()
+    ts = TaskStore()
+
+    running = ts.create("在跑")
+    running.status = TASK_RUNNING
+    ts.save(running)
+    assert client.post(
+        f"/api/tasks/{running.task_id}/worktree", json={"action": "merge"},
+    ).status_code == 409
+
+    blocked = ts.create("已阻塞")
+    blocked.status = TASK_BLOCKED
+    ts.save(blocked)
+    assert client.post(
+        f"/api/tasks/{blocked.task_id}/worktree", json={"action": "bogus"},
+    ).status_code == 400
+    assert client.post(
+        f"/api/tasks/{blocked.task_id}/worktree", json={"action": "merge"},
+    ).status_code == 404
+
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    with_wt = ts.create("有沙箱")
+    with_wt.status = TASK_BLOCKED
+    with_wt.worktree = str(wt)
+    ts.save(with_wt)
+
+    monkeypatch.setattr(mod, "_metadata_conflict", lambda task, path: "元数据冲突")
+    assert client.post(
+        f"/api/tasks/{with_wt.task_id}/worktree", json={"action": "merge"},
+    ).status_code == 409
+
+    monkeypatch.setattr(mod, "_metadata_conflict", lambda task, path: "")
+    monkeypatch.setattr(mod, "_sandbox_owned", lambda task, binding, path: "归属冲突")
+    assert client.post(
+        f"/api/tasks/{with_wt.task_id}/worktree", json={"action": "merge"},
+    ).status_code == 409
+
+
+def test_task_worker_blocks_when_installed_skill_unavailable(monkeypatch):
+    """长任务启动前的技能校验失败 → blocked，不落含混 failed。"""
+    import facta.server.app as mod
+
+    monkeypatch.setattr(
+        mod, "_installed_skill_block_reason", lambda ctx, task: "技能已停用",
+    )
+    client = _make_client()
+    created = client.post("/api/tasks", json={"goal": "只读检查"}).json()
+    final = _wait_task(client, created["task_id"])
+    assert final["status"] == "blocked"
+    assert "技能已停用" in final["blocked_reason"]
+
+
+def test_run_events_stream_ends_for_finished_run():
+    """Run SSE：非法 Last-Event-ID 回落到 0，终态 Run 订阅后补发哨兵正常收口。"""
+    from facta.server.run_store import STATUS_COMPLETED, RunStore
+
+    rs = RunStore()
+    run = rs.create_if_idle("sid")
+    run.finish(STATUS_COMPLETED)
+    client = TestClient(create_app(_make_ctx(), store=rs))
+
+    resp = client.get(
+        f"/api/runs/{run.run_id}/events", headers={"Last-Event-ID": "not-a-number"},
+    )
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    assert "run.completed" in resp.text
+
+
+def test_task_events_endpoint_passes_cursor_and_snapshot(monkeypatch):
+    """任务级 SSE 的 HTTP 接线：透传 Last-Event-ID，快照含三块。"""
+    import facta.server.app as mod
+
+    seen = {}
+
+    def fake_stream(bus, cursor, snapshot):
+        seen["cursor"] = cursor
+        seen["snapshot"] = snapshot()
+        yield "event: snapshot\ndata: {}\n\n"
+
+    monkeypatch.setattr(mod, "task_event_stream", fake_stream)
+    client = _make_client()
+    resp = client.get("/api/tasks/events", headers={"Last-Event-ID": "gen:7"})
+    assert resp.status_code == 200
+    assert "event: snapshot" in resp.text
+    assert seen["cursor"] == "gen:7"
+    assert set(seen["snapshot"]) == {"tasks", "runs", "subtask_summaries"}
+
+
+def test_steer_running_run_returns_queued():
+    """steering 成功路径：在飞 Run 受理后 202。"""
+    from facta.server.run_store import RunStore
+
+    rs = RunStore()
+    run = rs.create_if_idle("sid")
+    client = TestClient(create_app(_make_ctx(), store=rs))
+    resp = client.post(f"/api/runs/{run.run_id}/steer", json={"text": "改方向"})
+    assert resp.status_code == 202
+    assert resp.json() == {"status": "queued"}
