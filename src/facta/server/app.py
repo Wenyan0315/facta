@@ -31,7 +31,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -129,6 +129,15 @@ from facta.server.run_store import (
     TaskBus,
 )
 from facta.server.sse import encode_heartbeat, encode_sse
+from facta.skill_install import (
+    MAX_ZIP_BYTES,
+    InstallError,
+    PreviewConflict,
+    SkillInstallStore,
+    SkillInUse,
+    default_workspace,
+    sample_skill_zip,
+)
 from facta.skills import WRITE_AUTH_GUARD
 from facta.tools import worktree as wt_module
 from facta.tools.context import WorkspaceBinding
@@ -405,6 +414,15 @@ class CreateTaskRequest(BaseModel):
     context: str = ""  # 附带材料只进入执行输入，不进入任务列表的目标字段。
 
 
+class SkillInstallRequest(BaseModel):
+    """Spec D：按预览标识安装；mode ∈ enable | disable_only。"""
+
+    preview_id: str
+    mode: str = "enable"
+
+
+
+
 class SteerRequest(BaseModel):
     """steering 投递的请求体（ADR 115）：给在飞 Run 纠偏改向。"""
 
@@ -528,9 +546,19 @@ def _agent_for_mode(
     """
     if mode == "chat":
         return ctx.build_agent(session, repo_root)
-    if ctx.build_skill_agent is None:
-        raise RuntimeError(f"技能模式不可用：AppContext 未装配 build_skill_agent（mode={mode}）")
-    return ctx.build_skill_agent(session, mode, repo_root or AGENT_WORKSPACE, authorization)
+    if mode in ctx.skills:
+        if ctx.build_skill_agent is None:
+            raise RuntimeError(f"技能模式不可用：AppContext 未装配 build_skill_agent（mode={mode}）")
+        return ctx.build_skill_agent(session, mode, repo_root or AGENT_WORKSPACE, authorization)
+    # Spec D：第三方安装技能只进入后台任务路径；直接对话 Run / 同步 Run 的
+    # mode 校验仍只认原生技能表（_check_mode），不会走到这里。
+    if ctx.skill_install is not None and ctx.skill_install.is_installed(mode):
+        if ctx.build_installed_skill_agent is None:
+            raise RuntimeError(
+                f"第三方技能不可用：AppContext 未装配 build_installed_skill_agent（mode={mode}）"
+            )
+        return ctx.build_installed_skill_agent(session, mode, repo_root or AGENT_WORKSPACE)
+    raise RuntimeError(f"未知技能模式：{mode!r}")
 
 
 def _drop_leftover_steer(run: Run, task: Task | None) -> None:
@@ -2104,6 +2132,40 @@ def _release_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task_id:
         logger.warning("终态触发调度异常（由巡检兜底）", exc_info=True)
 
 
+def _task_skill_source(entry: dict[str, Any] | None) -> str:
+    """任务历史的来源快照：GitHub 条目带上固定提交短标识。"""
+    if not entry:
+        return ""
+    source = entry.get("source") or {}
+    label = str(source.get("label", ""))
+    commit = str(source.get("commit", ""))
+    return f"{label} @ {commit[:12]}" if commit else label
+
+
+def _installed_skill_block_reason(ctx: AppContext, task: Task) -> str | None:
+    """第三方技能启动前校验（Spec D §2.2）：停用/卸载/版本漂移 → 明确阻塞。
+
+    原生技能（task.skill ∈ ctx.skills）不受影响；空 skill = 主 agent 任务。
+    返回 None 表示可以启动。
+    """
+    if not task.skill or task.skill in ctx.skills:
+        return None
+    store = ctx.skill_install
+    entry = store.get(task.skill) if store is not None else None
+    if entry is None:
+        return "技能已被卸载；可取消任务，或重新安装该技能后恢复"
+    if not entry.get("enabled"):
+        return "技能已停用；启用后可恢复任务，或取消任务"
+    if not entry.get("available"):
+        return "技能文件不可用（安装内容缺失）；重新安装后可恢复任务，或取消任务"
+    if task.skill_version and task.skill_version != entry.get("version"):
+        return (
+            f"技能版本已变化（任务固定 {task.skill_version}，当前 {entry.get('version')}）；"
+            "请重新预览并安装原版本后恢复，或取消任务"
+        )
+    return None
+
+
 def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task) -> None:
     """任务宿主循环（§3）：循环调用既有 _run_worker，逐轮判定续跑/熔断/收尾。
 
@@ -2119,6 +2181,16 @@ def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task)
     # worker 撞上正在丢弃的 worktree → 误落 blocked，恢复请求永远没人消费）。
     with tasks.sched_lock:
         tasks.active_workers.add(task.task_id)
+    # Spec D §2.2：排队/恢复任务在启动前校验原版本与启用状态。原生技能不在
+    # 安装表里，跳过；第三方技能被停用/卸载/漂移时明确阻塞，给用户恢复或取消
+    # 的路径，而不是让 worker 拿不到 agent 后落一个含混的 failed。
+    block_reason = _installed_skill_block_reason(ctx, task)
+    if block_reason:
+        task.status = TASK_BLOCKED
+        task.blocked_reason = block_reason
+        tasks.save(task)
+        _release_worker(ctx, store, tasks, task.task_id)
+        return
     threading.Thread(target=_fuse_guard, args=(ctx, store, tasks, task), daemon=True).start()
     approvals = _approval_store_for(tasks)   # P1 审批仓（同落盘根单例，端点同源）
     text = task.next_text
@@ -2235,6 +2307,17 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     # ——每 app 实例一份，测试天然隔离（ide_ctx 同款理由）。
     # 叫 task_store 不叫 tasks：/tasks 前端页路由函数已占了后者（F811）。
     task_store = TaskStore()
+    # Spec D：第三方技能安装目录/登记表。生产装配由 assemble 传入；最小测试
+    # ctx 未装配时按需 lazy 创建（端点首次使用时才碰盘，普通测试不产生目录）。
+    _install_holder: dict[str, SkillInstallStore | None] = {"store": ctx.skill_install}
+
+    def _skill_install_store() -> SkillInstallStore:
+        store = _install_holder["store"]
+        if store is None:
+            store = SkillInstallStore()
+            _install_holder["store"] = store
+            ctx.skill_install = store
+        return store
     # ---- M5 承诺件 a+b：Run 明细落盘 + 任务级事件总线（推送/续传）----
     # 落盘根随 task_store 走（data/tasks/runs/，挂账口径；测试隔离同一把钥匙）。
     # store 可能是注入的（测试），两缝晚绑定挂上；都在拉起 worker 之前——
@@ -2795,6 +2878,152 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             for spec in sorted(ctx.skills.values(), key=lambda s: s.name)
         ]
 
+    # ---- Spec C/D：技能管理页与任务表单共用的目录/预览/安装端点 ----
+
+    def _skill_error(exc: InstallError) -> HTTPException:
+        """安装域异常 → HTTP：内容冲突 409，其余可修正错误 400。"""
+        if isinstance(exc, SkillInUse):
+            return HTTPException(409, {"message": str(exc), "task_ids": exc.task_ids})
+        if isinstance(exc, PreviewConflict):
+            return HTTPException(409, str(exc))
+        return HTTPException(400, str(exc))
+
+    @app.get("/api/skills/catalog")
+    def skill_catalog():
+        """已安装目录 + 原生技能投影 + 限额/实际工作区（Spec C §2）。
+
+        `GET /api/skills` 的四字段闭集保持不动；本端点给技能管理页与任务
+        表单提供同源的「原生 ∪ 已安装」目录。默认只读元数据，不读正文。
+        """
+        store = _skill_install_store()
+        native = [
+            {
+                "id": spec.name,
+                "kind": "native",
+                "name": spec.name,
+                "authorization": spec.authorization,
+                "budget": spec.max_tool_rounds,
+                "settle": "skip" if spec.skip_settle else "normal",
+                "enabled": True,
+                "available": True,
+            }
+            for spec in sorted(ctx.skills.values(), key=lambda s: s.name)
+        ]
+        installed = [
+            {**entry, "kind": "installed", "authorization": "readonly"}
+            for entry in store.catalog()
+        ]
+        return {
+            "skills": native + installed,
+            "limits": store.limits(),
+            "workspace": str(default_workspace()),
+        }
+
+
+    @app.post("/api/skills/upload")
+    async def upload_skill(request: Request):
+        """ZIP 上传：原始字节（application/zip）进暂存并返回预览快照。
+
+        不用 multipart：避免为一个入口引入 python-multipart 依赖；浏览器
+        `fetch(url, {body: file})` 直接发原始字节。限额拒绝在解包前/中完成，
+        失败包不会留下登记项。
+        """
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > MAX_ZIP_BYTES:
+            raise HTTPException(413, f"ZIP 超过 {MAX_ZIP_BYTES} 字节压缩上限")
+        data = await request.body()
+        if not data:
+            raise HTTPException(400, "上传内容为空")
+        if len(data) > MAX_ZIP_BYTES:
+            raise HTTPException(413, f"ZIP 超过 {MAX_ZIP_BYTES} 字节压缩上限")
+        filename = request.headers.get("x-filename", "upload.zip")
+        try:
+            return _skill_install_store().preview_zip(data, filename=filename)
+        except InstallError as exc:
+            raise _skill_error(exc) from None
+
+
+    @app.post("/api/skills/install")
+    def skill_install(body: SkillInstallRequest):
+        """按预览标识安装（Spec D §2.2）：预览与安装之间内容漂移 → 409。"""
+        try:
+            return _skill_install_store().install(body.preview_id, body.mode)
+        except InstallError as exc:
+            raise _skill_error(exc) from None
+
+    @app.post("/api/skills/{install_id}/enable")
+    def skill_enable(install_id: str):
+        try:
+            return _skill_install_store().set_enabled(install_id, True)
+        except InstallError as exc:
+            raise _skill_error(exc) from None
+
+    @app.post("/api/skills/{install_id}/disable")
+    def skill_disable(install_id: str):
+        try:
+            return _skill_install_store().set_enabled(install_id, False)
+        except InstallError as exc:
+            raise _skill_error(exc) from None
+
+    @app.delete("/api/skills/{install_id}")
+    def skill_uninstall(install_id: str):
+        """卸载：有非终态任务引用时 409 + 任务清单（先结束对应任务）。"""
+        in_use = [
+            task.task_id for task in task_store.list()
+            if task.skill == install_id and task.status not in TASK_TERMINAL
+        ]
+        try:
+            _skill_install_store().delete(install_id, in_use=in_use)
+        except InstallError as exc:
+            raise _skill_error(exc) from None
+        return {"ok": True}
+
+
+    @app.get("/api/skills/sample.zip")
+    def skill_sample_zip():
+        """随包可下载的验证样例（release-checklist）。"""
+        return Response(
+            sample_skill_zip(),
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="release-checklist.zip"'},
+        )
+
+    def _resolve_task_skill(skill: str | None) -> tuple[str, dict[str, Any] | None]:
+        """任务技能解析：原生表 ∪ 已安装目录（Spec D）；返回 (声明档, 安装项)。"""
+        if not skill:
+            return "readonly", None
+        if skill in ctx.skills:
+            return ctx.skills[skill].authorization, None
+        entry = _skill_install_store().get(skill)
+        if entry is None:
+            raise HTTPException(
+                422, f"未知 skill：{skill!r}（可用技能：{sorted(ctx.skills)} 或已安装技能 ID）",
+            )
+        if not entry.get("enabled"):
+            raise HTTPException(422, "该技能已停用，请先在技能页启用")
+        if not entry.get("available"):
+            raise HTTPException(422, "该技能安装内容不可用，请重新安装")
+        return "readonly", entry
+
+    def _resolve_task_authorization(
+        skill: str | None, declared: str, requested: str | None
+    ) -> str:
+        """档位只收严不放宽（ADR 117 §3）：第三方技能声明固定只读。"""
+        if requested is None:
+            return declared
+        if not skill:
+            raise HTTPException(
+                400, "authorization 只作用于技能任务（不绑技能的主 agent 任务维持现状）",
+            )
+        if requested not in ("readonly", "write"):
+            raise HTTPException(422, f"未知 authorization：{requested!r}（readonly/write）")
+        if requested == "write" and declared != "write":
+            raise HTTPException(
+                422,
+                f"不可放宽：技能 {skill!r} 声明档位为 {declared}，请求只能收严（write→readonly）",
+            )
+        return requested
+
     @app.post("/api/tasks", status_code=202)
     def create_task(body: CreateTaskRequest):
         """创建任务并入队（ADR 117 §1）：goal 即首条消息 + kickoff 提示。
@@ -2815,22 +3044,10 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             bound_root, target_branch, baseline = str(binding.repo_root), binding.target_branch, binding.baseline
         else:
             bound_root = target_branch = baseline = ""   # 未选项目：默认工作区（现状语义不变）
-        if body.skill is not None and body.skill != "" and body.skill not in ctx.skills:
-            raise HTTPException(422, f"未知 skill：{body.skill!r}（可用技能：{sorted(ctx.skills)}）")
-        # 档位缺省 = 技能声明（授权真值源唯一：文件是声明，请求只收严不放宽）
-        declared = ctx.skills[body.skill].authorization if body.skill else "readonly"
-        authorization = declared
-        if body.authorization is not None:
-            if not body.skill:
-                raise HTTPException(400, "authorization 只作用于技能任务（不绑技能的主 agent 任务维持现状）")
-            if body.authorization not in ("readonly", "write"):
-                raise HTTPException(422, f"未知 authorization：{body.authorization!r}（readonly/write）")
-            if body.authorization == "write" and declared != "write":
-                raise HTTPException(
-                    422,
-                    f"不可放宽：技能 {body.skill!r} 声明档位为 {declared}，请求只能收严（write→readonly）",
-                )
-            authorization = body.authorization
+        # Spec D：skill 校验从原生技能表扩到「原生 ∪ 已安装目录」；第三方
+        # 技能只允许只读档，停用/不可用的安装不能建新任务。
+        declared, installed_entry = _resolve_task_skill(body.skill)
+        authorization = _resolve_task_authorization(body.skill, declared, body.authorization)
         # R2：验收契约创建即固定（显式给定 = 用户拍板），校验失败拒建不降级
         contract, contract_err = normalize_contract(body.acceptance)
         if contract_err:
@@ -2850,6 +3067,9 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             baseline=baseline,
             skill=body.skill or "",
             authorization=authorization,
+            skill_name=(installed_entry or {}).get("name", ""),
+            skill_source=_task_skill_source(installed_entry),
+            skill_version=(installed_entry or {}).get("version", ""),
             next_text=kickoff,
             acceptance=contract,
             source_session_id=_existing_task_source(body.source_session_id),
@@ -3546,6 +3766,11 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     @app.get("/tasks")
     def tasks():
         return FileResponse(static_dir / "fw" / "tasks.html")
+
+    @app.get("/skills")
+    def skills_page():
+        """技能管理页（Spec C）：上传 ZIP / 精选 / 已安装 / 来源设置。"""
+        return FileResponse(static_dir / "fw" / "skills.html")
 
     @app.get("/projects")
     def projects_page():

@@ -91,6 +91,12 @@ TASKS_DIR = DATA_ROOT / "tasks"
 # 人设/工具/预算/固化策略都住文件里，改词不改码。知识资产，进 git（与 notes 同口径）。
 SKILLS_DIR = DATA_ROOT / "skills"
 
+# Spec D：标准技能包（SKILL.md 目录 / ZIP / GitHub）安装根。刻意独立于
+# SKILLS_DIR（原生）、目标项目与任务工作区——第三方内容只住 Facta 管理的数据根。
+INSTALLED_SKILLS_DIR = DATA_ROOT / "installed_skills"
+# Spec C §六：来源设置（默认来源开关 + 自定义 GitHub 仓库），运行时数据不进 git。
+SKILL_SOURCES_PATH = DATA_ROOT / "skills-sources.json"
+
 # ADR 116（M2）项目登记表：data/projects/projects.json + 每项目一份集中式
 # learned 目录（归属判定的唯一真值源，见 facta/projects.py）。运行时数据，
 # 不进 git（与 tasks/ 同口径；「要进版本控制就切就地式」正是 114 双模式的理由）。

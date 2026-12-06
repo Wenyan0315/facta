@@ -32,9 +32,10 @@ from facta.memory.store import Session
 from facta.orchestrator.agent import Agent, build_default_agent, ensure_persona
 from facta.tools.builtin import register_builtin
 from facta.tools.context import ToolContext
-from facta.tools.files import register_file_tools
-from facta.tools.registry import ToolRegistry
+from facta.tools.files import _read_file, register_file_tools
+from facta.tools.registry import Tool, ToolRegistry
 from facta.tools.terminal import register_terminal_tools
+from facta.tools.time import register_time_tools
 
 # 技能 registry 的工具全集（唯一真值源）：只读 8 件，见模块头。
 SKILL_TOOLS = frozenset({
@@ -50,6 +51,17 @@ SKILL_TOOLS = frozenset({
 
 # ADR 117 §3：write 档扩池三件（写两件 + 终端一件）。
 SKILL_WRITE_TOOLS = frozenset({"write_file", "write_note", "run_command"})
+
+# Spec D §2.1 第三方技能首版池：目标项目只读 + 独立的技能资源读取。
+# 刻意剔除笔记/记忆族（list_notes/read_notes/search_notes/search_and_summarize）；
+# 写、终端、联网、MCP 一概不注册。`allowed-tools` 的外部声明不授予权限。
+SKILL_THIRD_PARTY_TOOLS = frozenset({
+    "get_current_time",
+    "read_file",
+    "search_code",
+    "list_dir",
+    "read_skill_resource",
+})
 
 # 授权档位值（## authorization 节的合法取值）
 AUTH_READONLY = "readonly"
@@ -208,6 +220,68 @@ def build_skill_registry(
         reg.unregister("write_note")
         reg.unregister("write_file")
     return reg
+
+
+def build_third_party_skill_registry(
+    mother_ctx: ToolContext,
+    audit: AuditLog,
+    repo_root: Path,
+    skill_root: Path,
+) -> ToolRegistry:
+    """第三方技能 registry（Spec D §2.1）：目标项目只读 + 独立技能资源读取。
+
+    与原生 readonly 档分开建池，而不是在 `SKILL_TOOLS` 上做减法：
+    原生档是 ADR 117 §3 的裁定面（恰 8 件），在它上面开口子会让原生技能
+    权限面跟着漂。这里只注册：时间、文件只读三件（read_file/search_code/
+    list_dir，锚 repo_root）、以及锚 skill_root 的 read_skill_resource。
+    不注册笔记/记忆、写、终端、联网、MCP；末尾按白名单再收一次，防止
+    文件族将来新增工具时静默混入。
+    """
+    reg = ToolRegistry(audit=audit)
+    rctx = replace(mother_ctx, workspace_root=repo_root, session=None, history=None)
+    register_time_tools(reg)
+    register_file_tools(reg, rctx)
+    reg.unregister("write_file")
+    register_skill_resource_tool(reg, skill_root)
+    for name in list(reg.names()):
+        if name not in SKILL_THIRD_PARTY_TOOLS:
+            reg.unregister(name)
+    return reg
+
+
+def register_skill_resource_tool(registry: ToolRegistry, skill_root: Path) -> None:
+    """注册独立的技能资源读取入口（Spec D §2.1 双读取根）。
+
+    技能包里的 `references/` 等伴随资源与目标项目分属两个读取根：项目资料
+    继续走 repo_root 锚定的 read_file，这里只读 skill_root 内的文件。复用
+    files._read_file 的越界/黑名单/大小防线（resolve 到 root 内），错误回
+    字符串而不是抛异常——模型可自纠路径。
+    """
+
+    def _read_resource(path: str, offset: int = 1, limit: int = 100) -> str:
+        try:
+            return _read_file(path, int(offset), int(limit), root=skill_root)
+        except ValueError as exc:
+            return f"技能资源读取失败：{exc}"
+
+    registry.register(Tool(
+        name="read_skill_resource",
+        description=(
+            "读取当前技能包自带的伴随资源（references/、模板等）。路径相对技能包根目录，"
+            "如 references/checklist.md。读取项目代码/文档请用 read_file（项目工作区根）。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "技能包内相对路径，如 references/checklist.md"},
+                "offset": {"type": "integer", "description": "起始行号（从 1 起），默认 1"},
+                "limit": {"type": "integer", "description": "读取行数，默认 100"},
+            },
+            "required": ["path"],
+        },
+        func=_read_resource,
+        is_readonly=True,
+    ))
 
 
 def build_skill_agent(
