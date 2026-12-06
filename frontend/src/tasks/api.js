@@ -44,6 +44,7 @@ export const fetchTaskWorktree = (taskId) => get(`/api/tasks/${taskId}/worktree`
 export const fetchSubtasks = (taskId) => get(`/api/tasks/${taskId}/subtasks`);
 export const fetchSubtaskSummaries = () => get("/api/subtask-summaries");
 export const fetchProjects = async () => (await get("/api/projects")).projects;
+export const fetchSkillCatalog = () => get("/api/skills/catalog");
 
 // ---- 写 ----
 export const cancelTask = (taskId) => post(`/api/tasks/${taskId}/cancel`);

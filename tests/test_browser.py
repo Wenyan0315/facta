@@ -1098,26 +1098,27 @@ def test_review_preset_without_project_previews_readonly_scope(task_server, brow
 
 
 @pytest.mark.parametrize("task_server", ["review"], indirect=True)
-def test_default_workspace_note_readonly_has_no_write_warning(task_server, browser):
-    """ER-01：默认工作区必须明示落点；只读任务只提示，不升级成写风险警示。"""
+def test_default_workspace_note_readonly_has_no_write_warning(task_server, browser, wt_git_repo):
+    """ER-01：默认工作区必须明示实际落点；只读任务只提示，不升级成写风险警示。"""
     base, _repo = task_server
     page = browser.new_page()
     page.goto(f"{base}/?compose=task")
     page.wait_for_function("document.querySelector('#task-preset option[value=\"review\"]')")
-    assert "自身仓库" in page.locator('#task-project option[value="default"]').inner_text()
+    option = page.locator('#task-project option[value="default"]').inner_text()
+    assert wt_git_repo.name in option and "自身仓库" not in option
     page.locator("#task-project").select_option("default")
     page.locator("#task-preset").select_option("review")
     page.wait_for_selector("#task-workspace-warning:not([hidden])")
     warning = page.locator("#task-workspace-warning")
     text = warning.inner_text()
-    assert "Facta 自身仓库" in text and "只读" in text
+    assert wt_git_repo.name in text and "只读" in text
     assert "可写入" not in text
     assert warning.get_attribute("data-risk") == "readonly"
     page.close()
 
 
-def test_default_workspace_note_write_task_warns(task_server, browser):
-    """ER-01：write 档 + 未绑定项目时，界面必须醒目提示会写 Facta 自身仓库。"""
+def test_default_workspace_note_write_task_warns(task_server, browser, wt_git_repo):
+    """ER-01：write 档 + 未绑定项目时，界面必须醒目提示会写实际默认工作区。"""
     base, _repo = task_server
     page = browser.new_page()
     page.goto(f"{base}/?compose=task")
@@ -1127,9 +1128,26 @@ def test_default_workspace_note_write_task_warns(task_server, browser):
     page.wait_for_selector("#task-workspace-warning:not([hidden])")
     warning = page.locator("#task-workspace-warning")
     text = warning.inner_text()
-    assert "Facta 自身仓库" in text
+    assert wt_git_repo.name in text and "自身仓库" not in text
     assert "可写入" in text and "CI 配置" in text
     assert warning.get_attribute("data-risk") == "write"
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review"], indirect=True)
+def test_task_empty_state_suggestion_uses_runtime_skill(task_server, browser):
+    """Spec D/demo 修复：空状态示例来自运行时技能，不再写死不可用模板。"""
+    base, _repo = task_server
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    link = page.locator(".tc-first-task a").first
+    link.wait_for()
+    href = link.get_attribute("href")
+    assert "preset=review" in href and "project=default" in href
+    link.click()
+    page.wait_for_function("document.getElementById('task-preset').value === 'review'")
+    assert page.locator("#task-project").input_value() == "default"
+    assert "只读" in page.locator("#task-scope").inner_text()
     page.close()
 
 

@@ -50,6 +50,7 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
   let projectHint = "";
   let presetHint = "";
   let selectedSkill = "";
+  let defaultWorkspacePath = "";
   const projects = new Map();
   const skills = new Map();
   const presetDrafts = new Map();
@@ -73,14 +74,15 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
     const isBound = Boolean(project.value && project.value !== "default");
     // ER-01 只做「明示」：不改变默认工作区行为，未绑定项目时明确写出落点。
     // 通用任务与 write 档技能都可能写 Facta 自身仓库，给醒目提示；只读任务不吓唬。
-    const defaultWorkspace = project.value === "default";
-    const canWriteFacta = defaultWorkspace && !isReadonly;
-    workspaceWarning.hidden = !defaultWorkspace;
-    if (defaultWorkspace) {
+    const isDefaultWorkspace = project.value === "default";
+    const canWriteFacta = isDefaultWorkspace && !isReadonly;
+    workspaceWarning.hidden = !isDefaultWorkspace;
+    if (isDefaultWorkspace) {
       workspaceWarning.dataset.risk = canWriteFacta ? "write" : "readonly";
+      const location = defaultWorkspacePath || "Facta 默认工作区";
       workspaceWarning.textContent = canWriteFacta
-        ? "未绑定项目：本任务以 Facta 自身仓库为工作区，可写入其源码与 CI 配置。建议先登记项目或填写仓库路径。"
-        : "未绑定项目：本任务以 Facta 自身仓库为工作区。只读任务不会修改它。";
+        ? "未绑定项目：本任务以 " + location + " 为工作区，可写入其源码与 CI 配置。建议先登记项目或填写仓库路径。"
+        : "未绑定项目：本任务以 " + location + " 为工作区。只读任务不会修改它。";
     }
     form.classList.toggle("is-task", isTask);
     fields.hidden = !isTask;
@@ -146,17 +148,22 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
   function applyHints() {
     const errors = [];
     if (projectHint) {
-      const key = "registered:" + projectHint;
-      if (projects.has(key)) {
-        if (project.value !== key) {
-          branch.value = "";
-          if (ideCheckbox) ideCheckbox.checked = false;
-        }
-        project.value = key;
+      if (projectHint === "default") {
+        project.value = "default";
         projectHint = "";
       } else {
-        project.value = "";
-        errors.push("项目「" + projectHint + "」不可用，请选择执行位置。");
+        const key = "registered:" + projectHint;
+        if (projects.has(key)) {
+          if (project.value !== key) {
+            branch.value = "";
+            if (ideCheckbox) ideCheckbox.checked = false;
+          }
+          project.value = key;
+          projectHint = "";
+        } else {
+          project.value = "";
+          errors.push("项目「" + projectHint + "」不可用，请选择执行位置。");
+        }
       }
     }
     if (presetHint) {
@@ -198,6 +205,11 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
     }
     if (catalogResult.status === "fulfilled") {
       const catalog = catalogResult.value;
+      defaultWorkspacePath = catalog.workspace || "";
+      const defaultOption = project.querySelector('option[value="default"]');
+      if (defaultOption && defaultWorkspacePath) {
+        defaultOption.textContent = "Facta 默认工作区（" + defaultWorkspacePath + "）";
+      }
       for (const entry of catalog.skills || []) {
         if (entry.kind !== "installed" || entry.enabled === false || entry.available === false) continue;
         skills.set(entry.id, {
