@@ -55,7 +55,7 @@
           <label for="task-project">项目
             <select id="task-project">
               <option value="">选择执行位置</option>
-              <option value="default">Facta 默认工作区</option>
+              <option value="default">Facta 默认工作区（自身仓库）</option>
               <option value="custom">填写仓库路径…</option>
             </select>
           </label>
@@ -88,6 +88,7 @@
           </div>
           <a class="composer-secondary" href="/projects">管理项目</a>
         </details>
+        <p id="task-workspace-warning" data-testid="task-workspace-warning" hidden></p>
         <p id="task-scope" class="composer-secondary" aria-live="polite"></p>
         <p id="task-error" role="alert" hidden></p>
       </fieldset>
