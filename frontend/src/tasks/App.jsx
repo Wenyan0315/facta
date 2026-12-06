@@ -2,12 +2,22 @@ import { useEffect, useState } from "preact/hooks";
 import {
   fetchProjects,
   fetchRuns,
+  fetchSkillCatalog,
   fetchSubtaskSummaries,
   fetchTasks,
 } from "./api.js";
 import TaskCard from "./TaskCard.jsx";
 
 const FALLBACK_MS = 60000;
+const SKILL_TITLES = {
+  "demo-guide": "演示引导",
+  review: "只读方案评审",
+  "internal-review": "内部评审挑刺",
+  brief: "生成项目 Brief",
+  "demo-note-taker": "演示笔记",
+};
+const SUGGEST_ORDER = ["demo-guide", "review", "internal-review", "brief"];
+const suggestionTitle = (skill) => SKILL_TITLES[skill.name] || skill.name;
 const EMPTY_SUMMARY = {
   total: 0, completed: 0, running: 0, queued: 0,
   failed: 0, interrupted: 0, cancelled: 0, attention: 0, batches: 0,
@@ -36,6 +46,7 @@ export default function App() {
   const [summaries, setSummaries] = useState(null);
   const [project, setProject] = useState(null);
   const [projectError, setProjectError] = useState("");
+  const [skills, setSkills] = useState(null);
   const [error, setError] = useState(null);
   // 筛选写进 URL：刷新、前进后退和分享链接都保持用户主动选择（UED 指导 §8）。
   const [filter, setFilter] = useState(() =>
@@ -78,6 +89,14 @@ export default function App() {
     });
     return () => { alive = false; };
   }, [projectName]);
+
+  useEffect(() => {
+    let alive = true;
+    fetchSkillCatalog()
+      .then((data) => { if (alive) setSkills(data.skills || []); })
+      .catch(() => { if (alive) setSkills([]); });
+    return () => { alive = false; };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -188,6 +207,21 @@ export default function App() {
     if (filter === "done") return task.status === "done";
     return true;
   });
+  // 空状态按运行时可用技能给示例（不再写死可能不存在的模板名）；demo 里
+  // 随包的 demo-guide 会排在首位，普通安装回落 review/internal-review。
+  // 只建议只读技能：未绑定项目时默认工作区可能是 Facta 自身仓库，不拿
+  // 写权限技能引导用户。
+  const enabledSkills = (skills || []).filter(
+    (skill) => skill.enabled !== false && skill.available !== false);
+  const readonlySkills = enabledSkills.filter(
+    (skill) => skill.authorization === "readonly");
+  const suggested = SUGGEST_ORDER
+    .map((name) => readonlySkills.find((skill) => skill.name === name))
+    .find(Boolean) || readonlySkills[0];
+  const suggestionHref = suggested
+    ? `${composeHref}&preset=${encodeURIComponent(suggested.id || suggested.name)}`
+      + (projectName ? "" : "&project=default")
+    : composeHref;
 
   return (
     <div class="tp-page task-center">
@@ -248,9 +282,13 @@ export default function App() {
             <strong>{projectName ? "该项目暂无任务" : "还没有任务"}</strong>
             {!projectError ? (
               <p>
-                <a href={composeHref + "&preset=review"}>从只读方案评审开始</a>
+                {suggested ? (
+                  <a href={suggestionHref}>用「{suggestionTitle(suggested)}」开始一个只读任务</a>
+                ) : (
+                  <a href={composeHref}>创建第一个任务</a>
+                )}
                 {"，或"}
-                <a href={composeHref + "&preset=internal-review"}>让内部评审挑刺</a>
+                <a href={composeHref}>自行填写目标</a>
               </p>
             ) : null}
           </div>
