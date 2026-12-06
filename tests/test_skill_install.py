@@ -6,6 +6,8 @@
 import io
 import json
 import stat
+import tarfile
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -24,6 +26,8 @@ from facta.skill_install import (
     InstallError,
     PreviewConflict,
     SkillInstallStore,
+    _http_get,
+    parse_remote_url,
     parse_skill_dir,
     sample_skill_zip,
 )
@@ -413,6 +417,130 @@ def test_uninstall_with_running_task_conflicts(tmp_path, monkeypatch):
     resp = client.delete(f"/api/skills/{entry['id']}")
     assert resp.status_code == 409
     assert task["task_id"] in resp.json()["detail"]["task_ids"]
+
+
+def test_curated_market_and_sources(tmp_path):
+    store = _store(tmp_path)
+    market = store.market()
+    assert market["external_url"].startswith("https://")
+    assert any(item["verified"] for item in market["curated"])
+    assert store.sources()[0]["id"] == "facta_curated"
+
+    with pytest.raises(InstallError, match="尚未通过"):
+        store.preview_curated("anthropics-pdf")
+
+    preview = store.preview_curated("release-checklist")
+    assert preview["name"] == "release-checklist"
+
+    store.set_source_enabled("facta_curated", False)
+    assert store.market()["curated"] == []
+    with pytest.raises(InstallError, match="精选来源已停用"):
+        store.preview_curated("release-checklist")
+    store.set_source_enabled("facta_curated", True)
+
+    added = store.add_source("https://github.com/acme/skills/tree/main/skill-a")
+    assert store.sources()[-1]["id"] == added["id"]
+    assert store.set_source_enabled(added["id"], False)["enabled"] is False
+    with pytest.raises(InstallError, match="不可删除"):
+        store.delete_source("facta_curated")
+    store.delete_source(added["id"])
+    assert all(item["id"] != added["id"] for item in store.sources())
+
+
+# ---------- V-D8：远程来源 ----------
+
+
+def test_parse_remote_url_variants():
+    assert parse_remote_url("https://github.com/acme/skills/tree/main/skill-a").repo == "acme/skills"
+    assert parse_remote_url("https://github.com/acme/skills/tree/main/skill-a").path == "skill-a"
+    assert parse_remote_url("https://skills.sh/acme/skills/skill-a").repo == "acme/skills"
+    with pytest.raises(InstallError):
+        parse_remote_url("https://example.com/acme/skills")
+    with pytest.raises(InstallError, match="文件链接"):
+        parse_remote_url("https://github.com/acme/skills/blob/main/x/SKILL.md")
+    with pytest.raises(InstallError, match="不合法路径"):
+        parse_remote_url("https://github.com/acme/skills/tree/main/../evil")
+
+
+def _tarball(files: dict[str, str], repo: str, commit: str) -> bytes:
+    buf = io.BytesIO()
+    root = repo.rsplit("/", maxsplit=1)[-1]
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for name, content in files.items():
+            data = content.encode("utf-8")
+            info = tarfile.TarInfo(f"{root}-{commit}/{name}")
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def test_remote_preview_candidates_and_selection(tmp_path, monkeypatch):
+    repo, commit = "acme/skills", "a" * 40
+    tarball = _tarball({
+        "skills/one/SKILL.md": SKILL_MD.replace("release-checklist", "one"),
+        "skills/two/SKILL.md": SKILL_MD.replace("release-checklist", "two"),
+    }, repo, commit)
+    monkeypatch.setattr("facta.skill_install._resolve_commit", lambda r, ref: commit)
+    monkeypatch.setattr("facta.skill_install._http_get", lambda url, limit=0: tarball)
+
+    store = _store(tmp_path)
+    preview = store.preview_remote("https://github.com/acme/skills/tree/main/skills")
+    assert {c["path"] for c in preview["candidates"]} == {"skills/one", "skills/two"}
+
+    selected = store.preview_remote(
+        "https://github.com/acme/skills/tree/main/skills", path="skills/one"
+    )
+    assert selected["name"] == "one"
+    assert selected["source"]["commit"] == commit
+    assert selected["source"]["path"] == "skills/one"
+
+
+def test_remote_preview_rejects_non_remote_host():
+    store = SkillInstallStore(Path(tempfile.mkdtemp()) / "installed", Path(tempfile.mkdtemp()) / "s.json")
+    with pytest.raises(InstallError):
+        store.preview_remote("https://example.com/a/b/tree/main/skill")
+
+
+def test_remote_offline_is_actionable(monkeypatch):
+    """目录服务离线 → 可读的 400 文案，而不是 500。"""
+    def offline(*_args, **_kwargs):
+        raise OSError("network down")
+
+    monkeypatch.setattr("facta.skill_install.urlopen", offline)
+    with pytest.raises(InstallError, match="网络不可用"):
+        _http_get("https://api.github.com/repos/a/b/commits/main")
+
+
+def test_http_market_preview_and_sources(tmp_path):
+    store = _store(tmp_path)
+    client = _client(tmp_path, store)
+
+    market = client.get("/api/skills/market").json()
+    assert market["external_url"] == "https://skills.sh"
+    assert market["limits"]["zip_bytes"] > 0
+    assert any(item["verified"] for item in market["curated"])
+
+    preview = client.post(
+        "/api/skills/preview", json={"source": {"kind": "curated", "id": "release-checklist"}}
+    )
+    assert preview.status_code == 200
+    assert preview.json()["name"] == "release-checklist"
+
+    rejected = client.post(
+        "/api/skills/preview", json={"source": {"kind": "curated", "id": "anthropics-pdf"}}
+    )
+    assert rejected.status_code == 400
+    assert "尚未通过" in rejected.json()["detail"]
+
+    added = client.post(
+        "/api/skills/sources", json={"url": "https://github.com/acme/skills"}
+    ).json()
+    assert any(item["id"] == added["id"] for item in client.get("/api/skills/sources").json()["sources"])
+    assert client.post(
+        "/api/skills/sources", json={"id": added["id"], "enabled": False}
+    ).json()["enabled"] is False
+    assert client.delete(f"/api/skills/sources/{added['id']}").status_code == 200
+    assert client.delete("/api/skills/sources/facta_curated").status_code == 400
 
 
 def test_install_delete_keeps_task_history(tmp_path):
