@@ -27,6 +27,9 @@
 .composer-source details { flex: 0 0 100%; }
 #task-material-text { margin-top: 4px; max-height: 6rem; overflow-y: auto; white-space: pre-wrap; }
 .composer-secondary { color: #596271; margin: 0; font-size: 12px; }
+/* ER-01：默认工作区明示。只读=提示，可写=醒目警示（不改默认行为）。 */
+#task-workspace-warning { margin: 0; padding: 6px 8px; border-left: 3px solid #d48806; border-radius: 4px; color: #7a4b00; background: #fff7e6; font-size: 12px; line-height: 1.5; }
+#task-workspace-warning[data-risk="write"] { border-left-color: var(--danger); color: var(--danger); background: #fff1f0; font-weight: 600; }
 .chat-task-context { padding: 12px 24px 0; font-size: 13px; }
 .chat-task-context a { color: var(--accent); }
 #task-error { color: var(--danger); margin: 0; font-size: 13px; overflow-wrap: anywhere; }

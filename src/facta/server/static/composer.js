@@ -16,6 +16,7 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
   const criterion = find("task-acceptance");
   const limit = find("task-limit");
   const errorEl = find("task-error");
+  const workspaceWarning = find("task-workspace-warning");
   const presets = new Map(Object.entries({
     review: {
       title: "方案评审",
@@ -69,6 +70,17 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
     const isReadonly = Boolean(preset) || authorization === "readonly"
       || (authorization === "write" && limit.checked);
     const isBound = Boolean(project.value && project.value !== "default");
+    // ER-01 只做「明示」：不改变默认工作区行为，未绑定项目时明确写出落点。
+    // 通用任务与 write 档技能都可能写 Facta 自身仓库，给醒目提示；只读任务不吓唬。
+    const defaultWorkspace = project.value === "default";
+    const canWriteFacta = defaultWorkspace && !isReadonly;
+    workspaceWarning.hidden = !defaultWorkspace;
+    if (defaultWorkspace) {
+      workspaceWarning.dataset.risk = canWriteFacta ? "write" : "readonly";
+      workspaceWarning.textContent = canWriteFacta
+        ? "未绑定项目：本任务以 Facta 自身仓库为工作区，可写入其源码与 CI 配置。建议先登记项目或填写仓库路径。"
+        : "未绑定项目：本任务以 Facta 自身仓库为工作区。只读任务不会修改它。";
+    }
     form.classList.toggle("is-task", isTask);
     fields.hidden = !isTask;
     fields.disabled = !isTask || posting;

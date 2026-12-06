@@ -14,7 +14,7 @@
 
 | ID | 级别 | 问题 | 状态 | 证据 / 处置 |
 |---|---|---|---|---|
-| ER-01 | P1 | 未绑定项目的任务默认以 Facta 仓库为工作区，文档与界面未说明 | **搁置** | 用户明确本轮不碰默认工作区策略；现状仍是已知边界，见 `docs/decisions/117`、`docs/decisions/118` |
+| ER-01 | P1 | 未绑定项目的任务默认以 Facta 仓库为工作区，文档与界面未说明 | **部分** | 明示已做：composer 默认工作区文案 + write 档醒目警示，`docs/getting-started.md` 写明落点；测试 `tests/test_browser.py::test_default_workspace_note_*`。行为未改（ADR 117 已裁定，用户口径不推翻） |
 | ER-02 | P2 | pytest 写真实 `data/checkpoints`、`data/recall_xray.jsonl` | **已修复** | PR #143：`tests/conftest.py` autouse 把 checkpoint/x-ray/失败台账/用户记忆指到 `tmp_path`；CI 增加 data 哈希闸 |
 | ER-03 | P2 | 浏览器测试在真实仓库登记 worktree/分支 | **已修复** | PR #143：`FACTA_AGENT_WORKSPACE` 指向 session 级临时 Git 仓；CI 比对 worktree/分支列表 |
 | ER-04 | P2 | `data/approvals.json` 与未跟踪笔记无 ignore/备份说明 | **已修复** | PR #142：`.gitignore` 纳入 `data/approvals.json`；`docs/configuration.md` 补数据表与重置命令 |
@@ -49,7 +49,7 @@
 
 ## 3. 再评估触发条件
 
-- **ER-01 / ER-18 残余**：默认工作区策略一旦拍板（或用例反馈「任务跑错目录」），连同 `data/graph.json` 入库策略一起复评。
+- **ER-01 行为侧 / ER-18 残余**：默认工作区策略一旦拍板（或用例反馈「任务跑错目录」），连同 `data/graph.json` 入库策略一起复评；「明示」与写风险提示已落地，行为本身仍维持 ADR 117 裁定。
 - **ER-11**：进入 2.1.0 发布流程时复评；发布后关闭。
 - **M5-FU-01/02/03/04**：若相关代码重构触及归属校验、候选指纹或审批恢复，先跑对应 R1–R11 回归，再更新本表。
 - **任何标 `已覆盖` 的条目**：只证明有回归测试钉住；真实仓库 + 真实模型试用仍按 `m5-acceptance-report.md` §未覆盖 执行。
