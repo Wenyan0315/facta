@@ -162,3 +162,33 @@ demo 环境额外要求：空状态推荐必须取自运行时可用技能（dem
 
 - 首个卡点与问题单：____
 - 失败处置：超时或卡住时把首个卡点登记为 P1 问题单，修完重跑；不靠补文档绕过。
+
+### 9.1 机器计时（2026-12-06，非真人）
+
+- 口径：**不是上表的真人验收**。自动化脚本在同一台机器上从干净 venv 起跑，按步骤 1–6
+  顺序调用与界面同源的 HTTP 端点；下面的秒数是机器时间，不能替代「未读过文档的真人」。
+- 环境：macOS / Python 3.14.7 / 全新 venv / 本地 wheel `facta-2.0.0` / pip 镜像 /
+  `--no-cache-dir`；`facta demo` 固定 mock provider，不调用真实模型、不产生费用。
+- 计时脚本仅在本机临时目录运行，未入库；读数与命令见对应 PR 描述。
+
+| # | 步骤 | 实际操作 | 用时（秒） | 读数 |
+|---|---|---|---|---|
+| 1 | 干净安装 | `python -m venv` + `pip install "facta-2.0.0-py3-none-any.whl[web]"` | 7.28 | 安装成功，`facta` 可执行 |
+| 2 | 启动服务 | `facta demo --data-dir <tmp> --port <free>`，轮询 `/api/status` 直到 200 | 0.85 | `version=2.0.0`，页面可打开 |
+| 3 | 拿到示例技能 | `GET /api/skills/sample.zip` → `POST /api/skills/upload` | 0.00 | `release-checklist`，`compatible=true` |
+| 4 | 安装并启用 | `POST /api/skills/install`，`mode=enable` | 0.00 | `enabled=true`，版本 `68f9d31dd592` |
+| 5 | 用示例技能建任务 | `POST /api/tasks`，`skill=<install_id>` | 0.00 | 202，任务入队 |
+| 6 | 跑完只读任务 | 轮询 `GET /api/tasks/{id}` 到终态 | 0.11 | `status=done`，`authorization=readonly` |
+| 7 | 只读边界复核 | 任务详情 + `notes/`、`skills/` 内容哈希前后对比 | 0.00 | 工作区文件哈希不变 |
+| 合计 | 步骤 1 → 步骤 6 | | **8.24** | 机器时间，非真人时间 |
+
+结论与限制：
+
+- 机器链路 8.24 秒完成，只说明安装、启动、上传、安装技能、建任务到 `done` 的自动化路径很快；
+  **不能据此宣称 §9 的十分钟真人验收通过**，该表仍保持「未验收」。
+- mock provider 本次没有发起工具调用，因此「实际读取 `references/checklist.md`」没有发生在这次
+  计时里；该路径由 `tests/test_browser.py::test_skills_page_zip_preview_install_and_create_task`
+  与 `tests/test_skill_install.py::test_third_party_registry_is_narrow_and_reads_resources` 证明。
+  本次只读边界证据是「`notes/`、`skills/` 哈希不变」，不是工具调用审计。
+- 首次 pip 下载受网络影响；本轮使用镜像并禁用缓存，换网络环境需重测。
+
