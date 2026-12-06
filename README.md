@@ -82,8 +82,8 @@ The original 2.0 task panel is shown with a scripted model and demo data.
 你也可以从任务面板取消任务。已登记项目的记忆可集中存放，也可存放在项目目录下。从 VS Code 扩展源码构建后，可以用 **Facta: 打开任务面板**命令打开同一界面。<br>
 You can also cancel a task from the panel. Registered projects can keep memory centrally or inside the project directory. With the VS Code extension built from source, open the same panel using the **Facta: 打开任务面板** command.
 
-长任务面板已合入 `main`，源码版本为 `2.0.0`。设计与验收进展见 [ADR 115](docs/decisions/115-m1-controllable-long-tasks.md)、[ADR 116](docs/decisions/116-m2-bounding-and-skills.md)、[ADR 117](docs/decisions/117-m3-multitask-and-authorization.md) 和 [ADR 118](docs/decisions/118-m4-host-and-release.md)。<br>
-The task panel is available on `main`, where the source version is `2.0.0`. The ADRs above track the design and acceptance work.
+长任务面板已合入 `main`，源码版本为 `2.0.0`。设计与验收进展见 [ADR 115](docs/decisions/115-m1-controllable-long-tasks.md)、[ADR 116](docs/decisions/116-m2-bounding-and-skills.md)、[ADR 117](docs/decisions/117-m3-multitask-and-authorization.md) 和 [ADR 118](docs/decisions/118-m4-host-and-release.md)。产品流程（PRD 分界、十分钟首条任务、评审收窄）见 [ADR 120](docs/decisions/120-product-flow-in-dev-loop.md)。<br>
+The task panel is available on `main`, where the source version is `2.0.0`. The product flow (PRD boundary, ten-minute first task, narrower review) is recorded in ADR 120.
 
 ## 接入真实模型 / Configure a Real Model
 
@@ -149,8 +149,8 @@ The browser smoke tests also need Chromium. Install it with `python -m playwrigh
 Facta 无需 Agent 框架。编排、记忆、检索、工具和模型接入分层实现，可以独立替换。<br>
 Facta implements orchestration, memory, retrieval, tools, and model access without an agent framework. Each layer can be replaced independently.
 
-完整设计见[架构文档](docs/architecture.md)与 119 份[决策记录](docs/decisions/)。<br>
-See the [architecture guide](docs/architecture.md) and 119 [decision records](docs/decisions/) for the full design.
+完整设计见[架构文档](docs/architecture.md)与 120 份[决策记录](docs/decisions/)。<br>
+See the [architecture guide](docs/architecture.md) and 120 [decision records](docs/decisions/) for the full design.
 
 ## 特性 / Features
 
@@ -185,8 +185,8 @@ See the [architecture guide](docs/architecture.md) and 119 [decision records](do
   Tasks queue on creation with trigger-based scheduling and a periodic safety net; up to 3 run in parallel, and queued work survives restarts.
 - **技能数据化 / Skills as data**：技能 = Markdown 文件（人设 / 工具池 / 预算 / 授权档位声明），加技能零代码改动，验证失败给出中文理由；[ADR 116](docs/decisions/116-m2-bounding-and-skills.md)。<br>
   A skill is a Markdown file (persona / tool pool / budget / authorization declaration) — adding one needs zero code changes.
-- **内部评审与规划角色 / Internal review & planning roles**：仓库内置两个只读技能——`internal-review` 对内挑刺（产品 / UED / 研发 / 架构多视角，证据优先、逐轮对账），`planner` 排优先级与依赖并单列需拍板项；报告归档 `docs/reviews/`。发起方式见[三方分工](docs/reviews/README.md)。<br>
-  Two read-only built-in skills: `internal-review` critiques the agent from product / UX / engineering / architecture angles with evidence-first findings, and `planner` orders the next batch and isolates decisions that need the user. Reports live in `docs/reviews/`.
+- **内部评审与规划角色 / Internal review & planning roles**：仓库内置两个只读技能——`internal-review` 只审本轮新增产物与对外声明（每条给证据位置与否证条件，已关闭不翻，无证据清单不计轮次），`planner` 排优先级与依赖并单列需拍板项；报告归档 `docs/reviews/`。流程见 [ADR 120](docs/decisions/120-product-flow-in-dev-loop.md) 与[三方分工](docs/reviews/README.md)。<br>
+  Two read-only built-in skills: `internal-review` reviews only this round's new artifacts and public claims, with evidence locations and falsification conditions, and `planner` orders the next batch and isolates decisions that need the user. Reports live in `docs/reviews/`.
 - **授权档位 / Authorization tiers**：readonly / write 两档，技能文件是唯一真值源、请求只能收严；write 档任务级一次性写授权——首写停确认，批准后本任务后续写免停，确认卡明示该语义；[ADR 117](docs/decisions/117-m3-multitask-and-authorization.md)。<br>
   Two tiers (readonly / write); the skill file is the single source of truth and requests may only tighten. Write-tier tasks get one-shot write authorization: first write pauses for approval, then writes proceed; the confirm card says so explicitly.
 - **项目记忆归属双模式 / Project memory ownership**：项目级记忆可集中存放或写入工作仓。在「项目」中切换，写入工作仓须显式同意。 [ADR 116](docs/decisions/116-m2-bounding-and-skills.md)<br>
@@ -242,7 +242,7 @@ evals/              # 离线评估：冻结题库、注入题库、judge / offli
 servers/            # MCP 演示服务器 / MCP demo servers
 vscode/             # VS Code 壳（单跳 iframe + 任务面板命令 + 状态栏计数 + IDE 上下文桥）/ VS Code shell (single-hop iframe, task-panel command, status-bar counts, IDE context bridge)
 tests/              # pytest 测试 / pytest tests
-docs/               # 架构文档与 ADR（119 份）/ architecture docs and ADRs (119)
+docs/               # 架构文档与 ADR（120 份）/ architecture docs and ADRs (120)
 data/               # 语料与运行时数据（notes/learned.example 入库，其余 gitignore）/ corpus & runtime data (notes + learned.example tracked; the rest gitignored)
 ```
 
@@ -274,9 +274,9 @@ On a fresh clone the dev server root has no index page — open a subpage direct
 
 | 文档 / Doc | 内容 / Contents |
 |---|---|
-| [docs/architecture.md](docs/architecture.md) | 系统架构（分层图、119 份 ADR 索引、在册触发信号）/ System architecture (layered diagram, index of 119 ADRs, registered trigger signals) |
+| [docs/architecture.md](docs/architecture.md) | 系统架构（分层图、120 份 ADR 索引、在册触发信号）/ System architecture (layered diagram, index of 120 ADRs, registered trigger signals) |
 | [统一工作入口](docs/product-unified-delegation.md) · [开发 Spec](docs/spec-unified-delegation.md) | 输入框、委派模板、任务详情与兼容契约 / Shared composer, delegation templates, task details, and compatibility |
-| [docs/decisions/](docs/decisions/) | 架构决策记录（ADR 001–119，含否决档案）/ Architecture decision records (ADR 001–119, incl. rejected alternatives) |
+| [docs/decisions/](docs/decisions/) | 架构决策记录（ADR 001–120，含否决档案）/ Architecture decision records (ADR 001–120, incl. rejected alternatives) |
 | [ISSUE_LEDGER.md](ISSUE_LEDGER.md) | 在册问题台账（级别 / 证据 / 状态 / 再评估条件）/ Issue ledger (severity, evidence, status, re-evaluation triggers) |
 | [docs/reviews/](docs/reviews/) | 评审与规划轮次索引及报告 / Review and planning round index |
 | [m5-acceptance-report.md](m5-acceptance-report.md) | M5 验收报告（自动化证据与未覆盖项）/ M5 acceptance report (automated evidence and gaps) |
