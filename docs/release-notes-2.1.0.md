@@ -24,7 +24,7 @@
 | 变化 | 说明 | 证据 |
 |---|---|---|
 | PR 描述闸门 | 新增 `pr-gate` workflow：PR 描述必须含「改了什么 / 为什么改 / 怎么验 / 坏了怎么回滚」四问与 PD/UED/架构师/开发/测试/PMO 六行视角自检，并给出 PRD 引用（纯内部/CI 写「不适用（理由）」） | `scripts/check_pr_body.py`、`.github/workflows/pr-gate.yml`、`tests/test_pr_body_gate.py`（11 passed） |
-| 覆盖率 | 报告口径总覆盖率从基线 89% 抬到 **92.43%**（10103 条语句 / 765 未覆盖）；只加测试，不改生产代码 | PR #158；`coverage run --source=src/facta -m pytest -q` |
+| 覆盖率 | 报告口径总覆盖率从基线 89% 抬到 **92.96%**（10103 条语句 / 711 未覆盖；`server/app.py` 1913 条 / 162 未覆盖，91.53%）；PR #158 先到 92.43%，PR #161 再补路由/SSE/长任务边界；只加测试，不改生产代码 | PR #158、#161；`coverage run --source=src/facta -m pytest -q` |
 
 ## 2. 升级与快速开始
 
@@ -70,7 +70,7 @@ python -m facta demo
 | 1 | 本地 lint | `ruff check src/ evals/ tests/` | `All checks passed!`（2026-12-06，本 worktree） | 有证据 |
 | 2 | 本地类型检查 | `mypy` | `Success: no issues found in 75 source files` | 有证据 |
 | 3 | 文档契约 | `pytest -q tests/test_docs_adr_index.py` | `6 passed in 0.94s` | 有证据 |
-| 4 | 全量测试 + 覆盖率 | `coverage run --source=src/facta -m pytest -q` | 2026-12-06 本 worktree 复跑：`1497 passed, 7 skipped in 104.77s`；总覆盖率 92%（10103 语句 / 766 未覆盖；PR #158 记录为 92.43% / 765） | 有证据 |
+| 4 | 全量测试 + 覆盖率 | `coverage run --source=src/facta -m pytest -q` | 2026-12-06 PR #161 worktree 复跑：`1508 passed, 7 skipped in 110.82s`；总覆盖率 92.96%（10103 语句 / 711 未覆盖；`server/app.py` 1913 / 162 未覆盖，91.53%）；PR #158 记录为 92.43% / 765 | 有证据 |
 | 5 | CI 三平台 | GitHub Actions `CI`：Ubuntu 22.04 py3.11 / py3.12 + macOS py3.12，另含 `vscode` job | `main @ 46c4b39` run `47643301895` success；本发布文档 PR 的 CI 读数见该 PR | 有证据（发布前以候选提交的新 CI run 为准） |
 | 6 | 测试数据卫生 | CI「测试前快照 / 测试数据卫生闸」比对 `data/`、`git status`、worktree/分支基线 | `main @ 46c4b39` CI 同 run 通过 | 有证据 |
 | 7 | wheel 构建与干净安装 | `python -m build --wheel`；全新 venv `pip install "facta-2.0.0-py3-none-any.whl[web]"` | 构建出 `facta-2.0.0-py3-none-any.whl`；干净 venv 安装成功，`facta` 可执行 | 有证据（版本号仍为 2.0.0，发布时需 bump 到 2.1.0） |
