@@ -16,7 +16,7 @@
 | ID | 级别 | 问题（简） | 状态 | 证据位置（当前 main） | 剩余项 |
 |---|---|---|---|---|---|
 | ER-01 | P1 | 未绑定项目时默认以 Facta 仓库为工作区，界面/文档未说明 | **部分** | `composer.js` 默认工作区明示 + write 档警示；`tests/test_browser.py::test_default_workspace_note_*`；`docs/getting-started.md:171` | 默认工作区**行为**未改（ADR 117 裁定）；仅明示落点与写风险 |
-| ER-02 | P2 | pytest 写真实 `data/checkpoints`、`data/recall_xray.jsonl` | **已修复** | `tests/conftest.py:27-54` 隔离 checkpoint/x-ray/失败台账/用户记忆到 `tmp_path`；`.github/workflows/ci.yml:79-134` data/git/worktree 卫生闸 | 无 |
+| ER-02 | P2 | pytest 写真实 `data/checkpoints`、`data/recall_xray.jsonl` | **已修复** | `tests/conftest.py:27-74`：session 级 checkpoint sink + 逐用例隔离 checkpoint/x-ray/失败台账/用户记忆；`.github/workflows/ci.yml:79-134` data/git/worktree 卫生闸 | 无（2026-12-06 mac CI 抓到晚到 worker 写真实 checkpoint，已由 session sink 补强） |
 | ER-03 | P2 | 浏览器测试在真实仓库登记 worktree/分支 | **已修复** | `tests/test_browser.py:147-159` 用 `FACTA_AGENT_WORKSPACE` 指向 session 级临时 Git 仓；CI 比对 worktree/分支基线 | 无 |
 | ER-04 | P2 | `data/approvals.json` 与未跟踪笔记无 ignore/备份说明 | **已修复** | `.gitignore:28`（approvals）、`:44/:48`（笔记与 sidecar）；`docs/configuration.md:162-190` 数据表/重置/资产说明 | 无 |
 | ER-05 | P2 | Web 服务不校验 Host/Origin | **已修复** | `src/facta/server/app.py:2329` 起 Host/Origin/`Sec-Fetch-Site` 中间件；`tests/test_app.py:735-760` 两条守卫用例 | 无 |
@@ -37,7 +37,9 @@
 
 **复核纠偏**：ER-13 原台账写「侧栏徽章展示」与代码不符——`rag_mode` 只进了 `/api/status` 与测试，
 前端没有消费；已按代码改为 **部分**，剩余 UI 徽章。ER-01 原「搁置」改为 **部分**（明示已做、行为未改）。
-ER-18 的 `graph.json` 部分经复核与既有设计冲突，本轮**只登记不动手**。
+ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoints`：单用例级 patch 在 teardown
+后回落到真实目录，已补 session 级 checkpoint sink（`tests/conftest.py:27-74`），并核验全量测试前后
+`data/checkpoints` 文件数不变。ER-18 的 `graph.json` 部分经复核与既有设计冲突，本轮**只登记不动手**。
 
 ## 2. M5 复审 2026-11-29（M5-FU）
 
