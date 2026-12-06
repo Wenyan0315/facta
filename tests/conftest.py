@@ -24,6 +24,29 @@ def _allow_testclient_host(monkeypatch):
     monkeypatch.setenv("FACTA_ALLOWED_HOSTS", "testserver")
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _checkpoint_sink(tmp_path_factory):
+    """ER-02 补强：app 的 Run 账本落到 session 级 tmp。
+
+    单用例级 monkeypatch 在 worker 活过 teardown 时会回落到真实 `CHECKPOINT_DIR`：
+    2026-12-06 macOS CI 的 data 卫生闸就抓到一只晚到的 worker 写
+    `data/checkpoints/<sid>.jsonl`。session 级 sink 在整轮测试期间始终有效；
+    用例级覆盖仍可照常覆盖，teardown 只会恢复到这个 sink。
+    """
+    if "facta.server.app" not in sys.modules:
+        yield
+        return
+    import facta.server.app as app_mod
+
+    sink = tmp_path_factory.mktemp("checkpoints")
+    original = app_mod.ledger_path
+    app_mod.ledger_path = lambda sid: sink / f"{sid}.jsonl"
+    try:
+        yield
+    finally:
+        app_mod.ledger_path = original
+
+
 @pytest.fixture(autouse=True)
 def _isolate_tasks_dir(tmp_path, monkeypatch):
     monkeypatch.setattr("facta.orchestrator.task.TASKS_DIR", tmp_path / "tasks")
