@@ -1,13 +1,19 @@
-"""测试隔离总闸：data/tasks/（含 M5 的 runs/ Run 明细落盘）一律进 tmp_path。
+"""测试隔离总闸：所有运行时落盘目录默认进 tmp_path。
 
 此前只有部分用例文件各自 monkeypatch `facta.orchestrator.task.TASKS_DIR`，
 漏patch的用例会把任务快照/Run 元快照写进仓库真目录（RunLog 让每个 Run
 创建都落盘，泄漏面从「偶尔写任务」扩大到「每跑必写」）。集中在这里：
 autouse + tmp_path，一把钥匙全测生效；个别用例自己的 patch 照旧可覆盖
 （同为 tmp 路径，殊途同归）。
+
+ER-02 补强：checkpoint 账本（每个 Run 一份）、recall x-ray、失败台账与
+用户级记忆此前仍锚真实 DATA_ROOT，跑一次全量测试就往 data/ 写几十个文件。
+同一个 autouse 闸继续兜住；CI 另有「测试前后 data/ 与 git status 不变」的
+卫生闸（.github/workflows/ci.yml）。
 """
 
 import subprocess
+import sys
 
 import pytest
 
@@ -24,6 +30,28 @@ def _isolate_tasks_dir(tmp_path, monkeypatch):
     # R5：durable 子任务现场默认落在 TASKS_DIR/subtasks；同一把钥匙隔离，
     # 避免跑测试时往仓库 data/ 写记录。
     monkeypatch.setattr("facta.orchestrator.subtask.TASKS_DIR", tmp_path / "tasks")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_runtime_dirs(tmp_path, monkeypatch):
+    """ER-02：其余「每跑必写」的运行态文件也进 tmp_path。
+
+    - checkpoint 账本：`app.py` 在 import 期就绑定了 `ledger_path` 函数对象，
+      默认参数里的 `CHECKPOINT_DIR` 已经固化——重指 paths 常量无效，只能换
+      app 模块里的名字。未 import app 的用例没有落盘路径，不必为此拖入依赖。
+    - plan 的 recall x-ray / 失败台账、图谱工具：模块常量在函数体里解析，
+      patch 名字即生效。
+    - 用户级记忆：未显式覆写的用例给一个 tmp 默认值（显式 setenv 的照常覆盖）。
+    """
+    monkeypatch.setenv("FACTA_USER_MEMORY", str(tmp_path / "user.md"))
+    monkeypatch.setattr("facta.tools.plan._XRAY_PATH", tmp_path / "recall_xray.jsonl")
+    monkeypatch.setattr("facta.tools.plan._FAILURES_PATH", tmp_path / "plan_failures.jsonl")
+    monkeypatch.setattr("facta.tools.graph.GRAPH_PATH", tmp_path / "graph.json")
+    if "facta.server.app" in sys.modules:
+        monkeypatch.setattr(
+            "facta.server.app.ledger_path",
+            lambda sid: tmp_path / "checkpoints" / f"{sid}.jsonl",
+        )
 
 
 @pytest.fixture(scope="session")
