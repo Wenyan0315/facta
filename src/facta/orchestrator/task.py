@@ -116,7 +116,12 @@ class Task:
     worktree: str = ""         # git worktree 沙箱路径（chat 任务默认隔离）；
                                # 空=无沙箱/已收口。非空且终态=待显式合并/丢弃
     # ---- ADR 117（M3）----
-    skill: str = ""            # 绑定的技能名；空 = 主 agent（现状全池，档位不作用）
+    skill: str = ""            # 绑定的技能标识；空 = 主 agent（现状全池，档位不作用）
+    # Spec D：第三方安装技能的历史快照（原生技能为空）——卸载后任务历史仍能读出
+    # 「当时用的名称/来源/版本」。版本=内容摘要短标识，任务启动前据此校验漂移。
+    skill_name: str = ""
+    skill_source: str = ""
+    skill_version: str = ""
     authorization: str = "readonly"   # 生效档位（技能声明 ∩ 请求收严；主 agent 任务不消费）
     authorized_write: bool = False    # write 档首写 approve 后置位（TaskStore 落盘，重启不丢）
     next_text: str = ""        # 起跑注入消息（创建=goal+kickoff；resume=用户指令/代打；空=续跑代打）
@@ -197,6 +202,9 @@ def to_dict(task: Task) -> dict:
         # ADR 117：队列/授权三件（skill/authorization 恒报；authorized_write
         # 供验收与排查「首写授权是否已落」）
         "skill": task.skill,
+        "skill_name": task.skill_name,
+        "skill_source": task.skill_source,
+        "skill_version": task.skill_version,
         "authorization": task.authorization,
         "authorized_write": task.authorized_write,
         # P0 工作区绑定三元组 + 产物收口（前端按此呈现合入/收口；空=无绑定存量任务）
@@ -315,6 +323,9 @@ class TaskStore:
         *,
         skill: str = "",
         authorization: str = "readonly",
+        skill_name: str = "",
+        skill_source: str = "",
+        skill_version: str = "",
         next_text: str = "",
         acceptance: dict | None = None,
         source_session_id: str = "",
@@ -332,6 +343,9 @@ class TaskStore:
             updated_at=now,
             skill=skill,
             authorization=authorization,
+            skill_name=skill_name,
+            skill_source=skill_source,
+            skill_version=skill_version,
             next_text=next_text,
             acceptance=acceptance,
             source_session_id=source_session_id,

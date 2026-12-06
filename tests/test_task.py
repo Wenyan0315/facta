@@ -306,6 +306,8 @@ def test_to_dict_shape(tmp_path):
         "artifacts", "billing", "continuations", "started_at", "created_at",
         "updated_at", "cancel_requested", "fuse_fired", "blocked_reason",
         "skill", "authorization", "authorized_write",   # ADR 117 §3/§4（next_text 刻意不外露）
+        # Spec D：第三方安装技能的历史快照（名称/来源/版本；原生技能为空）
+        "skill_name", "skill_source", "skill_version",
         "worktree",   # 线五①：沙箱路径（前端据此给收口动作），有意的契约新增
         # P0 工作区绑定 + 产物收口（S1-1/S1-3 契约新增，空=无绑定存量任务）
         "target_branch", "baseline", "worktree_branch", "candidate",

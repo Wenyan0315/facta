@@ -60,7 +60,14 @@ from facta.paths import (
     user_memory_path,
 )
 from facta.projects import resolve_learned_dir
-from facta.skills import SkillSpec, build_skill_agent, build_skill_registry, load_skills
+from facta.skill_install import SkillInstallStore
+from facta.skills import (
+    SkillSpec,
+    build_skill_agent,
+    build_skill_registry,
+    build_third_party_skill_registry,
+    load_skills,
+)
 from facta.tools.builtin import register_builtin
 from facta.tools.context import ToolContext
 from facta.tools.graph import register_graph_tools
@@ -168,6 +175,10 @@ class AppContext:
     # 默认 None = 未装配（最小测试 ctx），仅技能 mode 消费它；放在尾部是因为
     # dataclass 默认值须排在无默认字段之后。
     build_skill_agent: Callable[[Session, str, Path, str | None], Agent] | None = None
+    # Spec D：第三方技能安装目录/登记表（catalog/预览/安装/任务校验共用）。
+    skill_install: SkillInstallStore | None = None
+    # Spec D §2.1：第三方技能工厂——收窄只读池 + 独立技能资源读取入口。
+    build_installed_skill_agent: Callable[[Session, str, Path], Agent] | None = None
 
 
 # ensure_persona 的实现 116 起住 orchestrator/agent.py（skills.py 要用，不能
@@ -497,6 +508,9 @@ def assemble(provider: str) -> AppContext:
     # 不静默，服务宁可起不来也不带残缺技能表对外。技能热加载不做（重启生效，
     # MCP 面板同款，116 边界）。
     skills = load_skills(SKILLS_DIR)
+    # Spec D：第三方包登记表/安装目录。启动时读盘（坏登记表按空表启动并告警，
+    # 单个外部包异常不拖垮目录）；原生技能表与它完全分开。
+    skill_install = SkillInstallStore()
 
     def build_agent(session: Session, repo_root: Path | None = None) -> Agent:
         """给一个会话造一个专属 agent，并保证它带着人设开工。
@@ -538,6 +552,22 @@ def assemble(provider: str) -> AppContext:
             spec, registry, session, learned_dir=resolve_learned_dir(repo_root, LEARNED_DIR)
         )
 
+    def _installed_skill_agent_factory(session: Session, install_id: str, repo_root: Path) -> Agent:
+        """第三方技能工厂（Spec D §2.1）：收窄只读池 + 技能资源读取。
+
+        正文只在任务启动时从安装目录读入（列表不读正文）；工具池由
+        build_third_party_skill_registry 决定，包内 `allowed-tools` 不参与授权。
+        """
+        entry = skill_install.get(install_id)
+        if entry is None or not entry.get("available"):
+            raise ValueError(f"第三方技能不可用：{install_id}")
+        skill_root = skill_install.path(install_id)
+        spec = skill_install.spec(install_id)
+        registry = build_third_party_skill_registry(mother_ctx, audit, repo_root, skill_root)
+        return build_skill_agent(
+            spec, registry, session, learned_dir=resolve_learned_dir(repo_root, LEARNED_DIR)
+        )
+
     return AppContext(
         provider=provider,
         ledger=ledger,
@@ -554,4 +584,6 @@ def assemble(provider: str) -> AppContext:
         graph=graph,   # S7b：图谱挂上 AppContext——surface 面板端点在 server 层读
         skills=skills,
         build_skill_agent=_skill_agent_factory,
+        skill_install=skill_install,
+        build_installed_skill_agent=_installed_skill_agent_factory,
     )

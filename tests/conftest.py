@@ -70,6 +70,9 @@ def _isolate_runtime_dirs(tmp_path, monkeypatch):
     monkeypatch.setattr("facta.tools.plan._XRAY_PATH", tmp_path / "recall_xray.jsonl")
     monkeypatch.setattr("facta.tools.plan._FAILURES_PATH", tmp_path / "plan_failures.jsonl")
     monkeypatch.setattr("facta.tools.graph.GRAPH_PATH", tmp_path / "graph.json")
+    # Spec D：第三方技能安装目录/来源设置默认也进 tmp——端点首次懒创建时不写仓库 data/。
+    monkeypatch.setattr("facta.skill_install.INSTALLED_SKILLS_DIR", tmp_path / "installed_skills")
+    monkeypatch.setattr("facta.skill_install.SKILL_SOURCES_PATH", tmp_path / "skills-sources.json")
     if "facta.server.app" in sys.modules:
         monkeypatch.setattr(
             "facta.server.app.ledger_path",
