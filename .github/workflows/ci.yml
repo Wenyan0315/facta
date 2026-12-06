@@ -91,10 +91,34 @@ jobs:
                   print(path.as_posix(), hashlib.sha256(path.read_bytes()).hexdigest())
           PY
 
-      - name: 跑全量测试（pipefail 防管道吞退出码——血案教训的自动化防线）
+      - name: 跑全量测试 + 覆盖率（report-only，仅 Linux/py3.12 一份基线）
+        if: runner.os == 'Linux' && matrix.python-version == '3.12'
+        env:
+          COVERAGE_FILE: ${{ runner.temp }}/.coverage
+        run: |
+          python -m coverage run --source=src/facta -m pytest -q
+          python -m coverage report > "$RUNNER_TEMP/coverage.txt"
+          python -m coverage xml -o "$RUNNER_TEMP/coverage.xml"
+          python -m coverage html -d "$RUNNER_TEMP/coverage-html"
+
+      - name: 跑全量测试（其余矩阵格子）
+        if: ${{ !(runner.os == 'Linux' && matrix.python-version == '3.12') }}
         run: |
           set -o pipefail
           python -m pytest -q
+
+      # 覆盖率只做基线观测：不设 fail-under、不阻塞合并。先攒数据，再决定是否加门禁。
+      - name: 上传覆盖率报告（report-only）
+        if: always() && runner.os == 'Linux' && matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-ubuntu-22.04-py3.12
+          path: |
+            ${{ runner.temp }}/coverage.txt
+            ${{ runner.temp }}/coverage.xml
+            ${{ runner.temp }}/coverage-html
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: 测试数据卫生闸（前后对比，有写入即失败）
         if: always()
