@@ -1,0 +1,30 @@
+# ADR 120 PR 门槛：PR 描述四问 + 视角自检六行 + PRD 引用（不适用须写理由）。
+# 只读事件体，不 checkout 代码也能跑；这里仍 checkout 以复用仓库内脚本。
+name: PR 门槛
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  description:
+    name: PR 描述三件套
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: 检查四问与视角自检
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python scripts/check_pr_body.py
