@@ -43,6 +43,17 @@ _REQUIRED_TEMPLATE_MARKERS = {
         "为什么改",
         "怎么验",
         "坏了怎么回滚",
+        "视角自检",
+        "PD",
+        "UED",
+        "架构师",
+        "开发",
+        "测试",
+        "PMO",
+        "这次有没有人看",
+        "证据在哪",
+        "不适用理由",
+        "验收清单已附",
     ),
     "acceptance.md": (
         "浏览器验收",
@@ -113,6 +124,29 @@ def test_adr120_templates_exist_and_are_linked():
         for marker in markers:
             assert marker in body, f"{name} 缺少必填段落：{marker}"
         assert f"../templates/{name}" in adr, f"ADR 120 未链接模板：{name}"
+
+
+def test_adr120_role_checkpoints_and_pr_gate_are_pinned():
+    adr = "".join(ADR120.read_text(encoding="utf-8").split())
+    required = (
+        "角色压成检查点",
+        "不设七个并列工位",
+        "用户不会用",
+        "界面说不清、四态不一致",
+        "以后改不动、权限越界",
+        "实现走样、没自测",
+        "绿了但坏的",
+        "说法和证据对不上、发布落后",
+        "必须同时",
+        "PRD",
+        "验收清单",
+        "PR描述",
+        "架构性或权限相关改动",
+        "缺哪一份就不算可合并",
+        "视角自检",
+    )
+    missing = [phrase for phrase in required if phrase not in adr]
+    assert not missing, f"ADR 120 缺少角色检查点/PR 门槛段落：{missing}"
 
 
 def test_adr120_relative_links_resolve():
