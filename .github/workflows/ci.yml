@@ -10,15 +10,30 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-22.04   # 072 甲案：与 bot 运行态同版本，bwrap 裸跑可用
+    # ER-10：支持口径是 3.11+ / macOS 或 Linux，矩阵就要覆盖到。
+    # 22.04 是 072 甲案（与 bot 运行态同版本，bwrap 裸跑可用）；macOS 跑
+    # seatbelt 后端——此前 Linux-only 矩阵让这条主力路径永不执行。
+    name: test (${{ matrix.os }}, py${{ matrix.python-version }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            python-version: "3.11"
+          - os: ubuntu-22.04
+            python-version: "3.12"
+          - os: macos-14
+            python-version: "3.12"
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
 
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
 
       - name: 安装 bubblewrap（072 甲案：test_sandbox 的 bwrap 实跑类在 CI 恒跑）
+        if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
 
       - name: 安装依赖（dev 静态检查件 + rag 向量库 + web 壳——mypy 要看全 import 面）
@@ -26,26 +41,37 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev,rag,web]"
 
-      - name: 安装 chromium（094：test_browser 的三条冒烟在 CI 恒跑）
+      - name: 安装 chromium（Linux；094：test_browser 的三条冒烟在 CI 恒跑）
+        if: runner.os == 'Linux'
         run: python -m playwright install --with-deps chromium
 
+      - name: 安装 chromium（macOS）
+        if: runner.os == 'macOS'
+        run: python -m playwright install chromium
+
       - uses: actions/setup-node@v5
+        if: runner.os == 'Linux' && matrix.python-version == '3.12'
         with:
           node-version: "20"
 
       - name: 前端构建（094：构建产物进 git，CI 重建比对防忘跑 npm run build）
+        if: runner.os == 'Linux' && matrix.python-version == '3.12'
         run: |
           npm ci
           npm run build
         working-directory: frontend
 
       - name: 构建产物一致性闸（094：重建后与入库产物有差异即失败）
+        if: runner.os == 'Linux' && matrix.python-version == '3.12'
         run: git diff --exit-code src/facta/server/static/fw/
 
+      # 静态检查只跑一份（同一份代码，3.12/Linux 为准）：矩阵其余格子专心跑测试。
       - name: Lint（ruff，S4 评审 R6）
+        if: runner.os == 'Linux' && matrix.python-version == '3.12'
         run: ruff check src/ evals/ tests/
 
       - name: 类型检查（mypy，S4 评审 R6——首轮就抓到 rename 端点漏 import 的真 bug）
+        if: runner.os == 'Linux' && matrix.python-version == '3.12'
         run: mypy
 
       # ER-02/03：测试不得写仓库 data/，也不得改动 git 工作区/登记 worktree 或分支。
@@ -93,7 +119,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: browser-failure-${{ github.run_id }}
+          name: browser-failure-${{ github.run_id }}-${{ matrix.os }}-${{ matrix.python-version }}
           path: artifacts/browser
           if-no-files-found: ignore
 
