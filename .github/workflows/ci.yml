@@ -48,10 +48,46 @@ jobs:
       - name: 类型检查（mypy，S4 评审 R6——首轮就抓到 rename 端点漏 import 的真 bug）
         run: mypy
 
+      # ER-02/03：测试不得写仓库 data/，也不得改动 git 工作区/登记 worktree 或分支。
+      # data/ 里多数是 gitignore 的运行态文件，git status 看不见，必须另做内容哈希。
+      - name: 测试前快照（data/、git status、worktree/分支基线）
+        run: |
+          git status --porcelain > "$RUNNER_TEMP/git-status.before"
+          { git worktree list --porcelain; git for-each-ref --format='%(refname)' refs/heads; } \
+            > "$RUNNER_TEMP/git-extra.before"
+          python - <<'PY' > "$RUNNER_TEMP/data.before"
+          import hashlib
+          import pathlib
+
+          root = pathlib.Path("data")
+          for path in sorted(root.rglob("*")):
+              if path.is_file():
+                  print(path.as_posix(), hashlib.sha256(path.read_bytes()).hexdigest())
+          PY
+
       - name: 跑全量测试（pipefail 防管道吞退出码——血案教训的自动化防线）
         run: |
           set -o pipefail
           python -m pytest -q
+
+      - name: 测试数据卫生闸（前后对比，有写入即失败）
+        if: always()
+        run: |
+          git status --porcelain > "$RUNNER_TEMP/git-status.after"
+          { git worktree list --porcelain; git for-each-ref --format='%(refname)' refs/heads; } \
+            > "$RUNNER_TEMP/git-extra.after"
+          python - <<'PY' > "$RUNNER_TEMP/data.after"
+          import hashlib
+          import pathlib
+
+          root = pathlib.Path("data")
+          for path in sorted(root.rglob("*")):
+              if path.is_file():
+                  print(path.as_posix(), hashlib.sha256(path.read_bytes()).hexdigest())
+          PY
+          diff -u "$RUNNER_TEMP/git-status.before" "$RUNNER_TEMP/git-status.after"
+          diff -u "$RUNNER_TEMP/git-extra.before" "$RUNNER_TEMP/git-extra.after"
+          diff -u "$RUNNER_TEMP/data.before" "$RUNNER_TEMP/data.after"
 
       - name: 上传浏览器失败现场（task/runs JSON、截图、server 日志）
         if: failure()

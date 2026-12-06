@@ -140,8 +140,13 @@ def _click_action(page, name: str) -> None:
 
 
 @pytest.fixture(scope="module")
-def server(tmp_path_factory):
-    """起一台真服务器（子进程 uvicorn，数据根指 tmp）——冒烟要过真 HTTP 与真静态文件。"""
+def server(tmp_path_factory, wt_git_repo):
+    """起一台真服务器（子进程 uvicorn，数据根指 tmp）——冒烟要过真 HTTP 与真静态文件。
+
+    ER-03：子进程里 conftest 的 monkeypatch 不生效，未绑定项目的任务会按
+    默认工作区开 worktree。`FACTA_AGENT_WORKSPACE` 显式指向 session 级临时
+    Git 仓，浏览器测试不再往开发者真实仓库登记 worktree/分支。
+    """
     root = tmp_path_factory.mktemp("browser")
     port = _free_port()
     proc = subprocess.Popen(
@@ -150,6 +155,7 @@ def server(tmp_path_factory):
             **os.environ,
             "FACTA_DATA_DIR": str(root),
             "FACTA_USER_MEMORY": str(root / "user.md"),
+            "FACTA_AGENT_WORKSPACE": str(wt_git_repo),
         },
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -335,11 +341,14 @@ class _TaskServer(tuple):
 
 
 @pytest.fixture(scope="module")
-def task_server(tmp_path_factory, request):
+def task_server(tmp_path_factory, request, wt_git_repo):
     """带脚本技能的服务和目标 Git 仓库，写操作只在隔离目录。
 
     P0 绑定校验波及（B1）：repo_root 现在必须是 Git 仓——fixture 地基补
     git init + 首提交（语义不弱化：委派目标仓仍是同一个自定义目录）。
+
+    ER-03：同 `server`——子进程默认工作区也指到 session 级临时 Git 仓，
+    避免未绑定项目时在真实仓库开 worktree。
 
     子进程输出直接落 server.log（不再走 PIPE）：失败现场转储要能读到 stderr，
     且避免管道写满后把 uvicorn 卡死。
@@ -363,6 +372,7 @@ def task_server(tmp_path_factory, request):
                 **os.environ,
                 "FACTA_DATA_DIR": str(root),
                 "FACTA_USER_MEMORY": str(root / "user.md"),
+                "FACTA_AGENT_WORKSPACE": str(wt_git_repo),
             },
             stdout=log,
             stderr=subprocess.STDOUT,
