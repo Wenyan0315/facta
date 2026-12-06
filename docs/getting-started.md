@@ -6,7 +6,7 @@
 ## 1. 环境要求
 
 - macOS 或 Linux（Windows 暂不支持）。
-- Python 3.11 或 3.12（CI 验证 3.12；3.13+ 可能出现依赖兼容问题）。
+- Python 3.11 或 3.12。CI 验证矩阵：Linux（Ubuntu 22.04）× Python 3.11/3.12，macOS × Python 3.12；3.13+ 可能出现依赖兼容问题。
 - 首次安装依赖需要网络；真实模型调用需要对应的 API key。
 - 不需要 Docker，不需要 Node.js。Node 只在你要重新构建前端时需要；Chromium 只用于浏览器冒烟测试。
 

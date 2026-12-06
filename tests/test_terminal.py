@@ -216,6 +216,22 @@ def test_path_injected_basename_requires_confirm(monkeypatch, tmp_path):
     assert needs_confirm("echo hello") is True
 
 
+@pytest.mark.parametrize("real", [
+    "/opt/homebrew/Cellar/git/2.50.0/bin/git",   # Apple Silicon
+    "/usr/local/Cellar/git/2.50.0/bin/git",      # Intel
+])
+def test_homebrew_cellar_binaries_resolve_as_system(monkeypatch, real):
+    """Homebrew 的 bin 是符号链接，realpath 跳进 Cellar——与 Homebrew bin 同等信任。
+
+    macOS CI 暴露：runner 的 git 解析到 Cellar，若不认，所有 git 只读命令
+    都会被误判成 PATH 注入而弹确认。
+    """
+    from facta.tools import terminal
+
+    monkeypatch.setattr(terminal.shutil, "which", lambda name: real)
+    assert terminal._basename_resolves_to_system("git") is True
+
+
 # ---------- 确认规则归因（050）：撞了哪道围栏是可记录的事实 ----------
 
 @pytest.mark.parametrize("command,rule", [
