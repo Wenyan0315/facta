@@ -106,8 +106,8 @@ SILICONFLOW_API_KEY=sk-...
 bash scripts/start.sh --real --with-rag
 ```
 
-**只配 LLM key 时，对话完全可用，但检索会静默退化为词袋（按字面重合匹配）。**
-`facta doctor` 会把这一条单独打出来，形如：
+**只配 LLM key 时，对话完全可用，但检索会退化为词袋（按字面重合匹配）；
+侧栏环境徽章显示「检索 词袋（降级）」。** `facta doctor` 也会把这一条单独打出来，形如：
 
 ```text
 [警告] Embedding / RAG：siliconflow：缺 SILICONFLOW_API_KEY → 检索降级为词袋，仅影响检索质量，对话仍可用

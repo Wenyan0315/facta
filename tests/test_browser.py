@@ -31,6 +31,7 @@ from playwright.sync_api import sync_playwright  # noqa: E402
 # 子进程引导脚本：最小 AppContext（与 test_app._make_ctx 同款最小面，
 # 第二次出现，不抽共享模块）——冒烟只过 HTTP 壳，不需要 assemble 的重副作用。
 _BOOT = """
+import os
 import sys
 from pathlib import Path
 
@@ -55,7 +56,7 @@ def build_agent(session, repo_root=None):
 
 
 ctx = AppContext(
-    provider="mock",
+    provider=os.environ.get("FACTA_BOOT_PROVIDER", "mock"),
     ledger=None,
     embedder=None,
     llm=ScriptedLLM([Message(role="assistant", content="你好！")]),
@@ -170,6 +171,38 @@ def server(tmp_path_factory, wt_git_repo):
 
 
 @pytest.fixture(scope="module")
+def degraded_server(tmp_path_factory, wt_git_repo):
+    """带语义检索降级的服务器：provider 非 mock、embedding 缺 key。
+
+    ER-13：mock 档的 bow 是教学模式（rag_reason=None），不算降级；这条路径
+    必须用真模型 provider 才能让 /api/status 给出降级原因。
+    """
+    root = tmp_path_factory.mktemp("browser-rag")
+    port = _free_port()
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _BOOT, str(root), str(port)],
+        env={
+            **os.environ,
+            "FACTA_DATA_DIR": str(root),
+            "FACTA_USER_MEMORY": str(root / "user.md"),
+            "FACTA_AGENT_WORKSPACE": str(wt_git_repo),
+            "FACTA_BOOT_PROVIDER": "deepseek",
+            "FACTA_EMBED_PROVIDER": "openai",
+            "OPENAI_API_KEY": "",
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    base = f"http://127.0.0.1:{port}"
+    _wait_ready(base, proc, "/api/status")
+    try:
+        yield base
+    finally:
+        _stop(proc)
+
+
+@pytest.fixture(scope="module")
 def browser():
     with sync_playwright() as p:
         try:
@@ -187,6 +220,22 @@ def test_chat_page_shows_env_badge(server, browser):
         "document.querySelector('#env-badge').textContent.includes('沙箱')"
     )
     assert "确认" in page.inner_text("#env-badge")
+    page.close()
+
+
+def test_env_badge_shows_rag_degradation(degraded_server, browser):
+    # ER-13：语义检索降级不能只活在日志/doctor；侧栏徽章要显示降级与原因
+    page = browser.new_page()
+    page.goto(degraded_server)
+    page.wait_for_function(
+        "document.querySelector('#env-badge').textContent.includes('检索 词袋（降级）')"
+    )
+    title = page.get_attribute("#env-badge", "title") or ""
+    assert title.startswith("语义检索降级：")
+    assert "OPENAI_API_KEY" in title
+    assert page.evaluate(
+        "document.querySelector('#env-badge').classList.contains('env-badge-degraded')"
+    )
     page.close()
 
 

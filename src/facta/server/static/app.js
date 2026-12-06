@@ -721,8 +721,22 @@ async function loadEnvBadge() {
   try {
     const st = await (await fetch("/api/status")).json();
     // 118 §6：版本号进徽章——「跑的是哪个版本」在网页上可观测（此前只活在 pyproject/CLI）
-    document.getElementById("env-badge").textContent =
-      `v${st.version ?? "?"} · 沙箱 ${st.sandbox_level}/${st.sandbox_backend ?? "无"} · 确认 ${st.approval_policy}`;
+    const badge = document.getElementById("env-badge");
+    const parts = [
+      `v${st.version ?? "?"}`,
+      `沙箱 ${st.sandbox_level}/${st.sandbox_backend ?? "无"}`,
+      `确认 ${st.approval_policy}`,
+    ];
+    // ER-13：检索降级与沙箱后端同等对待——rag_reason 非空就是真降级，
+    // 词袋模式直接写进徽章；教学 provider（mock/echo）reason 为 null，不冒充异常。
+    if (st.rag_mode === "semantic") {
+      parts.push("检索 语义");
+    } else if (st.rag_reason) {
+      parts.push("检索 词袋（降级）");
+      badge.classList.add("env-badge-degraded");
+      badge.title = `语义检索降级：${st.rag_reason}`;
+    }
+    badge.textContent = parts.join(" · ");
   } catch (_) { /* 服务没起来或端点缺席：徽章留空 */ }
 }
 
