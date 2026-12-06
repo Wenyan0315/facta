@@ -602,3 +602,12 @@ def test_r9_restart_restores_same_operation_evidence(tmp_path):
         session2, 1, ledger2, task, tasks, approvals, "cand-恢复时"
     )
     assert len(task.verifications) == 1   # 未回填（最新同参项是另一操作的新 ID）
+
+
+def test_unknown_approval_decision_404(tmp_path):
+    """按项裁决的 404 边界：不存在的审批项明确报错，不静默成功。"""
+    app = create_app(_make_ctx(_probe_llm("x"), tmp_path / "sessions", _probe_registry([])))
+    client = TestClient(app)
+    response = client.post("/api/approvals/nope/decision", json={"approved": True})
+    assert response.status_code == 404
+    assert "审批项不存在" in response.json()["detail"]
