@@ -27,7 +27,7 @@
 | ER-10 | P2 | 支持口径 3.11+ 但 CI 只验 3.12，macOS seatbelt 不跑 | **已修复** | `.github/workflows/ci.yml:17-26` 覆盖 Ubuntu 3.11/3.12 + macOS 3.12；main run `47603108631` 四 job 全绿 | `macos-13` 在本账户不可用，实际用 `macos-latest` |
 | ER-11 | P2 | v2.0.0 后大量修复未发布，无 wheel 渠道 | **搁置** | `README.md:85` 标注源码版本 `2.0.0` | 2.1.0 发布流程（用户口径本轮不碰） |
 | ER-12 | P2 | 无问题台账、评审轮次索引、M5 验收报告、SECURITY | **已修复** | PR #145：`ISSUE_LEDGER.md`、`docs/reviews/README.md` 轮次索引、`m5-acceptance-report.md`、`SECURITY.md`、README 导航 | 无 |
-| ER-13 | P2 | 语义检索降级在界面不可见 | **部分** | `app.py:2703-2711` 返回 `rag_mode`/`rag_reason`；`tests/test_app.py:703-731` 两条断言 | **侧栏没有 `rag_mode` 徽章**：README 只写沙箱档位/后端徽章；UI 仍未展示检索降级 |
+| ER-13 | P2 | 语义检索降级在界面不可见 | **已修复** | `src/facta/server/static/app.js`（`loadEnvBadge`）消费 `rag_mode`/`rag_reason`：降级显示「检索 词袋（降级）」、`title` 给出原因；`tests/test_browser.py::test_env_badge_shows_rag_degradation` 用真降级服务断言；README / getting-started / troubleshooting 同步 | 无 |
 | ER-14 | P3 | README ADR 计数过期（118→119） | **已修复** | `README.md:152-153`、`:245`、`:277`、`:279` 均为 119 | 无 |
 | ER-15 | P3 | README 结构描述漂移（入口数/evalkit 位置/模块树） | **已修复** | `README.md:175` 八入口；`:234-241` 模块树含 `evalkit/` 与 `demo.py` | 无 |
 | ER-16 | P3 | demo 横幅在 stdout 非终端时丢失 | **已修复** | `src/facta/demo.py:168-169` `exec` 前 `flush()`；`tests/test_demo.py:135-142` 断言 flush | 无 |
@@ -36,7 +36,7 @@
 | ER-19 | P3 | 零散文档漂移（入口数/评审命名/验收数字） | **已修复** | `docs/getting-started.md:238` 「四个入口」；`docs/reviews/README.md:13-14` 同日多轮后缀；验收数字已更新 | 无 |
 
 **复核纠偏**：ER-13 原台账写「侧栏徽章展示」与代码不符——`rag_mode` 只进了 `/api/status` 与测试，
-前端没有消费；已按代码改为 **部分**，剩余 UI 徽章。ER-01 原「搁置」改为 **部分**（明示已做、行为未改）。
+前端没有消费；已按代码改为 **部分**，剩余 UI 徽章已于本轮补齐（见上表）。ER-01 原「搁置」改为 **部分**（明示已做、行为未改）。
 ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoints`：单用例级 patch 在 teardown
 后回落到真实目录，已补 session 级 checkpoint sink（`tests/conftest.py:27-74`），并核验全量测试前后
 `data/checkpoints` 文件数不变。ER-18 的 `graph.json` 部分经复核与既有设计冲突，本轮**只登记不动手**。
@@ -57,7 +57,7 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 ## 3. 再评估触发条件
 
 - **ER-01 行为侧**：默认工作区策略一旦拍板（或用例反馈「任务跑错目录」）再复评；「明示」与写风险提示已落地，行为本身仍维持 ADR 117 裁定。
-- **ER-13 UI 侧**：侧栏要加检索降级徽章时，直接消费现成的 `rag_mode` / `rag_reason`；本条随之关闭。
+- **ER-13**：已关闭；若侧栏徽章不再消费 `rag_mode` / `rag_reason`，以新的证据位置重开。
 - **ER-18 graph.json 残余**：与 ADR 035（进 git）、ADR 052（写围栏）及 `docs/architecture.md` / `docs/configuration.md` 的资产口径冲突；要按运行态移除，须先改 ADR 与文档，再 `git rm --cached` + `.gitignore`。本轮只登记冲突，未动。
 - **ER-11**：进入 2.1.0 发布流程时复评；发布后关闭。
 - **M5-FU-01/02/03/04**：若相关代码重构触及归属校验、候选指纹或审批恢复，先跑对应 R1–R11 回归，再更新本表。
