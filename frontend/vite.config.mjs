@@ -16,6 +16,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         tasks: resolve(import.meta.dirname, "tasks.html"),
+        skills: resolve(import.meta.dirname, "skills.html"),
         memory: resolve(import.meta.dirname, "memory.html"),
         graph: resolve(import.meta.dirname, "graph.html"),
         notes: resolve(import.meta.dirname, "notes.html"),

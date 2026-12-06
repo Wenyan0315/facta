@@ -67,6 +67,7 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
     if (showSubject && inputGroup.parentElement !== fields) subjectRow.after(inputGroup);
     if (!showSubject && inputGroup.parentElement === fields) fields.before(inputGroup);
     const authorization = skills.get(picker.value)?.authorization;
+    const skillEntry = skills.get(picker.value);
     const isReadonly = Boolean(preset) || authorization === "readonly"
       || (authorization === "write" && limit.checked);
     const isBound = Boolean(project.value && project.value !== "default");
@@ -95,7 +96,8 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
       ? (preset ? "本次补充（选填）" : "要交付什么？") : "消息";
     input.placeholder = !isTask ? "发消息给 Agent…（Enter 发送，Shift+Enter 换行）"
       : preset ? "可以补充关注点、限制或相关资料"
-        : "例如：核对这份计划，给出有出处的结论和待验证项";
+        : skillEntry?.installed ? (skillEntry.description || "说明要交付的结果")
+          : "例如：核对这份计划，给出有出处的结论和待验证项";
     find("task-path-row").hidden = project.value !== "custom";
     find("task-branch-row").hidden = !isBound;
     subjectRow.hidden = !showSubject;
@@ -104,11 +106,14 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
       find("task-subject-label").textContent = preset.label;
       subject.placeholder = preset.placeholder;
     }
-    const access = isReadonly ? "只读 · 可以查阅资料与仓库文件。"
-      : authorization === "write" ? "可申请直接写入目标工作区，受此任务的写入授权约束。"
-        : isBound ? "通用工具 · 在目标仓创建隔离工作区，写入受确认规则约束。"
-          : "通用工具 · 使用 Facta 默认工作区，可能申请修改文件。";
-    find("task-scope").textContent = [access, preset?.delivery].filter(Boolean).join(" ");
+    const access = skillEntry?.installed
+      ? "第三方技能 · 只读：可读目标项目与技能自带资料，不写文件、不联网、不执行脚本。"
+      : isReadonly ? "只读 · 可以查阅资料与仓库文件。"
+        : authorization === "write" ? "可申请直接写入目标工作区，受此任务的写入授权约束。"
+          : isBound ? "通用工具 · 在目标仓创建隔离工作区，写入受确认规则约束。"
+            : "通用工具 · 使用 Facta 默认工作区，可能申请修改文件。";
+    find("task-scope").textContent = [access, preset?.delivery || skillEntry?.description]
+      .filter(Boolean).join(" ");
     find("task-source").hidden = !source;
     find("task-material").hidden = !source?.text;
     find("task-material-text").textContent = source?.text ?? "";
@@ -156,7 +161,7 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
     }
     if (presetHint) {
       picker.querySelector("[data-unavailable]")?.remove();
-      if (presets.has(presetHint) && skills.has(presetHint)) {
+      if (skills.has(presetHint)) {
         picker.value = presetHint;
         changePreset(presetHint);
         presetHint = "";
@@ -181,8 +186,8 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
   }
 
   async function loadOptions() {
-    const [projectResult, skillResult] = await Promise.allSettled([
-      fetchCatalog("/api/projects"), fetchCatalog("/api/skills"),
+    const [projectResult, skillResult, catalogResult] = await Promise.allSettled([
+      fetchCatalog("/api/projects"), fetchCatalog("/api/skills"), fetchCatalog("/api/skills/catalog"),
     ]);
     if (projectResult.status === "fulfilled") {
       for (const repo of projectResult.value.projects) projects.set("registered:" + repo.name, repo);
@@ -190,11 +195,29 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
     }
     if (skillResult.status === "fulfilled") {
       for (const skill of skillResult.value) skills.set(skill.name, skill);
-      renderOptions(picker, Array.from(skills, ([key]) => [key, presets.get(key)?.title ?? key]));
     }
+    if (catalogResult.status === "fulfilled") {
+      const catalog = catalogResult.value;
+      for (const entry of catalog.skills || []) {
+        if (entry.kind !== "installed" || entry.enabled === false || entry.available === false) continue;
+        skills.set(entry.id, {
+          name: entry.name,
+          authorization: "readonly",
+          installed: true,
+          description: entry.description || "",
+          sourceLabel: entry.source?.label || "第三方",
+        });
+      }
+    }
+    renderOptions(picker, Array.from(skills, ([key, skill]) => [
+      key,
+      presets.get(key)?.title ?? (skill.installed
+        ? skill.name + "（" + (skill.sourceLabel || "第三方") + "）"
+        : key),
+    ]));
     applyHints();
-    if (!projectHint && !presetHint && [projectResult, skillResult].some((result) => result.status === "rejected")) {
-      setError("部分委派选项加载失败。可选择默认工作区或自填仓库后启动通用任务。");
+    if (!projectHint && !presetHint && [projectResult, skillResult, catalogResult].some((result) => result.status === "rejected")) {
+      setError("部分委派选项加载失败。可选择默认工作区或自填仓库后启动任务。");
     }
   }
 
