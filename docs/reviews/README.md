@@ -33,6 +33,23 @@ curl -s http://127.0.0.1:8000/api/tasks -H 'content-type: application/json' \
 
 用例与夹具在 [`evals/skills/internal-review/`](../../evals/skills/internal-review/README.md)。没有真实模型首跑前，状态一律写「未评测」。
 
+## 轮次索引
+
+「轮次 → 报告 → 状态」的最近入口。更早的 `internal-review-*` / `plan-*` 按文件名日期检索。
+跨轮次的高优先级条目统一在 [`ISSUE_LEDGER.md`](../../ISSUE_LEDGER.md) 维护当前状态。
+
+| 轮次 | 类型 | 报告 | 计划 / 处置 | 状态 |
+|---|---|---|---|---|
+| 2026-12-05-ac | 内部巡检 | [`internal-review-2026-12-05-ac.md`](internal-review-2026-12-05-ac.md) | [`plan-2026-12-05-ac.md`](plan-2026-12-05-ac.md) | 以报告末节逐条对账为准 |
+| 2026-12-05-ab | 内部巡检 | [`internal-review-2026-12-05-ab.md`](internal-review-2026-12-05-ab.md) | [`plan-2026-12-05-ab.md`](plan-2026-12-05-ab.md) | 以报告末节逐条对账为准 |
+| 2026-12-05 | 外部评审 | `external-review-2026-12-05.md` / `-issues.md`（未入库） | PR #142/#143/#144 | 已收口；ER-01/11 搁置，ER-18 部分（见台账） |
+| 2026-12-05 | 上手验收 | [`onboarding-acceptance-2026-12-05.md`](onboarding-acceptance-2026-12-05.md) | [`patrol-closeout-2026-12-05.md`](patrol-closeout-2026-12-05.md) | 已完成（数字与入口口径已随 ER-19 更新） |
+| 2026-11-29 | M5 复审 | [`../m5-follow-up-review-2026-11-29.md`](../m5-follow-up-review-2026-11-29.md) | [`../../m5-acceptance-report.md`](../../m5-acceptance-report.md) | 3 P0 + 1 P1 自动化覆盖；真机试用未执行 |
+| 2026-11-29 | AI 内核外评 | [`../external-review-ai-core-2026-11-29.md`](../external-review-ai-core-2026-11-29.md) | 见 `external-review-2026-12-05.md` §5.2 | 5 项落地/部分落地；R6 未到期 |
+| 2026-11-28 | M5 外评 | [`../m5-external-review.md`](../m5-external-review.md) | 见 `external-review-2026-12-05.md` §5.1 | P0 部分修（残余 ER-01）；上下文预算 1 项未修 |
+
+全量巡检状态（87 项）见 [`docs/robustness-patrol.md`](../robustness-patrol.md) 与收口页 [`patrol-closeout-2026-12-05.md`](patrol-closeout-2026-12-05.md)。
+
 ## 纪律
 
 - 报告只写证据与建议，不写「已修复」；修复由研发执行，下一轮对账。
