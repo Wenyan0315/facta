@@ -1,4 +1,4 @@
-// 技能管理页 API：目录/预览/安装。错误如实上抛，409 带任务清单。
+// 技能管理页 API：目录/精选/预览/安装/来源。错误如实上抛，409 带任务清单。
 async function unwrap(resp) {
   if (!resp.ok) {
     let detail = `HTTP ${resp.status}`;
@@ -31,6 +31,7 @@ const post = (url, body) =>
 const del = (url) => fetch(url, { method: "DELETE" }).then(unwrap);
 
 export const fetchCatalog = () => get("/api/skills/catalog");
+export const fetchMarket = () => get("/api/skills/market");
 
 export const uploadZip = (file) =>
   fetch("/api/skills/upload", {
@@ -39,8 +40,14 @@ export const uploadZip = (file) =>
     body: file,
   }).then(unwrap);
 
+export const previewSource = (source) => post("/api/skills/preview", { source });
 export const installSkill = (previewId, mode) =>
   post("/api/skills/install", { preview_id: previewId, mode });
 export const enableSkill = (id) => post(`/api/skills/${encodeURIComponent(id)}/enable`);
 export const disableSkill = (id) => post(`/api/skills/${encodeURIComponent(id)}/disable`);
 export const uninstallSkill = (id) => del(`/api/skills/${encodeURIComponent(id)}`);
+
+export const addSource = (url, label = "") => post("/api/skills/sources", { url, label });
+export const setSourceEnabled = (id, enabled) =>
+  post("/api/skills/sources", { id, enabled });
+export const deleteSource = (id) => del(`/api/skills/sources/${encodeURIComponent(id)}`);

@@ -414,6 +414,12 @@ class CreateTaskRequest(BaseModel):
     context: str = ""  # 附带材料只进入执行输入，不进入任务列表的目标字段。
 
 
+class SkillPreviewRequest(BaseModel):
+    """Spec D：预览请求（来源 = 精选条目 / GitHub 链接 / skills.sh 链接）。"""
+
+    source: dict[str, Any] = {}
+
+
 class SkillInstallRequest(BaseModel):
     """Spec D：按预览标识安装；mode ∈ enable | disable_only。"""
 
@@ -421,6 +427,14 @@ class SkillInstallRequest(BaseModel):
     mode: str = "enable"
 
 
+class SkillSourceRequest(BaseModel):
+    """Spec C 来源设置：新增自定义 GitHub 来源，或切换已有来源启用状态。"""
+
+    id: str | None = None
+    kind: str | None = None
+    url: str | None = None
+    label: str = ""
+    enabled: bool | None = None
 
 
 class SteerRequest(BaseModel):
@@ -2919,6 +2933,10 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             "workspace": str(default_workspace()),
         }
 
+    @app.get("/api/skills/market")
+    def skill_market():
+        """精选清单 + 外部浏览入口 + 来源设置（Spec C §1.3）。"""
+        return _skill_install_store().market()
 
     @app.post("/api/skills/upload")
     async def upload_skill(request: Request):
@@ -2942,6 +2960,23 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         except InstallError as exc:
             raise _skill_error(exc) from None
 
+    @app.post("/api/skills/preview")
+    def skill_preview(body: SkillPreviewRequest):
+        """预览（精选 / GitHub / skills.sh）；解析失败不给可安装标识。"""
+        source = body.source or {}
+        kind = str(source.get("kind", ""))
+        if kind == "zip":
+            raise HTTPException(400, "ZIP 请通过 /api/skills/upload 上传")
+        if kind not in ("curated", "github", "url", "skills_sh"):
+            raise HTTPException(400, "未知的预览来源")
+        store = _skill_install_store()
+        try:
+            if kind == "curated":
+                return store.preview_curated(str(source.get("id", "")))
+            url = str(source.get("url") or source.get("value") or "")
+            return store.preview_remote(url, path=str(source.get("path") or ""))
+        except InstallError as exc:
+            raise _skill_error(exc) from None
 
     @app.post("/api/skills/install")
     def skill_install(body: SkillInstallRequest):
@@ -2978,6 +3013,32 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             raise _skill_error(exc) from None
         return {"ok": True}
 
+    @app.get("/api/skills/sources")
+    def skill_sources():
+        return {"sources": _skill_install_store().sources()}
+
+    @app.post("/api/skills/sources")
+    def skill_source_save(body: SkillSourceRequest):
+        store = _skill_install_store()
+        if body.id is not None and body.enabled is not None:
+            try:
+                return store.set_source_enabled(body.id, body.enabled)
+            except InstallError as exc:
+                raise _skill_error(exc) from None
+        if not body.url:
+            raise HTTPException(400, "请填写 GitHub 仓库或目录链接")
+        try:
+            return store.add_source(body.url, body.label)
+        except InstallError as exc:
+            raise _skill_error(exc) from None
+
+    @app.delete("/api/skills/sources/{source_id}")
+    def skill_source_delete(source_id: str):
+        try:
+            _skill_install_store().delete_source(source_id)
+        except InstallError as exc:
+            raise _skill_error(exc) from None
+        return {"ok": True}
 
     @app.get("/api/skills/sample.zip")
     def skill_sample_zip():

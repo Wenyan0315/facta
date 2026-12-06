@@ -1,12 +1,17 @@
-// 技能管理页（Spec C）：上传 ZIP / 已安装。精选、链接安装与来源设置随后续 PR 接入。
+// 技能管理页（Spec C）：上传 ZIP / 精选 / 链接安装 / 已安装 / 来源设置。
 // 所有「能否安装 / 能否运行 / 权限边界」的判定都在后端；本页只做诚实呈现，
 // 不把 skill 正文当 HTML 渲染（<pre> 文本），也不把 allowed-tools 当授权。
 import { useEffect, useState } from "preact/hooks";
 import {
+  addSource,
+  deleteSource,
   disableSkill,
   enableSkill,
   fetchCatalog,
+  fetchMarket,
   installSkill,
+  previewSource,
+  setSourceEnabled,
   uninstallSkill,
   uploadZip,
 } from "./api.js";
@@ -14,7 +19,14 @@ import {
 const TABS = [
   ["discover", "发现技能"],
   ["installed", "已安装"],
+  ["sources", "来源设置"],
 ];
+
+const SOURCE_LABEL = {
+  curated: "精选",
+  skills_sh: "skills.sh",
+  github: "GitHub",
+};
 
 function bytes(size) {
   if (size < 1024) return `${size} B`;
@@ -91,16 +103,25 @@ function PreviewModal({ preview, busy, error, onInstall, onClose }) {
 export default function App() {
   const [tab, setTab] = useState("discover");
   const [catalog, setCatalog] = useState(null);
+  const [market, setMarket] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState("");
+  const [link, setLink] = useState("");
+  const [candidates, setCandidates] = useState(null);
+  const [candidatePath, setCandidatePath] = useState("");
   const [preview, setPreview] = useState(null);
   const [previewError, setPreviewError] = useState("");
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [sourceLabel, setSourceLabel] = useState("");
 
   async function refresh() {
     setError("");
     try {
-      setCatalog(await fetchCatalog());
+      const [nextCatalog, nextMarket] = await Promise.all([fetchCatalog(), fetchMarket()]);
+      setCatalog(nextCatalog);
+      setMarket(nextMarket);
     } catch (err) {
       setError(err.message);
     }
@@ -110,7 +131,10 @@ export default function App() {
 
   const installed = (catalog?.skills || []).filter((item) => item.kind === "installed");
   const enabledInstalled = installed.filter((item) => item.enabled && item.available);
-  const limits = catalog?.limits || {};
+  const curated = (market?.curated || []).filter(
+    (item) => !query.trim() || `${item.name} ${item.description}`.toLowerCase().includes(query.trim().toLowerCase()),
+  );
+  const limits = catalog?.limits || market?.limits || {};
 
   async function run(action, successText) {
     setBusy(true);
@@ -136,11 +160,46 @@ export default function App() {
     if (!file) return;
     setPreviewError("");
     try {
-      setPreview(await run(() => uploadZip(file)));
+      const next = await run(() => uploadZip(file));
+      setPreview(next);
+      setCandidates(null);
     } catch {
       /* run 已呈现错误 */
     } finally {
       event.currentTarget.value = "";
+    }
+  }
+
+  async function handlePreviewLink() {
+    if (!link.trim()) return;
+    setPreviewError("");
+    try {
+      const next = await run(() => previewSource({ kind: "github", url: link.trim() }));
+      if (next.candidates?.length) {
+        setCandidates(next);
+        setCandidatePath(next.candidates[0]?.path || "");
+        setPreview(null);
+      } else {
+        setCandidates(null);
+        setPreview(next);
+      }
+    } catch {
+      /* run 已呈现错误 */
+    }
+  }
+
+  async function handleCandidatePreview() {
+    try {
+      const next = await run(() =>
+        previewSource({ kind: "github", url: link.trim(), path: candidatePath }));
+      if (next.candidates?.length) {
+        setCandidates(next);
+      } else {
+        setPreview(next);
+        setCandidates(null);
+      }
+    } catch {
+      /* run 已呈现错误 */
     }
   }
 
@@ -173,6 +232,18 @@ export default function App() {
       await run(() => uninstallSkill(entry.id), "已卸载。");
     } catch {
       setTab("installed");
+    }
+  }
+
+  async function handleAddSource(event) {
+    event.preventDefault();
+    if (!sourceUrl.trim()) return;
+    try {
+      await run(() => addSource(sourceUrl.trim(), sourceLabel.trim()), "来源已添加。");
+      setSourceUrl("");
+      setSourceLabel("");
+    } catch {
+      /* run 已呈现错误 */
     }
   }
 
@@ -216,6 +287,63 @@ export default function App() {
                 hidden onChange={handleUpload} disabled={busy} />
             </label>
           </div>
+
+          <div class="skill-panel">
+            <h2>从链接安装</h2>
+            <p class="skill-note">支持 GitHub 技能目录（…/tree/&lt;分支&gt;/&lt;目录&gt;）和可唯一映射的 skills.sh 条目。</p>
+            <div class="skill-inline">
+              <input id="skill-link" value={link} placeholder="https://github.com/owner/repo/tree/main/skills/foo"
+                onInput={(event) => setLink(event.currentTarget.value)} />
+              <button class="tp-btn tp-btn-primary" id="skill-preview-link" type="button"
+                disabled={busy || !link.trim()} onClick={handlePreviewLink}>预览</button>
+            </div>
+            {candidates ? (
+              <div class="skill-candidates" role="group" aria-label="选择技能目录">
+                <p>仓库里找到多个技能目录，请选择要预览的一个：</p>
+                {candidates.candidates.map((item) => (
+                  <label key={item.path}>
+                    <input type="radio" name="candidate" value={item.path}
+                      checked={candidatePath === item.path}
+                      onChange={() => setCandidatePath(item.path)} />
+                    <strong>{item.name}</strong>
+                    <span>{item.path}</span>
+                  </label>
+                ))}
+                <button class="tp-btn" type="button" disabled={busy || !candidatePath}
+                  onClick={handleCandidatePreview}>预览所选目录</button>
+              </div>
+            ) : null}
+          </div>
+
+          <div class="skill-panel">
+            <div class="skill-inline">
+              <h2>精选</h2>
+              <input id="skill-search" value={query} placeholder="按名称/用途筛选"
+                onInput={(event) => setQuery(event.currentTarget.value)} />
+            </div>
+            <div class="skill-cards">
+              {curated.map((item) => (
+                <article class="skill-card" key={item.id} data-skill-id={item.id}>
+                  <div class="skill-card__title">
+                    <h3>{item.name}</h3>
+                    <span class={item.verified ? "skill-badge ok" : "skill-badge"} id={`curated-${item.id}`}>
+                      {item.verified ? "离线示例已验证" : "兼容性待验证"}
+                    </span>
+                  </div>
+                  <p>{item.description}</p>
+                  <p class="skill-note">来源：{item.source?.label} · 许可：{item.license || "未知"}</p>
+                  {item.verified ? (
+                    <button class="tp-btn tp-btn-primary" type="button" disabled={busy}
+                      onClick={() => run(() => previewSource({ kind: "curated", id: item.id }))
+                        .then(setPreview).catch(() => {})}>预览安装</button>
+                  ) : (
+                    <a class="tp-btn" href={item.source?.url} target="_blank" rel="noreferrer">去仓库查看</a>
+                  )}
+                </article>
+              ))}
+              {!curated.length ? <p class="skill-note">没有匹配的精选条目。</p> : null}
+            </div>
+          </div>
         </section>
       ) : null}
 
@@ -223,7 +351,7 @@ export default function App() {
         <section class="skill-installed">
           {!installed.length ? (
             <div class="skill-panel">
-              <p>还没有安装第三方技能。先去「发现技能」上传 ZIP 预览安装。</p>
+              <p>还没有安装第三方技能。先去「发现技能」上传 ZIP 或从链接预览。</p>
               <button class="tp-btn" type="button" onClick={() => setTab("discover")}>去发现技能</button>
             </div>
           ) : installed.map((entry) => (
@@ -260,6 +388,55 @@ export default function App() {
           {enabledInstalled.length ? (
             <p class="skill-note">启用中的第三方技能会出现在任务表单的技能选择里。</p>
           ) : null}
+        </section>
+      ) : null}
+
+      {tab === "sources" ? (
+        <section class="skill-sources">
+          <div class="skill-panel">
+            <h2>来源</h2>
+            <p class="skill-note">内置来源可停用；自定义来源只接受公开 GitHub 仓库地址。</p>
+            <ul class="skill-source-list">
+              {(market?.sources || []).map((source) => (
+                <li key={source.id} data-source-id={source.id}>
+                  <div>
+                    <strong>{source.label}</strong>
+                    <span class="skill-note"> · {SOURCE_LABEL[source.kind] || source.kind}
+                      {source.url ? ` · ${source.url}` : ""}</span>
+                  </div>
+                  <div class="skill-actions">
+                    <button class="tp-btn" type="button" disabled={busy}
+                      onClick={() => run(() => setSourceEnabled(source.id, !source.enabled),
+                        source.enabled ? "来源已停用。" : "来源已启用。").catch(() => {})}>
+                      {source.enabled ? "停用" : "启用"}
+                    </button>
+                    {source.builtin ? null : (
+                      <button class="tp-btn danger" type="button" disabled={busy}
+                        onClick={() => run(() => deleteSource(source.id), "来源已删除。").catch(() => {})}>删除</button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <form class="skill-panel" onSubmit={handleAddSource}>
+            <h2>添加 GitHub 来源</h2>
+            <div class="skill-inline">
+              <input id="source-url" value={sourceUrl} required
+                placeholder="https://github.com/owner/repo"
+                onInput={(event) => setSourceUrl(event.currentTarget.value)} />
+              <input id="source-label" value={sourceLabel} placeholder="显示名（可选）"
+                onInput={(event) => setSourceLabel(event.currentTarget.value)} />
+              <button class="tp-btn tp-btn-primary" type="submit" disabled={busy || !sourceUrl.trim()}>添加</button>
+            </div>
+          </form>
+          <div class="skill-panel">
+            <h2>外部目录</h2>
+            <p class="skill-note">想浏览更多社区技能？可从外部目录找到 GitHub 链接后回来粘贴安装。</p>
+            <a class="tp-btn" href={market?.external_url || "https://skills.sh"} target="_blank" rel="noreferrer">
+              打开 skills.sh
+            </a>
+          </div>
         </section>
       ) : null}
 
