@@ -1,6 +1,7 @@
 // The legacy chat shell and Preact pages share ordinary same-origin links.
 const mainLinks = [
   ["tasks", "/tasks", "任务"],
+  ["skills", "/skills", "技能"],
   ["chat", "/", "对话"],
   ["projects", "/projects", "项目"],
 ];

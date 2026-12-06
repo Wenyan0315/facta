@@ -269,6 +269,7 @@ from facta.memory.todos import TodoStore
 from facta.orchestrator.agent import Agent
 from facta.orchestrator.assemble import AppContext
 from facta.server.app import create_app
+from facta.skill_install import SkillInstallStore
 from facta.skills import (
     AUTH_READONLY,
     AUTH_WRITE,
@@ -277,13 +278,15 @@ from facta.skills import (
     SkillSpec,
     build_skill_agent,
     build_skill_registry,
+    build_third_party_skill_registry,
 )
 from facta.tools.context import ToolContext
 from facta.tools.registry import ToolRegistry
 
 root = Path(sys.argv[1])
 
-review = sys.argv[3].startswith("review")
+mode = sys.argv[3]
+review = mode.startswith("review")
 _spec = SkillSpec(
     name="review" if review else "demo", system_prompt="浏览器冒烟技能",
     authorization=AUTH_READONLY if review else AUTH_WRITE,
@@ -292,22 +295,42 @@ _spec = SkillSpec(
 )
 _mother = ToolContext(notes_dir=root / "notes", workspace_root=root)
 _audit = AuditLog(root / "audit")
-replies = [
-    Message(role="assistant", content="初次评审：建议补充验收。"),
-    Message(role="assistant", content="修订评审：已附 README.md:1 为依据。"),
-] if review else [
-    Message(role="assistant", content="", tool_calls=[
-        {"id": "c1", "name": "write_file",
-         "arguments": json.dumps({"path": "hello.txt", "content": "hi"})},
-    ]),
-    Message(role="assistant", content="写完了"),
-]
+_install_store = SkillInstallStore()
+if mode == "installed":
+    replies = [
+        Message(role="assistant", content="", tool_calls=[
+            {"id": "r1", "name": "read_skill_resource",
+             "arguments": json.dumps({"path": "references/checklist.md"})},
+        ]),
+        Message(role="assistant", content="检查完成：清单包含版本号。"),
+    ]
+elif review:
+    replies = [
+        Message(role="assistant", content="初次评审：建议补充验收。"),
+        Message(role="assistant", content="修订评审：已附 README.md:1 为依据。"),
+    ]
+else:
+    replies = [
+        Message(role="assistant", content="", tool_calls=[
+            {"id": "c1", "name": "write_file",
+             "arguments": json.dumps({"path": "hello.txt", "content": "hi"})},
+        ]),
+        Message(role="assistant", content="写完了"),
+    ]
 
 
 def build_skill(session, skill, repo_root, authorization):
     # 复用生产两件（与 assemble._skill_agent_factory 同式），只把 spec 钉成 demo
     registry = build_skill_registry(_mother, _audit, repo_root, authorization or _spec.authorization)
     return build_skill_agent(_spec, registry, session)
+
+
+def build_installed_skill(session, install_id, repo_root):
+    # 与生产 assemble._installed_skill_agent_factory 同式：项目只读 + 技能资源读取。
+    spec = _install_store.spec(install_id)
+    registry = build_third_party_skill_registry(
+        _mother, _audit, repo_root, _install_store.path(install_id))
+    return build_skill_agent(spec, registry, session)
 
 
 ctx = AppContext(
@@ -324,6 +347,8 @@ ctx = AppContext(
     todos=TodoStore(root / "todos.json"),
     skills={_spec.name: _spec},
     build_skill_agent=build_skill,
+    skill_install=_install_store,
+    build_installed_skill_agent=build_installed_skill,
 )
 uvicorn.run(create_app(ctx), host="127.0.0.1", port=int(sys.argv[2]), log_level="warning")
 """
@@ -1105,6 +1130,59 @@ def test_default_workspace_note_write_task_warns(task_server, browser):
     assert "Facta 自身仓库" in text
     assert "可写入" in text and "CI 配置" in text
     assert warning.get_attribute("data-risk") == "write"
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["installed"], indirect=True)
+def test_skills_page_zip_preview_install_and_create_task(task_server, browser):
+    """Spec C/D 浏览器闭环：ZIP → 预览 → 安装启用 → 用技能发起只读到 references。"""
+    base, _repo = task_server
+    page = browser.new_page()
+    page.goto(f"{base}/skills")
+    page.get_by_role("heading", name="技能", exact=True).wait_for()
+
+    sample = page.request.get(f"{base}/api/skills/sample.zip").body()
+    page.locator("#skill-upload").set_input_files({
+        "name": "release-checklist.zip",
+        "mimeType": "application/zip",
+        "buffer": sample,
+    })
+    page.locator("#skill-preview").wait_for()
+    assert "release-checklist" in page.locator("#skill-preview-title").inner_text()
+    assert "兼容性检查通过" in page.locator("#skill-preview").inner_text()
+
+    page.locator("#skill-install-enable").click()
+    installed_row = page.locator('.skill-installed__row[data-skill-id]')
+    installed_row.first.wait_for()
+    assert "release-checklist" in installed_row.first.inner_text()
+    assert "已启用" in installed_row.first.inner_text()
+
+    with page.expect_navigation():
+        installed_row.first.locator('[data-action="create-task"]').click()
+    assert "compose=task" in page.url and "preset=sk_" in page.url
+    page.wait_for_function("document.getElementById('task-preset').value.startsWith('sk_')")
+    assert "第三方技能" in page.locator("#task-scope").inner_text()
+
+    page.locator("#task-project").select_option("default")
+    page.locator("#input").fill("对照清单检查这份发布说明")
+    page.locator("#send").click()
+    page.wait_for_url("**/tasks?task=*")
+    task_id = parse_qs(urlsplit(page.url).query)["task"][0]
+    status = _wait_task_state(base, task_id, {"waiting-steer", "done", "failed", "blocked"})
+    assert status != "failed"
+
+    task = page.request.get(f"{base}/api/tasks/{task_id}").json()
+    assert task["skill_name"] == "release-checklist"
+    assert task["skill_source"] == "本地 ZIP"
+    assert task["skill_version"]
+    events = []
+    for log in (task_server.root / "audit").glob("audit-*.jsonl"):
+        events.extend(json.loads(line) for line in log.read_text(encoding="utf-8").splitlines())
+    assert any(
+        event.get("tool") == "read_skill_resource"
+        and "references/checklist.md" in json.dumps(event.get("args", {}), ensure_ascii=False)
+        for event in events
+    ), "只读任务必须实际读到技能自带 references/ 资料"
     page.close()
 
 
