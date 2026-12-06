@@ -277,6 +277,10 @@ On a fresh clone the dev server root has no index page — open a subpage direct
 | [docs/architecture.md](docs/architecture.md) | 系统架构（分层图、119 份 ADR 索引、在册触发信号）/ System architecture (layered diagram, index of 119 ADRs, registered trigger signals) |
 | [统一工作入口](docs/product-unified-delegation.md) · [开发 Spec](docs/spec-unified-delegation.md) | 输入框、委派模板、任务详情与兼容契约 / Shared composer, delegation templates, task details, and compatibility |
 | [docs/decisions/](docs/decisions/) | 架构决策记录（ADR 001–119，含否决档案）/ Architecture decision records (ADR 001–119, incl. rejected alternatives) |
+| [ISSUE_LEDGER.md](ISSUE_LEDGER.md) | 在册问题台账（级别 / 证据 / 状态 / 再评估条件）/ Issue ledger (severity, evidence, status, re-evaluation triggers) |
+| [docs/reviews/](docs/reviews/) | 评审与规划轮次索引及报告 / Review and planning round index |
+| [m5-acceptance-report.md](m5-acceptance-report.md) | M5 验收报告（自动化证据与未覆盖项）/ M5 acceptance report (automated evidence and gaps) |
+| [SECURITY.md](SECURITY.md) | 安全策略与私下披露渠道 / Security policy and private disclosure |
 | [docs/posts/](docs/posts/) | 对外设计文章（先仓库后外发）/ Outward design articles (repo-first) |
 | [docs/manual-test-cases.md](docs/manual-test-cases.md) | 人工测试用例集 / Manual test cases |
 | [docs/github-bot.md](docs/github-bot.md) | facta-bot 接入指南（issue 打 label 自动修、PR 自动审查的 GitHub 接入层配置手册）/ facta-bot integration guide (GitHub entry layer: label an issue to auto-fix, auto-review PRs) |
