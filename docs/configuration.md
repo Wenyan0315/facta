@@ -141,7 +141,7 @@ bash scripts/start.sh --port 8001
 数据根的默认值取决于安装方式：
 
 - 源码运行（`pip install -e .`）：仓库内 `data/`。
-- wheel 安装（`pip install facta-*.whl`）：`~/.facta/data`，避免写进 site-packages；
+- wheel 安装（`pip install dist/facta-*.whl`）：`~/.facta/data`，避免写进 site-packages；
   工作区默认是启动时的当前目录。
 
 设置 `FACTA_DATA_DIR` 后两边都整体迁移。
@@ -168,9 +168,11 @@ bash scripts/start.sh --port 8001
 至少要备份这些「丢了就没了」的内容：
 
 ```bash
-tar czf facta-backup.tgz \
-  data/notes data/skills data/graph.json data/learned \
-  data/projects/projects.json ~/.facta/user.md
+# data/projects/projects.json 与 ~/.facta/user.md 可能尚未生成；存在才加入备份
+args=(data/notes data/skills data/graph.json data/learned)
+[ -f data/projects/projects.json ] && args+=(data/projects/projects.json)
+[ -f "$HOME/.facta/user.md" ] && args+=(-C "$HOME" .facta/user.md)
+tar czf facta-backup.tgz "${args[@]}"
 ```
 
 ### 重置
@@ -205,7 +207,7 @@ MCP_SERVERS=/Users/you/.facta/mcp_servers.json
 ## 6. 自检
 
 ```bash
-python -m facta doctor
+FACTA_PROVIDER=mock python -m facta doctor   # 无 key 时；有 key 可去掉环境变量
 ```
 
 doctor 会检查 Python 版本、基础/可选依赖、`.env`、LLM key、embedding key 与 RAG 模式、

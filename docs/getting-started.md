@@ -202,7 +202,7 @@ python -m pip wheel . --no-deps -w dist/
 ### 5.2 在干净 venv 安装并启动
 
 ```bash
-python3.12 -m venv /tmp/facta-wheel
+python3 -m venv /tmp/facta-wheel
 source /tmp/facta-wheel/bin/activate
 
 # Web 入口需要 [web]；还要语义检索就换成 [web,rag]
@@ -217,7 +217,7 @@ facta-server
 
 # CLI 与环境自检
 facta mock
-facta doctor
+FACTA_PROVIDER=mock facta doctor   # 无 key 时；有 key 可直接 facta doctor
 ```
 
 pip 支持在本地 wheel 路径后带 extras，所以 `"dist/....whl[web]"` 这一条就够了；
@@ -233,7 +233,8 @@ wheel 和源码运行的默认位置不同：
 | 一键脚本 | `scripts/start.sh` | 无，直接用 `facta-server` / `facta` |
 
 首次启动空数据根不会报错：知识库/图谱同步会跳过。要加内容，把 `.md` 笔记放进
-`~/.facta/data/notes`、技能放进 `~/.facta/data/skills`。
+`~/.facta/data/notes`；技能放进 `~/.facta/data/skills`（该目录首次启动不会自动创建，
+需先 `mkdir -p ~/.facta/data/skills`）。
 
 ## 6. 四个入口怎么选
 

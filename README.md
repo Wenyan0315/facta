@@ -29,7 +29,7 @@ The first run creates `.venv`, installs `.[web]`, seeds `.env`, runs a self-chec
 - 上手步骤：[docs/getting-started.md](docs/getting-started.md) / Step-by-step guide
 - 全部配置项与数据布局：[docs/configuration.md](docs/configuration.md) / Configuration & data layout
 - 常见故障与自查：[docs/troubleshooting.md](docs/troubleshooting.md) / Troubleshooting
-- 环境自检：`python -m facta doctor` / Environment self-check
+- 环境自检：`python -m facta doctor`（无 key 时加 `FACTA_PROVIDER=mock`）/ Environment self-check (add `FACTA_PROVIDER=mock` when you have no key)
 
 ## 零配置演示 / Zero-Config Demo
 
@@ -219,7 +219,7 @@ Honest about current boundaries (M1–M4 ledger; nothing undelivered is claimed 
 |---|---|
 | Run 不做断点续跑 / No mid-run resume | Run 明细已落盘可回放（`data/tasks/runs/`）；但服务被杀留下的孤儿轮只以 `interrupted` 收口，不自动接着跑 / per-Run detail persists and replays; orphaned runs end as `interrupted` — nothing resumes them |
 | 任务事件续传有窗口 / Task-event replay window is bounded | 断线重连超出发射端 500 条环形缓冲就退化为全量快照自愈（幂等，大列表会闪一下）；任务面事件本身不落盘 / reconnects beyond the 500-event ring fall back to an idempotent full snapshot; task events themselves are not persisted |
-| 扩展不上 marketplace / Extension not on marketplace | VS Code 壳本地 `vsce package` 手工安装 / install the VS Code host locally via `vsce package` |
+| 扩展不上 marketplace / Extension not on marketplace | VS Code 壳本地打包：`cd vscode && npm install && npm run compile && npx --yes @vscode/vsce package`，再手工安装 `.vsix` / build locally with that sequence, then install the `.vsix` |
 | 无 CHANGELOG.md / No CHANGELOG.md | 变更历史真值源 = ADR + GitHub Release notes / change history lives in ADRs + GitHub Release notes |
 
 ---
@@ -252,21 +252,24 @@ Assembly follows a "single source of truth": CLI, Web and the GitHub bot all bui
 
 ### 前端开发 / Frontend dev
 
-`frontend/index.html` 只是本机的跳转页（meta refresh → `/fw/tasks.html`），已在 `.gitignore` 中，
-不是构建入口、也不随仓库分发。Vite 构建入口是 `tasks/memory/graph/notes/mcp/review/brief/projects.html`，
+本地可自建 `frontend/index.html` 作为跳转页（meta refresh → `/fw/tasks.html`）；该文件已在
+`.gitignore` 中，不是构建入口、也不随仓库分发。Vite 构建入口是
+`tasks/memory/graph/notes/mcp/review/brief/projects/skills.html`，
 产物落在 `src/facta/server/static/fw/`（入库）。
 
-`frontend/index.html` is only a local redirect page (meta refresh → `/fw/tasks.html`); it is gitignored,
-not a build entry, and not shipped. Vite builds `tasks/memory/graph/notes/mcp/review/brief/projects.html`
+You can create a local `frontend/index.html` redirect page (meta refresh → `/fw/tasks.html`);
+it is gitignored, not a build entry, and not shipped. Vite builds
+`tasks/memory/graph/notes/mcp/review/brief/projects/skills.html`
 into `src/facta/server/static/fw/` (tracked).
 
-新克隆后跑开发服务器，根路径没有入口页——直接打开子页面即可：
+新克隆后跑开发服务器，根路径没有入口页——直接打开子页面即可（Vite 默认只绑 `localhost`）：
 
 ```bash
-cd frontend && npm install && npm run dev     # 然后访问 /tasks.html
+cd frontend && npm install && npm run dev     # 然后访问 http://localhost:5173/fw/tasks.html
 ```
 
-On a fresh clone the dev server root has no index page — open a subpage directly (`/tasks.html`).
+On a fresh clone the dev server root has no index page — open a subpage directly at
+`http://localhost:5173/fw/tasks.html` (Vite binds `localhost` by default).
 
 ---
 
