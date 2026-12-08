@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from facta.core.telemetry import CallLedger, UsageLedger
 from facta.core.types import Message
+from facta.startup import missing_key
 
 if TYPE_CHECKING:  # 仅类型检查期导入：运行期由 get_llm 函数内导入（避免循环依赖）
     from facta.core.gateway import GatewayConfig
@@ -259,9 +260,7 @@ class OpenAICompatibleLLM(LLM):
 
         api_key = os.environ.get(f"{prefix}_API_KEY", "")
         if not api_key:
-            raise RuntimeError(
-                f"缺少 {prefix}_API_KEY：请先在项目根目录 .env 文件里配置它"
-            )
+            raise missing_key(prefix)
         # base_url / model 也允许环境变量覆盖
         # M7.5b 超时：网络卡住不能把程序一起卡死（默认 30s，{PREFIX}_TIMEOUT 可调）
         timeout = float(os.environ.get(f"{prefix}_TIMEOUT", "30"))
@@ -489,6 +488,10 @@ PROVIDERS: dict[str, dict[str, str | float]] = {
         "price_out": 10.0,
     },
 }
+
+# 入口校验用的完整可选清单：真供应商 + 教学模型（mock/echo/repeat）。
+# CLI 与 Web 共用这一份，别各自再拼一次。
+PROVIDER_CHOICES: tuple[str, ...] = tuple(sorted({*PROVIDERS, "mock", "echo", "repeat"}))
 
 
 def get_llm(

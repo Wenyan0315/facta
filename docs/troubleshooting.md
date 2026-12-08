@@ -8,16 +8,19 @@ python -m facta doctor
 
 每条按「现象 → 原因 → 命令 → 预期」组织。命令都假设你在仓库根目录。
 
-## 1. 启动时报 `RuntimeError: 缺少 DEEPSEEK_API_KEY`
+## 1. 启动时报「启动失败：缺少 DEEPSEEK_API_KEY」
 
 **现象**
 
 ```text
-RuntimeError: 缺少 DEEPSEEK_API_KEY：请先在项目根目录 .env 文件里配置它
+启动失败：缺少 DEEPSEEK_API_KEY —— 在项目根目录 .env（或当前 shell）填入 DEEPSEEK_API_KEY=sk-...；没有 key 也能先看：python -m facta demo（mock，不联网不花钱）；逐项自检：python -m facta doctor
 ```
 
+退出码为 2，终端里不会出现 traceback。
+
 **原因**：Web 默认供应商是 `deepseek`，没有 key 时 `assemble` 会诚实报错；
-`python -m facta.server` 本身不会自动退到 mock。
+`python -m facta.server` 本身不会自动退到 mock。入口把这类配置问题收敛成
+一句话（缺什么 / 去哪儿配 / mock 出口），只有真正的代码 bug 才保留 traceback。
 
 **命令**
 

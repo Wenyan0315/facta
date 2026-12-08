@@ -390,21 +390,41 @@ def _check_web_search() -> Check:
 
 
 def _collect_checks() -> list[Check]:
-    return [
-        _check_python(),
-        _check_base_deps(),
-        _check_web_deps(),
-        _check_rag_deps(),
-        _check_env_file(),
-        _check_llm_key(),
-        _check_embedding(),
-        _check_data_dir(),
-        _check_corpus(),
-        _check_port(),
-        _check_sandbox(),
-        _check_approval(),
-        _check_web_search(),
-    ]
+    """逐项跑探测；单项自身出错也记成「失败」，不拖垮整份报告。
+
+    自检的价值在于把环境事实一次说清。某个探测因异常配置（如畸形 env）
+    直接抛错时，若让异常冒出去，用户只会看到 traceback——其余检查结果
+    一起丢了。这里把单项错误收成一条失败项，其余照常输出。
+    """
+    specs = (
+        ("Python 版本", _check_python),
+        ("基础依赖", _check_base_deps),
+        ("Web 依赖", _check_web_deps),
+        ("RAG 可选依赖", _check_rag_deps),
+        (".env 配置", _check_env_file),
+        ("LLM key", _check_llm_key),
+        ("Embedding / RAG", _check_embedding),
+        ("数据目录", _check_data_dir),
+        ("演示语料", _check_corpus),
+        ("Web 端口", _check_port),
+        ("执行沙箱", _check_sandbox),
+        ("确认策略", _check_approval),
+        ("联网搜索", _check_web_search),
+    )
+    checks: list[Check] = []
+    for name, probe in specs:
+        try:
+            checks.append(probe())
+        except Exception as exc:  # noqa: BLE001  # 单项探测失败不能拖垮整份自检
+            checks.append(
+                Check(
+                    name,
+                    FAIL,
+                    f"自检项执行出错：{type(exc).__name__}: {exc}",
+                    "把这一行贴到 issue；先运行 python -m facta demo 看演示",
+                )
+            )
+    return checks
 
 
 def main() -> int:
