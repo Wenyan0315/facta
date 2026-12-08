@@ -16,6 +16,8 @@ import os
 import uvicorn
 from dotenv import load_dotenv
 
+from facta import startup
+from facta.core.llm import PROVIDER_CHOICES
 from facta.orchestrator.assemble import assemble
 from facta.server.app import create_app
 
@@ -32,9 +34,20 @@ def server_port() -> int:
 def main() -> None:
     load_dotenv()   # 先于 provider 读取：.env 里的 FACTA_PROVIDER 必须对本进程生效
     provider = os.environ.get("FACTA_PROVIDER") or os.environ.get("AGENT_PROVIDER", "deepseek")
-    ctx = assemble(provider)
+    # 配置问题（未知供应商 / 端口写错 / 缺 key）在入口收敛成一句话 + 退出码 2；
+    # 其他异常照旧冒泡，别把真 bug 吞成「配置错误」。
+    if provider not in PROVIDER_CHOICES:
+        startup.exit_with(startup.unknown_provider(provider, PROVIDER_CHOICES))
+    try:
+        port = server_port()
+    except ValueError:
+        startup.exit_with(startup.bad_port(os.environ.get("FACTA_SERVER_PORT", "")))
+    try:
+        ctx = assemble(provider)
+    except startup.StartupConfigError as exc:
+        startup.exit_with(exc)
     app = create_app(ctx)
-    uvicorn.run(app, host="127.0.0.1", port=server_port())
+    uvicorn.run(app, host="127.0.0.1", port=port)
 
 
 if __name__ == "__main__":

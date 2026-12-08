@@ -191,3 +191,16 @@ def test_main_exit_codes(monkeypatch):
         doctor.Check("x", doctor.OK, "fine"),
     ])
     assert doctor.main() == 0
+
+
+def test_broken_probe_becomes_failure_instead_of_traceback(monkeypatch):
+    """单项探测抛错：收成一条失败项，其余照常输出（doctor 不再整份崩掉）。"""
+    def boom():
+        raise RuntimeError("畸形配置")
+
+    monkeypatch.setattr(doctor, "_check_web_search", boom)
+    checks = doctor._collect_checks()
+    broken = next(c for c in checks if c.name == "联网搜索")
+    assert broken.status == doctor.FAIL
+    assert "畸形配置" in broken.detail
+    assert any(c.name == "Python 版本" for c in checks)   # 其余检查没被拖垮
