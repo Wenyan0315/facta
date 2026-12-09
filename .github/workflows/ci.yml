@@ -25,6 +25,11 @@ jobs:
           - os: macos-latest
             python-version: "3.12"
     runs-on: ${{ matrix.os }}
+    env:
+      # 094：CI 必须真跑浏览器冒烟——缺 playwright/chromium 判失败，不许 skip 过关。
+      FACTA_REQUIRE_BROWSER: "1"
+      # 失败现场要 trace：截帧 + DOM 快照随截图一起进 artifacts/browser。
+      FACTA_BROWSER_TRACE: "1"
     steps:
       - uses: actions/checkout@v5
 
@@ -145,7 +150,7 @@ jobs:
           diff -u "$RUNNER_TEMP/git-extra.before" "$RUNNER_TEMP/git-extra.after"
           diff -u "$RUNNER_TEMP/data.before" "$RUNNER_TEMP/data.after"
 
-      - name: 上传浏览器失败现场（task/runs JSON、截图、server 日志）
+      - name: 上传浏览器失败现场（截图、trace、task/runs JSON、server 日志）
         if: failure()
         uses: actions/upload-artifact@v4
         with:

@@ -5,8 +5,9 @@
 - memory 面板加载出分组标题（fw 构建产物真被伺服）；
 - 任务面板委派 → 待确认卡 → 批准 → done（118 验收钉子①，另起带技能的服务）。
 
-playwright 未装或 chromium 缺席时整模块 skip——本地不挡三门；
-CI 显式 `playwright install --with-deps chromium`，全部恒跑。
+playwright 未装或 chromium 缺席时本地整模块 skip，不挡三门；CI 用
+`FACTA_REQUIRE_BROWSER=1` 把这两种情况判成失败（不再靠 skip 过关），
+并开 trace：失败时每张页面落截图 + trace.zip 供 artifact 下载。
 """
 
 import json
@@ -23,7 +24,14 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-pytest.importorskip("playwright.sync_api", reason="playwright 未装：浏览器冒烟跳过")
+# CI 必跑：缺 playwright 时直接失败（本地仍 skip，不挡日常开发）。
+if os.environ.get("FACTA_REQUIRE_BROWSER") == "1":
+    try:
+        import playwright.sync_api  # noqa: F401
+    except ImportError as exc:
+        pytest.fail(f"CI 要求浏览器冒烟必跑，但 playwright 未安装：{exc}", pytrace=False)
+else:
+    pytest.importorskip("playwright.sync_api", reason="playwright 未装：浏览器冒烟跳过")
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeout  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
@@ -81,6 +89,26 @@ _STOP_GRACE = 15.0       # SIGTERM 后等子进程自退；超时才 kill，不�
 _RUN_TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 # 超时现场转储目录：CI 失败时整目录上传 artifact（见 .github/workflows/ci.yml）
 _ARTIFACT_DIR = Path(os.environ.get("FACTA_BROWSER_ARTIFACTS", "artifacts/browser"))
+# CI 必跑：缺 playwright/chromium 判失败而不是 skip；trace 只在需要时录，本地零开销。
+_REQUIRE_BROWSER = os.environ.get("FACTA_REQUIRE_BROWSER") == "1"
+_TRACE_BROWSER = os.environ.get("FACTA_BROWSER_TRACE") == "1"
+
+
+def _dump_page_failure(pages: list, tag: str) -> None:
+    """失败现场：还开着的页面各落一张截图 + 一份 trace（trace 未开录则只截图）。"""
+    out = _ARTIFACT_DIR / tag
+    for index, page in enumerate(pages):
+        if page.is_closed():
+            continue
+        try:
+            out.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return
+        with suppress(Exception):
+            page.screenshot(path=str(out / f"page{index}.png"), full_page=True)
+        if _TRACE_BROWSER:
+            with suppress(Exception):
+                page.context.tracing.stop(path=str(out / f"page{index}-trace.zip"))
 
 
 def _wait_ready(
@@ -202,15 +230,50 @@ def degraded_server(tmp_path_factory, wt_git_repo):
         _stop(proc)
 
 
+class _TracedBrowser:
+    """包一层 `new_page`：按需开 trace，并登记页面供失败转储。"""
+
+    def __init__(self, browser):
+        self._browser = browser
+        self.pages: list = []
+
+    def new_page(self, **kwargs):
+        page = self._browser.new_page(**kwargs)
+        if _TRACE_BROWSER:
+            with suppress(Exception):
+                page.context.tracing.start(screenshots=True, snapshots=True)
+        self.pages.append(page)
+        return page
+
+    def __getattr__(self, name):
+        return getattr(self._browser, name)
+
+
 @pytest.fixture(scope="module")
 def browser():
     with sync_playwright() as p:
         try:
             b = p.chromium.launch()
         except Exception as e:
-            pytest.skip(f"chromium 未安装（playwright install chromium）：{e}")
-        yield b
-        b.close()
+            msg = f"chromium 未安装（playwright install chromium）：{e}"
+            if _REQUIRE_BROWSER:
+                pytest.fail(f"CI 要求浏览器冒烟必跑，但启动失败：{msg}", pytrace=False)
+            pytest.skip(msg)
+        traced = _TracedBrowser(b)
+        try:
+            yield traced
+        finally:
+            b.close()
+
+
+@pytest.fixture(autouse=True)
+def _dump_browser_failure(request, browser):
+    """用例失败时把打开中的页面截图 + trace 落盘；通过则清空登记。"""
+    yield
+    report = getattr(request.node, "rep_call", None)
+    if report is not None and report.failed:
+        _dump_page_failure(browser.pages, request.node.name)
+    browser.pages.clear()
 
 
 def test_chat_page_shows_env_badge(server, browser):

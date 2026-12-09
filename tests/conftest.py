@@ -18,6 +18,14 @@ import sys
 import pytest
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """把各阶段报告挂到 item 上：浏览器失败转储靠 rep_call.failed 判断。"""
+    outcome = yield
+    report = outcome.get_result()
+    setattr(item, f"rep_{report.when}", report)
+
+
 @pytest.fixture(autouse=True)
 def _allow_testclient_host(monkeypatch):
     """ER-05 Host/Origin 守卫：TestClient 的默认 Host 是 testserver——只给测试放行。"""
