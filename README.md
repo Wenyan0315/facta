@@ -31,6 +31,14 @@ The first run creates `.venv`, installs `.[web]`, seeds `.env`, runs a self-chec
 - 常见故障与自查：[docs/troubleshooting.md](docs/troubleshooting.md) / Troubleshooting
 - 环境自检：`python -m facta doctor`（无 key 时加 `FACTA_PROVIDER=mock`）/ Environment self-check (add `FACTA_PROVIDER=mock` when you have no key)
 
+## 仓库脚本 / Repo Scripts
+
+| 脚本 | 用途 |
+|---|---|
+| `scripts/start.sh` | 源码一键启动：建 `.venv`、装依赖、自检，再按 mock / 真实模型启动 |
+| `scripts/coldstart_profile.py` | 冷启动逐段计时（mock / Web）：输出 import、装配、服务绑定、前端资源的中位数与占比；报告用，不设阈值 |
+| `scripts/check_pr_body.py` | PR 描述四问 + 视角自检门槛（CI 用） |
+
 ## 零配置演示 / Zero-Config Demo
 
 ```bash
