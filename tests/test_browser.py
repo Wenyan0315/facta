@@ -326,6 +326,112 @@ def test_memory_page_lists_groups(server, browser):
     page.close()
 
 
+def test_memory_page_loading_state_announces_progress(server, browser):
+    """加载态：请求未返回时明确说「正在加载记忆…」，而不是一句「加载中」。"""
+    page = browser.new_page()
+    page.add_init_script("""
+      const realFetch = window.fetch.bind(window);
+      window.fetch = (url, opts) => {
+        if (String(url).endsWith('/api/learned')) {
+          return new Promise((resolve) => {
+            window.__releaseMemory = () => resolve(realFetch(url, opts));
+          });
+        }
+        return realFetch(url, opts);
+      };
+    """)
+    page.goto(f"{server}/memory")
+    page.get_by_text("正在加载记忆…").wait_for()
+    page.evaluate("window.__releaseMemory()")
+    page.wait_for_selector("h3.memory-group-title")
+    page.get_by_text("正在加载记忆…").wait_for(state="detached")
+    page.close()
+
+
+def test_memory_page_load_failure_is_actionable_and_retryable(server, browser):
+    """失败态：说清失败原因与下一步，并且「重试」真的能把页面救回来。"""
+    page = browser.new_page()
+    calls = {"n": 0}
+
+    def handle(route):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            route.fulfill(
+                status=503,
+                content_type="application/json",
+                body=json.dumps({
+                    "detail": "记忆文件不可读：/tmp/learned/constraints.md（Permission denied）。"
+                              "请检查该文件或所在目录权限，然后重试。",
+                }),
+            )
+        else:
+            route.continue_()
+
+    page.route("**/api/learned", handle)
+    page.goto(f"{server}/memory")
+    alert = page.locator('[role="alert"]')
+    alert.wait_for()
+    text = alert.inner_text()
+    assert "记忆加载失败" in text
+    assert "请确认服务仍在运行" in text
+    assert "权限" in text
+    page.get_by_role("button", name="重试").click()
+    page.wait_for_selector("h3.memory-group-title")
+    page.close()
+
+
+def test_memory_page_empty_state_guides_next_action(server, browser):
+    """空态：告诉用户记忆从哪来，并给出对话/任务两个入口。"""
+    page = browser.new_page()
+    page.goto(f"{server}/memory")
+    empty = page.locator(".notes-banner", has_text="还没有记忆")
+    empty.wait_for()
+    assert empty.locator('a[href="/"]').count() == 1
+    assert empty.locator('a[href="/tasks"]').count() == 1
+    assert "对话" in empty.inner_text() and "任务" in empty.inner_text()
+    page.close()
+
+
+def test_memory_page_write_blocked_is_actionable(server, browser):
+    """阻塞态：磁盘/权限不可写时给出可行动文案，并允许重新载入。"""
+    page = browser.new_page()
+
+    def handle(route):
+        if route.request.method == "PUT":
+            route.fulfill(
+                status=503,
+                content_type="application/json",
+                body=json.dumps({
+                    "detail": "记忆文件不可写：/tmp/learned/constraints.md（Permission denied）。"
+                              "请检查该文件或所在目录权限，然后重试。",
+                }),
+            )
+        else:
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps([{
+                    "category": "constraints", "id": "abc12345",
+                    "date": "2026-12-10", "content": "唯一",
+                }]),
+            )
+
+    page.route("**/api/learned**", handle)
+    page.goto(f"{server}/memory")
+    entry = page.locator(".memory-entry")
+    entry.wait_for()
+    entry.hover()   # 条目操作按钮 hover 才显示（style.css 有意设计）
+    page.get_by_role("button", name="编辑", exact=True).click()
+    page.locator("textarea").fill("改过的内容")
+    page.get_by_role("button", name="保存", exact=True).click()
+    alert = page.locator('[role="alert"]')
+    alert.wait_for()
+    text = alert.inner_text()
+    assert "记忆文件不可写" in text and "请检查" in text
+    page.get_by_role("button", name="重新载入").wait_for()
+    page.close()
+
+
 def test_mcp_page_loads_manifest(server, browser):
     """106 第五入口：MCP 面板加载出清单信息（断言常驻文案，不依赖清单内容）。"""
     page = browser.new_page()

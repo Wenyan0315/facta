@@ -3552,8 +3552,18 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         out = []
         for category in PANEL_CATEGORIES:
             path = _learned_path(category)
-            # 懒迁移：旧文件无 id 注释 → 先补上，by-id 定位才有锚（幂等）
-            ensure_ids(path)
+            try:
+                # 先确认可读：read_learned 对坏文件降级为空（会话注入需要），
+                # 面板不能把「不可读」伪装成「没有记忆」。
+                if path.is_file():
+                    path.read_text(encoding="utf-8")
+                # 懒迁移：旧文件无 id 注释 → 先补上，by-id 定位才有锚（幂等）
+                ensure_ids(path)
+            except (OSError, UnicodeDecodeError) as exc:
+                raise HTTPException(
+                    503,
+                    f"记忆文件不可读：{path}（{exc}）。请检查该文件或所在目录权限，然后重试。",
+                ) from None
             for entry in read_learned(path):
                 out.append({
                     "category": category,
@@ -3576,13 +3586,20 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         path = _learned_path(category)
         if not path.is_file():
             raise HTTPException(404, "该类别暂无记忆")
-        ensure_ids(path)
-        current = next((e for e in read_learned(path) if e.id == line_id), None)
-        if current is None:
-            raise HTTPException(404, "条目不存在")
-        if visible_text(current) != body.base_content:
-            raise HTTPException(409, "条目已变化，请重新载入再改")
-        update_line_by_id(path, line_id, body.content.strip())
+        try:
+            path.read_text(encoding="utf-8")   # 与 GET 同理：不可读不能伪装成 404
+            ensure_ids(path)
+            current = next((e for e in read_learned(path) if e.id == line_id), None)
+            if current is None:
+                raise HTTPException(404, "条目不存在")
+            if visible_text(current) != body.base_content:
+                raise HTTPException(409, "条目已变化，请重新载入再改")
+            update_line_by_id(path, line_id, body.content.strip())
+        except OSError as exc:
+            raise HTTPException(
+                503,
+                f"记忆文件不可写：{path}（{exc}）。请检查该文件或所在目录权限，然后重试。",
+            ) from None
         return {"ok": True}
 
     @app.delete("/api/learned/{category}/{line_id}")
@@ -3592,11 +3609,18 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         path = _learned_path(category)
         if not path.is_file():
             raise HTTPException(404, "该类别暂无记忆")
-        ensure_ids(path)
-        # read_learned 默认过滤 inactive：已被撤回的条目再删 → 404（不重盖 tombstone）
-        if not any(e.id == line_id for e in read_learned(path)):
-            raise HTTPException(404, "条目不存在")
-        delete_line_by_id(path, line_id)
+        try:
+            path.read_text(encoding="utf-8")   # 与 GET 同理：不可读不能伪装成 404
+            ensure_ids(path)
+            # read_learned 默认过滤 inactive：已被撤回的条目再删 → 404（不重盖 tombstone）
+            if not any(e.id == line_id for e in read_learned(path)):
+                raise HTTPException(404, "条目不存在")
+            delete_line_by_id(path, line_id)
+        except OSError as exc:
+            raise HTTPException(
+                503,
+                f"记忆文件不可写：{path}（{exc}）。请检查该文件或所在目录权限，然后重试。",
+            ) from None
         return {"ok": True}
 
     # 知识语料面板（042）：notes 的列表/读取/保存 + 向量库同步。
