@@ -144,6 +144,11 @@ class MockLLM(LLM):
     它不智能，但「输入消息 -> 输出回复」的行为和真模型一致，
     刚好用来验证调用链路的正确性。
 
+    演示脚本（P0-01）：只读最后一条 **user** 消息，不读 `messages[-1]`——
+    投影会在尾部追加「今天：…」等 system stamp，旧实现会把内部上下文当成
+    用户的话复读。回复按场景固定：项目介绍、模拟修改预览、自行输入兜底；
+    三种都不改真实文件，也不调用真实模型。
+
     降级兜底（S4 评审 #5）：作为 FallbackLLM 的最后一名候选时，
     回复自带「⚠️ 真模型暂时不可用」前缀——诚实降级，不装正常。
     """
@@ -156,14 +161,67 @@ class MockLLM(LLM):
     def generate(
         self, messages: list[Message], tools: list[dict] | None = None
     ) -> Message:
-        last = messages[-1].content
-        reply = (
-            f"[mock] 本轮共收到 {len(messages)} 条历史，最新一句：「{last}」"
-            "—— 接上真模型后，这里才是真正的回答。"
-        )
+        user_text = _last_user_text(messages)
+        reply = _mock_scripted_reply(user_text)
         if self._degraded:
             reply = "⚠️ 真模型暂时不可用，这是降级回复。\n\n" + reply
         return Message(role="assistant", content=reply)
+
+
+def _last_user_text(messages: list[Message]) -> str:
+    """最后一条用户消息的文本；没有用户消息返回空串（不拿 system 充数）。"""
+    for message in reversed(messages):
+        if message.role == "user" and message.content.strip():
+            return message.content.strip()
+    return ""
+
+
+def _mock_scripted_reply(user_text: str) -> str:
+    """演示脚本 fixture：介绍 / 模拟修改预览 / 自行输入三条路径。"""
+    if not user_text:
+        return (
+            "[mock] 演示模式：这是脚本化回复，未调用真实模型。\n\n"
+            "当前消息里没有用户输入，只有系统上下文；"
+            "我不会把内部时间戳当成你的话。"
+        )
+    if (
+        "介绍" in user_text and ("项目" in user_text or "facta" in user_text.lower())
+    ) or ("项目" in user_text and ("什么" in user_text or "用途" in user_text)):
+        return (
+            "[mock] 演示模式：以下为脚本化示例，未调用真实模型。\n\n"
+            "Facta 是一个个人 AI Agent：按项目和技能把长任务委派到后台，"
+            "在任务面板跟踪进度、审批写入、调整方向。\n"
+            "主要模块：\n"
+            "- 任务与审批：/tasks 创建任务；写文件、跑命令前需要你批准。\n"
+            "- 知识库与记忆：notes/ 存示例笔记，memory/ 存会话记忆。\n"
+            "- 技能：skills/ 下的 demo-guide（只读）与 demo-note-taker（可写）。\n"
+            "启动方式：`python -m facta demo`（数据落在演示目录，不碰真实仓库）。\n"
+            "来源：随包演示脚本与 notes/facta-demo-使用指南.md。"
+        )
+    if any(word in user_text for word in ("修改", "改成", "改一下", "写", "新增", "添加", "删除", "重构", "修复")):
+        return (
+            "[mock] 演示模式：以下为脚本化的修改预览，未调用真实模型，"
+            "也不会修改任何真实文件。\n\n"
+            f"模拟目标：{user_text}\n"
+            "示意 diff（固定演示样例，不代表你的真实文件）：\n"
+            "```diff\n"
+            "--- /dev/null\n"
+            "+++ b/demo-preview.txt\n"
+            "@@ -0,0 +1,2 @@\n"
+            "+Facta 演示修改\n"
+            "+这行只存在于模拟预览中\n"
+            "```\n"
+            "模拟测试：`pytest -q` → 1 passed（模拟结果，未执行真实测试）。\n"
+            "说明：真实任务需要你批准后才会写入文件并运行测试。"
+        )
+    return (
+        "[mock] 演示模式：这是脚本化回复，未调用真实模型。\n\n"
+        f"我收到了你的输入：「{user_text}」。\n"
+        "演示脚本支持两条引导路径：\n"
+        "- 输入「介绍这个项目」：看项目用途、主要模块和启动方式。\n"
+        "- 输入「模拟修改 README」：看一段示意 diff 和模拟测试结果（不会修改真实文件）。\n"
+        "你也可以继续输入自己的问题；接入真实模型后，这里会给出真实回答。"
+    )
 
 class EchoLLM(LLM):
     """模拟模型：不联网、不要 key，先用它把整条链路跑通。

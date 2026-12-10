@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from facta import demo
+from facta.core.types import Message
 from facta.demo import prepare
 from facta.skills import load_skills
 
@@ -63,6 +64,69 @@ def test_prepare_reset_restores_demo_files_only(tmp_path: Path) -> None:
     assert f"notes/{demo_note.name}" in copied
     assert demo_note.read_text(encoding="utf-8") != "被改坏了"
     assert user_note.read_text(encoding="utf-8") == "保留"
+
+
+# ---- 演示脚本：MockLLM 只读用户消息，按场景固定回复 ----
+
+
+def _mock_reply(messages: list[Message], degraded: bool = False) -> str:
+    from facta.core.llm import MockLLM
+
+    return MockLLM(degraded=degraded).generate(messages).content
+
+
+def test_mock_ignores_internal_time_stamp() -> None:
+    """投影尾部的「今天：…」是 system stamp，不能当用户最后一句话。"""
+    reply = _mock_reply([
+        Message(role="system", content="系统人设"),
+        Message(role="user", content="你好"),
+        Message(role="system", content="今天：2026-12-10（周四）晚间"),
+    ])
+
+    assert "你好" in reply
+    assert "今天：" not in reply
+
+
+def test_mock_intro_script_delivers_project_intro() -> None:
+    reply = _mock_reply([Message(role="user", content="介绍这个项目")])
+
+    assert "Facta" in reply
+    assert "主要模块" in reply and "启动方式" in reply
+    assert "来源：" in reply
+    assert "未调用真实模型" in reply
+
+
+def test_mock_modify_script_previews_diff_without_writing() -> None:
+    reply = _mock_reply([Message(role="user", content="模拟修改 README")])
+
+    assert "```diff" in reply
+    assert "模拟测试" in reply
+    assert "不会修改任何真实文件" in reply
+
+
+def test_mock_freeform_input_gets_guidance_not_time_stamp() -> None:
+    reply = _mock_reply([Message(role="user", content="随便聊聊")])
+
+    assert "随便聊聊" in reply
+    assert "介绍这个项目" in reply and "模拟修改" in reply
+    assert "今天：" not in reply
+
+
+def test_mock_without_user_message_does_not_repeat_system_stamp() -> None:
+    reply = _mock_reply([
+        Message(role="system", content="系统人设"),
+        Message(role="system", content="今天：2026-12-10（周四）晚间"),
+    ])
+
+    assert "没有用户输入" in reply
+    assert "今天：" not in reply
+
+
+def test_mock_degraded_prefix_is_kept() -> None:
+    reply = _mock_reply([Message(role="user", content="你好")], degraded=True)
+
+    assert reply.startswith("⚠️ 真模型暂时不可用")
+    assert "[mock]" in reply
 
 
 # ---- 隔离边界：demo 子进程的环境变量全部落在演示数据根 ----
