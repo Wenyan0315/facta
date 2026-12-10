@@ -475,6 +475,8 @@ def test_mcp_page_loading_state_announces_progress(server, browser):
     """)
     page.goto(f"{server}/mcp")
     page.get_by_text("正在加载 MCP 配置…").wait_for()
+    # 加载文案可能先于 /api/mcp 请求渲染；等拦截钩子就位再放行，避免竞态。
+    page.wait_for_function("typeof window.__releaseMcp === 'function'")
     page.evaluate("window.__releaseMcp()")
     page.get_by_text("清单文件：").wait_for()
     page.get_by_text("正在加载 MCP 配置…").wait_for(state="detached")
