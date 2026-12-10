@@ -118,6 +118,22 @@ jobs:
           set -o pipefail
           python -m pytest -q
 
+      # 冷启动基线（report-only）：只记录分段耗时，不设阈值、不阻塞合并。
+      # 口径见 docs/prd-skill-install-p0.md §9.2 与 scripts/coldstart_profile.py。
+      - name: 冷启动耗时基线（report-only）
+        if: runner.os == 'Linux' && matrix.python-version == '3.12'
+        continue-on-error: true
+        run: python scripts/coldstart_profile.py --runs 3 | tee "$RUNNER_TEMP/coldstart.txt"
+
+      - name: 上传冷启动基线（report-only）
+        if: always() && runner.os == 'Linux' && matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coldstart-baseline
+          path: ${{ runner.temp }}/coldstart.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
       # 覆盖率只做基线观测：不设 fail-under、不阻塞合并。先攒数据，再决定是否加门禁。
       - name: 上传覆盖率报告（report-only）
         if: always() && runner.os == 'Linux' && matrix.python-version == '3.12'
