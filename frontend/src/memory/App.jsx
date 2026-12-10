@@ -57,13 +57,14 @@ function Entry({ entry, onChanged }) {
     }
   };
 
-  // 失败提示横幅（与 notes 同款）：409/404 都是「磁盘版本已变了」，
-  // 给一键重拉；其余文案如实展示
+  // 失败提示横幅（与 notes 同款）：409/404 是「磁盘版本已变了」，
+  // 5xx 是磁盘/权限类阻塞——两类都先重拉再判断；4xx 其余文案如实展示。
+  const reload = () => { setErr(null); setMode(null); onChanged(); };
   const errBanner = err && (
-    <div class="notes-banner notes-banner-err">
+    <div class="notes-banner notes-banner-err" role="alert">
       <span>{err.message}</span>
-      {(err.status === 409 || err.status === 404) && (
-        <button onClick={() => { setErr(null); setMode(null); onChanged(); }}>重新载入</button>
+      {(err.status === 409 || err.status === 404 || err.status >= 500) && (
+        <button onClick={reload}>重新载入</button>
       )}
     </div>
   );
@@ -114,18 +115,38 @@ export default function App() {
     try {
       const entries = await fetchLearned();
       setState({ entries });
-    } catch {
-      setState({ error: true });
+    } catch (e) {
+      setState({ error: e.message || "未知错误" });
     }
+  };
+
+  const retry = () => {
+    setState({ loading: true });
+    load();
   };
 
   useEffect(() => { load(); }, []);   // 挂载即拉一次；记忆是落盘资产，无轮询必要
 
-  if (state.loading) return <p class="muted">加载中…</p>;
-  if (state.error) return <p class="muted">加载失败</p>;
+  if (state.loading) return <p class="muted" role="status">正在加载记忆…</p>;
+  if (state.error) {
+    return (
+      <div class="notes-banner notes-banner-err" role="alert">
+        <span>记忆加载失败：{state.error} 请确认服务仍在运行，然后点「重试」。</span>
+        <button onClick={retry}>重试</button>
+      </div>
+    );
+  }
 
   return (
     <div>
+      {state.entries.length === 0 && (
+        <div class="notes-banner">
+          <span>
+            还没有记忆。在<a href="/">「对话」</a>里让 Facta 记住结论，或完成一个
+            <a href="/tasks">「任务」</a>后，固化出的内容会出现在这里。
+          </span>
+        </div>
+      )}
       {CATEGORY_ORDER.map((category) => {
         const items = state.entries.filter((e) => e.category === category);
         return (

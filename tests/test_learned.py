@@ -537,3 +537,28 @@ def test_api_update_after_delete_returns_404(monkeypatch, tmp_path):
     assert client.delete(f"/api/learned/constraints/{entry['id']}").status_code == 404
     assert md.read_bytes() == after_delete                # tombstone 不被重盖
 
+
+def test_api_write_maps_disk_error_to_actionable_503(monkeypatch, tmp_path):
+    """磁盘/权限类失败 → 503 + 可行动文案，不漏成 500，也不伪装成 404。"""
+    client = _client(monkeypatch, tmp_path)
+    md = tmp_path / "constraints.md"
+    md.write_text("- [2026-09-13] 甲\n", encoding="utf-8")
+    (entry,) = client.get("/api/learned").json()
+
+    def boom(*_args, **_kwargs):
+        raise OSError(13, "Permission denied")
+
+    monkeypatch.setattr("facta.server.app.update_line_by_id", boom)
+    resp = client.put(
+        f"/api/learned/constraints/{entry['id']}",
+        json={"content": "改", "base_content": "甲"},
+    )
+    assert resp.status_code == 503
+    assert "记忆文件不可写" in resp.json()["detail"]
+    assert "请检查该文件或所在目录权限" in resp.json()["detail"]
+
+    monkeypatch.setattr("facta.server.app.delete_line_by_id", boom)
+    resp = client.delete(f"/api/learned/constraints/{entry['id']}")
+    assert resp.status_code == 503
+    assert "记忆文件不可写" in resp.json()["detail"]
+
