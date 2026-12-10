@@ -96,7 +96,7 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 | PROD-08 | 推荐只读任务无交付内容却显示“完成” | [§2.2 L64](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L64) | **已修复** | PR #179：`frontend/src/tasks/status.js` 三态（已验收 / 执行结束只读 / 执行结束未验收）；`TaskCard.jsx`、`App.jsx` 指标拆分；`test_readonly_done_is_not_counted_as_finished` 等 3 条浏览器用例 |
 | PROD-09 | 新任务显示“未设置验收（存量任务）” | [§2.2 L65](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L65) | **已修复** | PR #181：`app.py:1367-1372` 不再写 `legacy_unverified`；`task.py:219-225` 不再按 done 补报；T8 断言 task 与 `to_dict` 均为空串；无契约界面显示「未设置验收」 |
 | PROD-10 | 无持续可见的全局 mock 标识 | [§2.2 L66](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L66) | **已修复** | PR #178：`/api/status` 返回 `provider`；`navigation.js` 全局徽章「演示模式 · 模拟输出」；`test_navigation_shows_mock_badge_on_every_page` / `_hides_mock_badge_for_real_provider` |
-| PROD-11 | 审批主界面展示原始 JSON；任务摘要 Markdown 未渲染 | [§2.2 L67](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L67) | **未处理** | `ApprovalPanel.jsx:50/60/175` 仍用 JSON/`<pre>`；`frontend/src/tasks/` 无 Markdown 渲染器 |
+| PROD-11 | 审批主界面展示原始 JSON；任务摘要 Markdown 未渲染 | [§2.2 L67](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L67) | **部分** | PR #182：审批项改为「做什么／动哪个文件／为什么需要你批／批了会怎样」摘要，原始 JSON 折叠在「原始参数（JSON）」；`test_delegate_task_confirm_approve_done` 断言摘要与折叠行为。**剩余**：任务摘要 Markdown 仍未渲染（`frontend/src/tasks/` 无 Markdown 渲染器） |
 | PROD-12 | 失效临时路径项目无删除/清理入口 | [§2.2 L68](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L68) | **未处理** | `src/facta/server/app.py` 与 `frontend/src` 均未找到项目删除端点/入口 |
 
 ### 5.2 P0 六项（单独列出）
@@ -108,4 +108,4 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 | PROD-P0-03 | 统一用户可见状态（执行/待处理/待验收/已验收/失败/取消） | [§13 L533](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L533) | **已修复** | PR #179；PROD-08 关闭；含“只读任务不算执行结束” |
 | PROD-P0-04 | 限制 `legacy_unverified`，修新任务“存量任务” | [§13 L534](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L534) | **已修复** | PR #181；PROD-09 关闭 |
 | PROD-P0-05 | 默认 Coding 主路径（仓库→目标→变更→测试→交付） | [§13 L535](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L535) | **未处理** | PROD-01/02/05/12 的上层收敛 |
-| PROD-P0-06 | 审批人话摘要（目标/diff/影响/可逆/授权范围） | [§13 L536](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L536) | **未处理** | PROD-11 |
+| PROD-P0-06 | 审批人话摘要（目标/diff/影响/可逆/授权范围） | [§13 L536](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L536) | **已修复** | PR #182：`ApprovalSummary.jsx` 四问摘要（做什么／动哪个文件／为什么需要你批／批了会怎样，含授权范围与拒绝后果），`ApprovalPanel` 与 `ConfirmCard` 共用；原始参数默认折叠；「编辑参数后批准」保留。PROD-11 的审批 JSON 部分关闭 |
