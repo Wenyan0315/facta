@@ -976,8 +976,18 @@ def test_delegate_task_confirm_approve_done(task_server, browser):
     page.reload()
     page.wait_for_selector('[data-testid="approval-approve"]')
     assert page.locator('[data-testid="approval-approve"]').count() == 1
+    assert page.locator('[data-testid="approval-edit-btn"]').count() == 1
     assert page.locator('[data-testid="confirm-card"]').count() == 0
-    assert "后续" in page.locator('[data-kind="write-auth"]').inner_text()
+    # P0-06 人话摘要：四问先行，原始 JSON 默认折叠（不展开也能安全决策）。
+    summary = page.locator('[data-testid="approval-summary"]').inner_text()
+    assert "写入项目文件" in summary
+    assert "hello.txt" in summary
+    assert "为什么需要你批" in summary and "批了会怎样" in summary
+    assert "后续" in summary
+    raw = page.locator('[data-testid="approval-raw-args"]')
+    assert raw.locator("pre").is_visible() is False
+    raw.locator("summary").click()
+    assert '"path": "hello.txt"' in raw.locator("pre").inner_text()
 
     page.click('[data-testid="approval-approve"]')
     _wait_task_status(page, "done")

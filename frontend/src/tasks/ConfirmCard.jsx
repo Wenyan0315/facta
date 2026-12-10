@@ -1,12 +1,7 @@
 // 旧式 Run 确认只承接没有持久审批 ID 的事件。有 ID 的确认由 ApprovalPanel 处理。
 import { useEffect, useState } from "preact/hooks";
+import ApprovalSummary from "./ApprovalSummary.jsx";
 import { confirmRun } from "./api.js";
-
-// kind → 授权文案（后端 skills.WRITE_AUTH_GUARD = "write-auth"，ADR 117 §3 +
-// 118 §3：写档任务首写停，批准后本任务后续写操作免停）。空 kind = 普通确认。
-const KIND_NOTE = {
-  "write-auth": "本任务写授权：批准后本任务后续写操作免停。",
-};
 
 // fold：最后一条 confirm.request 之后若没有 confirm.resolved，则它仍悬着。
 export function foldConfirm(events) {
@@ -64,10 +59,7 @@ export default function ConfirmCard({ runId, onDecided }) {
     <div class="confirm-box" data-testid="confirm-card">
       <div class="confirm-title">需要你的确认</div>
       <div class="confirm-tool">工具：{pending.tool}</div>
-      {pending.kind && KIND_NOTE[pending.kind] ? (
-        <div class="tp-kind-note" data-kind={pending.kind}>{KIND_NOTE[pending.kind]}</div>
-      ) : null}
-      <pre class="confirm-args">{JSON.stringify(pending.arguments, null, 2)}</pre>
+      <ApprovalSummary item={pending} />
       {err ? <div class="tp-err">{err}</div> : null}
       {/* 不用聊天页那套 #confirm-approve/#confirm-reject 的 id：本页可能同时展开
           多张待确认卡，重复 id 会让选择器与样式失准。data-testid 供 Playwright。 */}
