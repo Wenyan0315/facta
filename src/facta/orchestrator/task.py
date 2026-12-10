@@ -260,7 +260,10 @@ def resolve_binding(repo_root: str, target_branch: str) -> tuple[WorkspaceBindin
         return None, ""   # 未选项目：现状语义不变
     root = Path(repo_root).expanduser()
     if not root.exists():
-        return None, f"仓库路径不存在：{repo_root}"
+        return None, (
+            f"仓库路径不存在：{repo_root}。"
+            "请选择已登记项目或 Facta 默认工作区，或填写存在的 Git 仓库路径。"
+        )
     code, out = _git(["rev-parse", "--show-toplevel"], root)
     if code != 0:
         return None, f"不是 Git 仓库（{repo_root}）：{out}"

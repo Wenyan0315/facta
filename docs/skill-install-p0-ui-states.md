@@ -13,9 +13,9 @@
 
 | 状态 | 用户看到什么 | 下一步动作 | 复用的现有组件 |
 |---|---|---|---|
-| 空 | 精选筛选无结果时显示「没有匹配的精选条目。」；上传区与链接区始终可见 | 清空筛选，或去「来源设置 → 外部目录」打开 skills.sh 找链接 | `.skill-panel`、`.skill-note`、`.tp-btn` |
-| 加载 | 首次进入显示「正在加载技能目录…」（`role="status"`）；动作进行中按钮置灰并禁用文件选择/预览/安装 | 等待当前动作结束；不重复点击 | `role="status"` 文本、`.tp-btn[disabled]`、文件选择 `disabled` |
-| 失败 | 页头出现 `.skill-error`（`role="alert"`）：目录加载失败显示后端错误文本；上传/链接预览失败显示解析、限额或远端拒绝原因 | 修正输入后重新选择 ZIP 或再点「预览」；页面级加载失败刷新页面重试 | `.skill-error`、`.tp-btn-primary`、原生文件选择 |
+| 空 | 精选筛选无结果时显示「没有匹配的精选条目。」和「清空筛选」按钮；上传区与链接区始终可见 | 点「清空筛选」，或去「来源设置 → 外部目录」打开 skills.sh 找链接 | `.skill-panel`、`.skill-note`、`.tp-btn` |
+| 加载 | 首次进入显示「正在加载技能目录…」；动作进行中显示「正在解析 ZIP… / 正在预览链接… / 正在安装并启用…」等（`role="status"`），按钮置灰并禁用文件选择/预览/安装 | 等待当前动作结束；不重复点击 | `role="status"` 文本、`.tp-btn[disabled]`、文件选择 `disabled` |
+| 失败 | 页头 `.skill-error`（`role="alert"`）：目录加载失败显示「技能目录加载失败：…。请刷新页面重试。」；坏 ZIP 显示「不是有效的 ZIP 文件：请确认选择的是 .zip，且包内有 SKILL.md，然后重新选择。」；数据目录不可写显示「技能数据目录不可写：…。请检查数据目录权限，或用 --data-dir 指向可写目录后重启。」 | 按错误里的动作修正后重试；只读目录需改数据目录后重启 | `.skill-error`、`.tp-btn-primary`、原生文件选择 |
 | 阻塞 | 预览不兼容时：`不兼容：…。可以仅安装并保持停用，安装后不会运行。`；安装按钮只剩「仅安装，先停用」可用 | 点「仅安装，先停用」保留内容但不运行，或「关闭」换一个技能 | `.skill-warn`、`role="alert"`、`.tp-btn[disabled]` |
 
 补充：
@@ -24,6 +24,20 @@
   与原生 radio。
 - 精选条目的可信度用徽章说明：已验证显示「离线示例已验证」，未验证显示
   「兼容性待验证」；未验证条目不给安装按钮，只给「去仓库查看」。
+
+### 1.1 测试覆盖
+
+| 状态 | 用例 |
+|---|---|
+| 已安装空态 | `tests/test_browser.py::test_skills_installed_empty_state_guides_to_discover` |
+| 目录加载 / 安装中 | `tests/test_browser.py::test_skills_loading_state_announces_progress`、`test_skills_install_busy_state_announces_progress` |
+| 坏 ZIP | `tests/test_browser.py::test_skills_bad_zip_error_is_actionable`；后端 `test_http_upload_bad_zip_is_actionable` |
+| 只读数据目录 | 后端 `test_http_install_unwritable_data_dir_is_actionable`（HTTP 503 + 可行动文案） |
+| 不兼容（阻塞） | `tests/test_browser.py::test_skills_incompatible_preview_is_blocked_with_way_out` |
+| 任务路径不存在 | `tests/test_browser.py::test_task_form_missing_repo_path_error_is_actionable` |
+
+> 无 key：非 mock provider 缺 key 时服务启动即退出（一句话首错 + 退出码 2），
+> 技能页不可达，因此没有界面状态；由 `tests/test_startup_errors.py` 覆盖。
 
 ## 2. 技能预览弹窗
 
@@ -41,7 +55,7 @@
 | 空 | 「还没有安装第三方技能。先去「发现技能」上传 ZIP 或从链接预览。」 | 点「去发现技能」切到发现页 | `.skill-panel`、`.tp-btn` |
 | 加载 | 标签页计数不显示加载动画；切换/刷新期间沿用页头「正在加载技能目录…」 | 等待目录刷新完成 | `role="status"`、标签页 `aria-current` |
 | 失败 | 启用/停用/卸载失败时页头 `.skill-error`；卸载被引用时显示「技能仍被 N 个未结束任务引用，请先结束对应任务再卸载」并列出任务号 | 先结束对应任务再卸载，或保留技能 | `.skill-error`、`.skill-note`、原生 `confirm` |
-| 阻塞 | 安装文件缺失时条目带「文件缺失」徽章；未启用或不可用时不出现「用此技能创建任务」 | 重新安装该技能，或先「启用」；仍不可用则卸载后重装 | `.skill-badge.warn`、`.skill-actions` |
+| 阻塞 | 安装文件缺失时条目带「文件缺失」徽章，并提示「技能文件缺失，当前无法启用或创建任务；请卸载后重新安装。」；此时不显示启用/停用与「用此技能创建任务」 | 卸载后重新安装该技能 | `.skill-badge.warn`、`.skill-note`、`.skill-actions` |
 
 ## 4. `/skills` · 来源设置
 

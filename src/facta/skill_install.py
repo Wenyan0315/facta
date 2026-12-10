@@ -563,7 +563,10 @@ def _http_get(url: str, *, limit: int = MAX_REMOTE_BYTES) -> bytes:
     try:
         resp = urlopen(req, timeout=20)   # noqa: S310 - 地址已由 parse_remote_url 限定
     except OSError as exc:
-        raise InstallError("下载失败：来源不可访问或网络不可用") from exc
+        raise InstallError(
+            "下载失败：来源不可访问或网络不可用。"
+            "请确认链接指向公开的 GitHub 技能目录，或稍后重试。"
+        ) from exc
     with resp:
         final = urlsplit(resp.geturl())
         if final.hostname not in _FETCH_HOSTS:
@@ -588,7 +591,10 @@ def _resolve_commit(repo: str, ref: str) -> str:
         payload = json.loads(data)
         sha = str(payload["sha"])
     except (ValueError, KeyError, TypeError):
-        raise InstallError("无法从 GitHub 解析固定提交（仓库或分支不可访问）") from None
+        raise InstallError(
+            "无法从 GitHub 解析固定提交（仓库或分支不可访问）。"
+            "请确认仓库公开，且分支与技能目录存在。"
+        ) from None
     if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
         raise InstallError("GitHub 返回的提交标识不合法")
     return sha
@@ -831,7 +837,9 @@ class SkillInstallStore:
         try:
             zf = zipfile.ZipFile(io.BytesIO(data))
         except zipfile.BadZipFile:
-            raise InstallError("不是有效的 ZIP 文件") from None
+            raise InstallError(
+                "不是有效的 ZIP 文件：请确认选择的是 .zip，且包内有 SKILL.md，然后重新选择。"
+            ) from None
         with zf:
             infos = zf.infolist()
             if len(infos) > MAX_ZIP_ENTRIES:

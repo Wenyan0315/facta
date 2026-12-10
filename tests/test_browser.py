@@ -10,6 +10,7 @@ playwright 未装或 chromium 缺席时本地整模块 skip，不挡三门；CI 
 并开 trace：失败时每张页面落截图 + trace.zip 供 artifact 下载。
 """
 
+import io
 import json
 import os
 import socket
@@ -18,6 +19,7 @@ import sys
 import time
 import urllib.request
 import uuid
+import zipfile
 from contextlib import suppress
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -1313,6 +1315,135 @@ def test_skills_page_zip_preview_install_and_create_task(task_server, browser):
         and "references/checklist.md" in json.dumps(event.get("args", {}), ensure_ascii=False)
         for event in events
     ), "只读任务必须实际读到技能自带 references/ 资料"
+    page.close()
+
+
+def test_skills_installed_empty_state_guides_to_discover(server, browser):
+    """空态：没装任何技能时给出明确下一步，且按钮真的切到发现页。"""
+    page = browser.new_page()
+    page.goto(f"{server}/skills")
+    page.get_by_role("button", name="已安装").click()
+    panel = page.locator(".skill-installed .skill-panel")
+    panel.wait_for()
+    assert "还没有安装第三方技能" in panel.inner_text()
+    page.get_by_role("button", name="去发现技能").click()
+    page.get_by_text("上传 ZIP").wait_for()
+    page.close()
+
+
+def test_skills_loading_state_announces_progress(server, browser):
+    """加载态：目录请求未返回时页面要明确说「正在加载技能目录…」。"""
+    page = browser.new_page()
+    page.add_init_script("""
+      const realFetch = window.fetch.bind(window);
+      window.fetch = (url, opts) => {
+        if (String(url).includes('/api/skills/catalog')) {
+          return new Promise((resolve) => {
+            window.__releaseCatalog = () => resolve(realFetch(url, opts));
+          });
+        }
+        return realFetch(url, opts);
+      };
+    """)
+    page.goto(f"{server}/skills")
+    page.get_by_text("正在加载技能目录…").wait_for()
+    page.evaluate("window.__releaseCatalog()")
+    page.get_by_text("上传 ZIP").wait_for()
+    page.get_by_text("正在加载技能目录…").wait_for(state="detached")
+    page.close()
+
+
+def test_skills_install_busy_state_announces_progress(server, browser):
+    """安装中：按钮置灰之外还要说正在做什么，避免用户以为没反应。"""
+    page = browser.new_page()
+    page.add_init_script("""
+      const realFetch = window.fetch.bind(window);
+      window.fetch = (url, opts) => {
+        if (String(url).endsWith('/api/skills/install')) {
+          return new Promise((resolve) => {
+            window.__releaseInstall = () => resolve(realFetch(url, opts));
+          });
+        }
+        return realFetch(url, opts);
+      };
+    """)
+    page.goto(f"{server}/skills")
+    page.get_by_text("上传 ZIP").wait_for()
+    sample = page.request.get(f"{server}/api/skills/sample.zip").body()
+    page.locator("#skill-upload").set_input_files({
+        "name": "release-checklist.zip",
+        "mimeType": "application/zip",
+        "buffer": sample,
+    })
+    page.locator("#skill-preview").wait_for()
+    page.locator("#skill-install-enable").click()
+    page.get_by_text("正在安装并启用…").wait_for()
+    page.evaluate("window.__releaseInstall()")
+    page.locator(".skill-installed__row[data-skill-id]").first.wait_for()
+    page.close()
+
+
+def test_skills_bad_zip_error_is_actionable(server, browser):
+    """失败态：坏 ZIP 的文案要告诉用户改什么、怎么重试。"""
+    page = browser.new_page()
+    page.goto(f"{server}/skills")
+    page.get_by_text("上传 ZIP").wait_for()
+    page.locator("#skill-upload").set_input_files({
+        "name": "broken.zip",
+        "mimeType": "application/zip",
+        "buffer": b"not a zip",
+    })
+    error = page.locator(".skill-error")
+    error.wait_for()
+    text = error.inner_text()
+    assert "不是有效的 ZIP 文件" in text and "重新选择" in text
+    assert page.locator("#skill-preview").count() == 0
+    page.close()
+
+
+def test_skills_incompatible_preview_is_blocked_with_way_out(server, browser):
+    """阻塞态：不兼容技能要说明原因，并保留「仅安装，先停用」的出路。"""
+    payload = (
+        "---\nname: demo-skill\ndescription: 演示技能\nallowed-tools: [Bash]\n---\n"
+        "你是演示技能。\n"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("demo-skill/SKILL.md", payload)
+
+    page = browser.new_page()
+    page.goto(f"{server}/skills")
+    page.get_by_text("上传 ZIP").wait_for()
+    page.locator("#skill-upload").set_input_files({
+        "name": "demo-skill.zip",
+        "mimeType": "application/zip",
+        "buffer": buf.getvalue(),
+    })
+    modal = page.locator("#skill-preview")
+    modal.wait_for()
+    assert "不兼容" in modal.inner_text()
+    assert "仅安装，先停用" in modal.inner_text()
+    assert page.locator("#skill-install-enable").is_disabled()
+    assert not page.locator("#skill-install-disabled").is_disabled()
+    page.close()
+
+
+def test_task_form_missing_repo_path_error_is_actionable(task_server, browser):
+    """失败态：建任务时路径不存在，错误要给出可选动作。"""
+    base, _repo = task_server
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    page.locator(".tc-new-task").click()
+    page.fill("#input", "检查发布说明")
+    page.locator("#task-preset").select_option("demo")
+    page.locator("#task-project").select_option("custom")
+    page.fill("#task-path", "/definitely/not/a/repo")
+    page.click("#send")
+    page.wait_for_function(
+        "document.querySelector('#task-error').textContent.includes('仓库路径不存在')"
+    )
+    text = page.locator("#task-error").inner_text()
+    assert "请选择已登记项目" in text
     page.close()
 
 

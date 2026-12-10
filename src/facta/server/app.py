@@ -2328,7 +2328,10 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     def _skill_install_store() -> SkillInstallStore:
         store = _install_holder["store"]
         if store is None:
-            store = SkillInstallStore()
+            try:
+                store = SkillInstallStore()
+            except OSError as exc:
+                raise _skill_error(exc) from None
             _install_holder["store"] = store
             ctx.skill_install = store
         return store
@@ -2520,7 +2523,11 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             return wt_module.default_repo_root()
         p = Path(body.repo_root).expanduser()
         if not p.is_dir():
-            raise HTTPException(400, f"仓库路径不存在或不是目录：{body.repo_root}")
+            raise HTTPException(
+                400,
+                f"仓库路径不存在或不是目录：{body.repo_root}。"
+                "请改选已登记项目、Facta 默认工作区，或填写存在的仓库路径。",
+            )
         return p.resolve()
 
     @app.post("/api/runs", status_code=202)
@@ -2894,12 +2901,18 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
 
     # ---- Spec C/D：技能管理页与任务表单共用的目录/预览/安装端点 ----
 
-    def _skill_error(exc: InstallError) -> HTTPException:
-        """安装域异常 → HTTP：内容冲突 409，其余可修正错误 400。"""
+    def _skill_error(exc: Exception) -> HTTPException:
+        """安装域异常 → HTTP：内容冲突 409，数据目录不可写 503，其余可修正错误 400。"""
         if isinstance(exc, SkillInUse):
             return HTTPException(409, {"message": str(exc), "task_ids": exc.task_ids})
         if isinstance(exc, PreviewConflict):
             return HTTPException(409, str(exc))
+        if isinstance(exc, OSError):
+            return HTTPException(
+                503,
+                f"技能数据目录不可写：{exc.strerror or exc}。"
+                "请检查数据目录权限，或用 --data-dir 指向可写目录后重启。",
+            )
         return HTTPException(400, str(exc))
 
     @app.get("/api/skills/catalog")
@@ -2951,13 +2964,13 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             raise HTTPException(413, f"ZIP 超过 {MAX_ZIP_BYTES} 字节压缩上限")
         data = await request.body()
         if not data:
-            raise HTTPException(400, "上传内容为空")
+            raise HTTPException(400, "上传内容为空：请重新选择 ZIP 文件。")
         if len(data) > MAX_ZIP_BYTES:
             raise HTTPException(413, f"ZIP 超过 {MAX_ZIP_BYTES} 字节压缩上限")
         filename = request.headers.get("x-filename", "upload.zip")
         try:
             return _skill_install_store().preview_zip(data, filename=filename)
-        except InstallError as exc:
+        except (InstallError, OSError) as exc:
             raise _skill_error(exc) from None
 
     @app.post("/api/skills/preview")
@@ -2975,7 +2988,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
                 return store.preview_curated(str(source.get("id", "")))
             url = str(source.get("url") or source.get("value") or "")
             return store.preview_remote(url, path=str(source.get("path") or ""))
-        except InstallError as exc:
+        except (InstallError, OSError) as exc:
             raise _skill_error(exc) from None
 
     @app.post("/api/skills/install")
@@ -2983,21 +2996,21 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         """按预览标识安装（Spec D §2.2）：预览与安装之间内容漂移 → 409。"""
         try:
             return _skill_install_store().install(body.preview_id, body.mode)
-        except InstallError as exc:
+        except (InstallError, OSError) as exc:
             raise _skill_error(exc) from None
 
     @app.post("/api/skills/{install_id}/enable")
     def skill_enable(install_id: str):
         try:
             return _skill_install_store().set_enabled(install_id, True)
-        except InstallError as exc:
+        except (InstallError, OSError) as exc:
             raise _skill_error(exc) from None
 
     @app.post("/api/skills/{install_id}/disable")
     def skill_disable(install_id: str):
         try:
             return _skill_install_store().set_enabled(install_id, False)
-        except InstallError as exc:
+        except (InstallError, OSError) as exc:
             raise _skill_error(exc) from None
 
     @app.delete("/api/skills/{install_id}")
@@ -3009,7 +3022,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         ]
         try:
             _skill_install_store().delete(install_id, in_use=in_use)
-        except InstallError as exc:
+        except (InstallError, OSError) as exc:
             raise _skill_error(exc) from None
         return {"ok": True}
 
@@ -3023,20 +3036,20 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         if body.id is not None and body.enabled is not None:
             try:
                 return store.set_source_enabled(body.id, body.enabled)
-            except InstallError as exc:
+            except (InstallError, OSError) as exc:
                 raise _skill_error(exc) from None
         if not body.url:
             raise HTTPException(400, "请填写 GitHub 仓库或目录链接")
         try:
             return store.add_source(body.url, body.label)
-        except InstallError as exc:
+        except (InstallError, OSError) as exc:
             raise _skill_error(exc) from None
 
     @app.delete("/api/skills/sources/{source_id}")
     def skill_source_delete(source_id: str):
         try:
             _skill_install_store().delete_source(source_id)
-        except InstallError as exc:
+        except (InstallError, OSError) as exc:
             raise _skill_error(exc) from None
         return {"ok": True}
 

@@ -107,6 +107,7 @@ export default function App() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [busyText, setBusyText] = useState("");
   const [query, setQuery] = useState("");
   const [link, setLink] = useState("");
   const [candidates, setCandidates] = useState(null);
@@ -123,7 +124,7 @@ export default function App() {
       setCatalog(nextCatalog);
       setMarket(nextMarket);
     } catch (err) {
-      setError(err.message);
+      setError(`技能目录加载失败：${err.message}。请刷新页面重试。`);
     }
   }
 
@@ -136,8 +137,9 @@ export default function App() {
   );
   const limits = catalog?.limits || market?.limits || {};
 
-  async function run(action, successText) {
+  async function run(action, successText, busyLabel = "正在处理…") {
     setBusy(true);
+    setBusyText(busyLabel);
     setError("");
     setNotice("");
     try {
@@ -152,6 +154,7 @@ export default function App() {
       throw err;
     } finally {
       setBusy(false);
+      setBusyText("");
     }
   }
 
@@ -160,7 +163,7 @@ export default function App() {
     if (!file) return;
     setPreviewError("");
     try {
-      const next = await run(() => uploadZip(file));
+      const next = await run(() => uploadZip(file), "", "正在解析 ZIP…");
       setPreview(next);
       setCandidates(null);
     } catch {
@@ -174,7 +177,8 @@ export default function App() {
     if (!link.trim()) return;
     setPreviewError("");
     try {
-      const next = await run(() => previewSource({ kind: "github", url: link.trim() }));
+      const next = await run(
+        () => previewSource({ kind: "github", url: link.trim() }), "", "正在预览链接…");
       if (next.candidates?.length) {
         setCandidates(next);
         setCandidatePath(next.candidates[0]?.path || "");
@@ -190,8 +194,9 @@ export default function App() {
 
   async function handleCandidatePreview() {
     try {
-      const next = await run(() =>
-        previewSource({ kind: "github", url: link.trim(), path: candidatePath }));
+      const next = await run(
+        () => previewSource({ kind: "github", url: link.trim(), path: candidatePath }),
+        "", "正在预览所选目录…");
       if (next.candidates?.length) {
         setCandidates(next);
       } else {
@@ -210,6 +215,7 @@ export default function App() {
       const entry = await run(
         () => installSkill(preview.preview_id, mode),
         mode === "enable" ? "已安装并启用。" : "已安装，保持停用。",
+        mode === "enable" ? "正在安装并启用…" : "正在安装…",
       );
       setPreview(null);
       setTab("installed");
@@ -223,13 +229,14 @@ export default function App() {
     await run(
       () => (entry.enabled ? disableSkill(entry.id) : enableSkill(entry.id)),
       entry.enabled ? "已停用。" : "已启用。",
+      entry.enabled ? "正在停用技能…" : "正在启用技能…",
     ).catch(() => {});
   }
 
   async function handleUninstall(entry) {
     if (!window.confirm(`卸载「${entry.name}」？已结束任务的历史仍保留名称/来源/版本。`)) return;
     try {
-      await run(() => uninstallSkill(entry.id), "已卸载。");
+      await run(() => uninstallSkill(entry.id), "已卸载。", "正在卸载技能…");
     } catch {
       setTab("installed");
     }
@@ -239,7 +246,8 @@ export default function App() {
     event.preventDefault();
     if (!sourceUrl.trim()) return;
     try {
-      await run(() => addSource(sourceUrl.trim(), sourceLabel.trim()), "来源已添加。");
+      await run(
+        () => addSource(sourceUrl.trim(), sourceLabel.trim()), "来源已添加。", "正在保存来源…");
       setSourceUrl("");
       setSourceLabel("");
     } catch {
@@ -271,6 +279,7 @@ export default function App() {
 
       {error ? <p class="skill-error" role="alert">{error}</p> : null}
       {notice ? <p class="skill-ok" role="status">{notice}</p> : null}
+      {busyText ? <p class="skill-note" role="status">{busyText}</p> : null}
       {catalog === null && !error ? <p role="status">正在加载技能目录…</p> : null}
 
       {tab === "discover" ? (
@@ -334,14 +343,23 @@ export default function App() {
                   <p class="skill-note">来源：{item.source?.label} · 许可：{item.license || "未知"}</p>
                   {item.verified ? (
                     <button class="tp-btn tp-btn-primary" type="button" disabled={busy}
-                      onClick={() => run(() => previewSource({ kind: "curated", id: item.id }))
-                        .then(setPreview).catch(() => {})}>预览安装</button>
+                      onClick={() => run(
+                        () => previewSource({ kind: "curated", id: item.id }),
+                        "", "正在载入精选预览…",
+                      ).then(setPreview).catch(() => {})}>预览安装</button>
                   ) : (
                     <a class="tp-btn" href={item.source?.url} target="_blank" rel="noreferrer">去仓库查看</a>
                   )}
                 </article>
               ))}
-              {!curated.length ? <p class="skill-note">没有匹配的精选条目。</p> : null}
+              {!curated.length ? (
+                <div class="skill-note">
+                  <span>没有匹配的精选条目。</span>
+                  {query.trim() ? (
+                    <button class="tp-btn" type="button" onClick={() => setQuery("")}>清空筛选</button>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           </div>
         </section>
@@ -371,11 +389,18 @@ export default function App() {
                   {" · "}版本：{entry.version} · 文件：{entry.files?.length || 0} 个
                 </p>
                 <p class="skill-note">权限：{(entry.permissions || []).join("；")}</p>
+                {!entry.available ? (
+                  <p class="skill-note">
+                    技能文件缺失，当前无法启用或创建任务；请卸载后重新安装。
+                  </p>
+                ) : null}
               </div>
               <div class="skill-actions">
-                <button class="tp-btn" type="button" disabled={busy}
-                  data-action={entry.enabled ? "disable" : "enable"}
-                  onClick={() => handleToggle(entry)}>{entry.enabled ? "停用" : "启用"}</button>
+                {entry.available ? (
+                  <button class="tp-btn" type="button" disabled={busy}
+                    data-action={entry.enabled ? "disable" : "enable"}
+                    onClick={() => handleToggle(entry)}>{entry.enabled ? "停用" : "启用"}</button>
+                ) : null}
                 {entry.enabled && entry.available ? (
                   <a class="tp-btn tp-btn-primary" data-action="create-task"
                     href={`/?compose=task&preset=${encodeURIComponent(entry.id)}`}>用此技能创建任务</a>
@@ -407,12 +432,14 @@ export default function App() {
                   <div class="skill-actions">
                     <button class="tp-btn" type="button" disabled={busy}
                       onClick={() => run(() => setSourceEnabled(source.id, !source.enabled),
-                        source.enabled ? "来源已停用。" : "来源已启用。").catch(() => {})}>
+                        source.enabled ? "来源已停用。" : "来源已启用。",
+                        "正在更新来源…").catch(() => {})}>
                       {source.enabled ? "停用" : "启用"}
                     </button>
                     {source.builtin ? null : (
                       <button class="tp-btn danger" type="button" disabled={busy}
-                        onClick={() => run(() => deleteSource(source.id), "来源已删除。").catch(() => {})}>删除</button>
+                        onClick={() => run(() => deleteSource(source.id), "来源已删除。",
+                          "正在删除来源…").catch(() => {})}>删除</button>
                     )}
                   </div>
                 </li>
