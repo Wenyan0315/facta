@@ -8,17 +8,10 @@
     python -m facta demo     # 建演示工作区并以 mock 启动 Web
 """
 
-import logging
 import sys
 import threading
 
 from facta import __version__, startup
-from facta.cli import EXIT_NEW, run_chat
-from facta.core.llm import PROVIDER_CHOICES
-from facta.core.telemetry import verify_calls
-from facta.memory.store import Session, derive_title
-from facta.orchestrator.assemble import assemble, settle_session
-from facta.orchestrator.checkpoint import heal, ledger_path, read_ledger
 
 VERSION = __version__   # ADR 118 §6：真值源在 facta/__init__.py（pyproject 也从那里 dynamic 取）
 
@@ -32,6 +25,8 @@ def _settle_async(session, sid, ctx) -> threading.Thread:
     """
 
     def _run() -> None:
+        from facta.orchestrator.assemble import settle_session
+
         print(settle_session(session, sid, ctx.store, ctx.internal_llm, flush=True))
 
     t = threading.Thread(target=_run)
@@ -49,6 +44,17 @@ def main() -> None:
         from facta.doctor import main as doctor_main
 
         raise SystemExit(doctor_main())
+
+    # 重依赖延迟到子命令分发之后：`facta demo/doctor` 由轻入口处理，
+    # 不 import assemble/cli 就能少付一次父进程冷启动（demo 随后 exec 新进程）。
+    import logging
+
+    from facta.cli import EXIT_NEW, run_chat
+    from facta.core.llm import PROVIDER_CHOICES
+    from facta.core.telemetry import verify_calls
+    from facta.memory.store import Session, derive_title
+    from facta.orchestrator.assemble import assemble
+    from facta.orchestrator.checkpoint import heal, ledger_path, read_ledger
 
     # CLI 入口：配置 logging——内核库的 logger.info 在此可见（Web 由 server/app.py 配）
     logging.basicConfig(level=logging.INFO, format="%(message)s")

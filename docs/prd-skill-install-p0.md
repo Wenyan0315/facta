@@ -206,3 +206,65 @@ demo 环境额外要求：空状态推荐必须取自运行时可用技能（dem
   本次只读边界证据是「`notes/`、`skills/` 哈希不变」，不是工具调用审计。
 - 首次 pip 下载受网络影响；本轮使用镜像并禁用缓存，换网络环境需重测。
 
+### 9.2 冷启动逐段分解（2026-12-10，非真人）
+
+§9.1 的 **7.28 秒是步骤 1「干净安装」**（venv + pip），不是进程启动；步骤 2 的
+0.85 秒才是启动。为回答「7.28 秒花在哪」以及「启动到首条任务可用花在哪」，本轮在
+同一台机器上分开测了两段。环境：macOS arm64 / Python 3.14.7 / 全新 venv / 本地
+wheel `facta-2.0.0` / 清华镜像 / `--no-cache-dir` / mock provider。
+
+**安装（步骤 1）拆解**（3 次下载的中位与范围）：
+
+| 子步骤 | 用时（秒） | 占比 | 说明 |
+|---|---:|---:|---|
+| `python -m venv` | 0.9–1.4 | ~12% | 含 ensurepip 引导 pip |
+| 下载依赖 | 5.24（4.86–18.69） | ~60% | 网络主导，抖动最大 |
+| 本地安装 wheel | 2.33 | ~27% | 22 个 wheel / 6.8 MB，含编译 pyc |
+| 合计 | ~8.5–9.0 | 100% | 与 §9.1 的 7.28 同量级，差异来自网络 |
+
+下载体积前两名是 `openai`（2.5 MB）与 `pydantic-core`（2.1 MB），合计占 6.8 MB 的
+~68%。这两项都是 `openai` / `fastapi` 的必需依赖，**下载耗时是网络带宽问题，不是
+代码路径问题**；去掉 `openai` 会把真模型入口改成可选依赖，属于发行契约变更，不在
+本轮低风险范围内。
+
+**启动到首条任务可用**（`facta demo` → `GET /api/tasks` 首次 200，5 次中位）：
+
+| 阶段 | 中位耗时 (ms) | 占比 |
+|---|---:|---:|
+| 解释器启动（spawn → 脚本首行） | 47.6 | 19.6% |
+| import（uvicorn/dotenv/facta/FastAPI） | 143.0 | 59.0% |
+| 配置加载（load_dotenv + provider） | 0.1 | 0.0% |
+| 技能扫描（`data/skills/*.md`） | 0.1 | 0.0% |
+| 索引/记忆初始化（embedder/KB/图谱/会话/MCP） | 1.7 | 0.7% |
+| 服务装配与绑定（`create_app` + uvicorn listen） | 28.1 | 11.6% |
+| 前端资源（首个 `/api/status` + 首页/JS/CSS） | 21.9 | 9.0% |
+| **合计（子进程）** | **242.5** | 100% |
+
+- 装配内部：KB 同步 0.86 ms、技能扫描 0.12 ms、图谱同步 0.10 ms、会话/配置/MCP 配置
+  均 <0.1 ms；`facta demo` 的 MCP 清单是空表（ER-06 隔离），所以 MCP 连接为 0。
+  真实清单启用 command 型服务器时，每台约 +106 ms（其中 100 ms 是
+  `mcp_client.py` 的固定启动沉降期）——它不在 demo 默认路径，且改动涉及「服务器起不
+  来要立刻报」的失败探测语义，本轮不动。
+- import 的 143 ms 里，`facta.server.app` 累计 90.8 ms（其中 FastAPI 链 ~86 ms）、
+  uvicorn ~48 ms；FastAPI/uvicorn 是 Web 入口的必需依赖，**没有不动架构就删掉的低风险
+  空间**。
+- 端到端 `facta demo` 到 `/api/tasks` 中位 305 ms；再建一条 `demo-guide` 只读任务并
+  跑到 `done`，中位 318 ms——与 §9.1 的 0.85 + 0.11 s 量级一致（本轮轮询间隔 20 ms，
+  §9.1 为 100 ms，且机器/网络状态不同，不能逐位对比）。
+
+**本轮低风险优化**：`facta/__main__.py` 的重依赖延迟到 demo/doctor 子命令分发之后。
+`facta demo` 的父进程随后会 `exec` 新进程，原实现却先 import 了 `assemble`/`cli`，
+白付一次父进程导入；延迟后父进程导入自 71.4 ms 降到 3.7 ms（`-X importtime`），
+`facta demo` 到 `/api/tasks` 中位从 345 ms 降到 305 ms（-40 ms，-11.6%）。子进程的
+import/装配分段不变，行为不变。
+
+复现命令：
+
+```bash
+python -m venv /tmp/facta-cold
+/tmp/facta-cold/bin/pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+  "dist/facta-2.0.0-py3-none-any.whl[web]"
+/tmp/facta-cold/bin/python scripts/coldstart_profile.py --runs 5
+```
+
+
