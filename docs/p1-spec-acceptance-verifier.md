@@ -12,7 +12,7 @@
 2. 契约**可选、创建时显式给定、首版不可修改**（修改路径留待触发信号；不可改 = 版本历史要求天然满足，`version=1` 与 `acceptance_history` 字段预留）。
 3. 验收判定**纯确定性**：退出码、文件事实、候选绑定、人工确认。全程零新增 LLM 调用（含 V0——评审明确「V0 默认路径不新增模型调用」）。
 4. 叙事回验 [`_verify_delivery`](../src/facta/tools/plan.py#L285) **不动**（ADR 062 兼容）：它继续做低成本承诺漂移检查并保持宽容语义；任务级验收在更高层用真实证据关门，硬断言失败时叙事层无法翻案。
-5. 无契约任务行为不变，只多一个 `outcome_evidence="legacy_unverified"` 展示字段，绝不倒填「验收通过」。
+5. 无契约任务行为不变，`outcome_evidence` 保持空串，界面显示「未设置验收」，绝不倒填「验收通过」。
 
 ## 1. 契约格式（R2 §最小契约）
 
@@ -72,7 +72,7 @@ source ∈ executed | restored | human | legacy
 `_task_verdict` 收尾段改为（先计划、后验收）：
 
 1. 计划层：`_is_task_done(session)` 不满足 → `TASK_FAILED`（现状不变）。
-2. 无契约 → `TASK_DONE`，`outcome_evidence="legacy_unverified"`（现状语义 + 如实标注）。
+2. 无契约 → `TASK_DONE`，`outcome_evidence` 留空（界面显示未设置验收，不冒充存量迁移标记）。
 3. 有契约 → `evaluate_acceptance` + `acceptance_gate`：
    - **pass**（全部 `required` 行 `passed`）→ `TASK_DONE`，`outcome_evidence="verified"`。可选项失败不拦 done，但偏差行照实展示。
    - **fail**（任一 required `failed`）→ 预算/续跑还有余量（`fuse_expired(task) is None`）→ **继续修正**：`continuations += 1`，返回 `[验收未通过]` 续跑消息（列出失败判据与详情），复用现有保险丝防无限循环；无余量 → `TASK_BLOCKED`（`blocked_reason` 列失败判据），人工 resume 可继续。
@@ -80,7 +80,7 @@ source ∈ executed | restored | human | legacy
 4. 无计划任务有契约同样走 3（评审语义 6）；无计划无契约仍一轮即 done（兼容）。
 5. `skipped` 超闸的现有机械约束保持在前，不被验收门绕过。
 
-`outcome_evidence` 取值：`verified` / `unverified:failed` / `unverified:incomplete` / `legacy_unverified`。存量任务字段为空串，`to_dict` 按 done 态补报 `legacy_unverified`（不回写、不倒填）。
+`outcome_evidence` 取值：`verified` / `unverified:failed` / `unverified:incomplete`。无契约任务与存量任务保持空串，`to_dict` 不补报；`legacy_unverified` 仅保留给显式历史迁移标记，绝不写给新任务。
 
 ## 4. 风险分级与 Verifier Policy（R3）
 
@@ -129,7 +129,7 @@ source ∈ executed | restored | human | legacy
 | T5 | 候选变化后旧证据失效 | 旧 passed 行作废（not_run，detail 注明需重跑）；同参新检查重跑后新行生效 |
 | T6 | required 全 passed + optional failed | done 通过，偏差行照实保留 |
 | T7 | human 判据 | 未确认不得 done；confirm 后门转 pass，waiting-steer → done；confirm 绑定候选，候选变化后失效 |
-| T8 | 无契约任务 | 行为与现状一致，`outcome_evidence=legacy_unverified`（done 时） |
+| T8 | 无契约任务 | 行为与现状一致，`outcome_evidence` 保持空串（不再写 `legacy_unverified`） |
 | T9 | required `failed`（真实测试失败、叙事再漂亮） | 不 done：有余量 → 续跑消息列失败判据且 `continuations+1`；无余量（fuse）→ `blocked` |
 | T10 | 拒绝/超时的检查（verifications 结果 `not_run`） | `insufficient_evidence`，不写通过（V2 fail-closed） |
 | T11 | restored 证据 | 结果行 `source=restored`、`operation_id=approval_id`；跨候选同 T5 失效 |
@@ -154,7 +154,7 @@ source ∈ executed | restored | human | legacy
 | 全步骤 done、AC1 未运行不得 done | T3 |
 | 测试通过后修改候选，旧证据失效；同参新检查真实重跑 | T5 |
 | 重启恢复同一操作 ID 可回填，不跨操作/跨候选复用 | T11 + 既有 `_restore_verifications` 契约 |
-| 旧任务无契约行为不变，UI 明示未设置验收 | T8 + to_dict + AcceptancePanel（未设置/存量分档） |
+| 旧任务无契约行为不变，UI 明示未设置验收 | T8 + to_dict + AcceptancePanel（无契约不显示「存量任务」） |
 | 计划叙事一致但文件不存在：V2 不得通过 | T12 |
 | 真实测试失败、judge 高分：最终仍失败 | T9（验收门与叙事回验解耦） |
 | V2 Verifier 超时/不可解析：证据不足，不写通过 | T10 |
