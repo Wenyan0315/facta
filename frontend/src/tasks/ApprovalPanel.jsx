@@ -10,6 +10,7 @@
 // 旧任务/无审批项 → 显示「无待审批」，不崩。
 import { useEffect, useRef, useState } from "preact/hooks";
 import { decideApproval, fetchApprovals } from "./api.js";
+import ApprovalSummary from "./ApprovalSummary.jsx";
 import ConfirmCard from "./ConfirmCard.jsx";
 
 const STATUS_ZH = {
@@ -38,21 +39,6 @@ export function fmtTime(t) {
 }
 
 const shortId = (id) => (id ? String(id).slice(0, 8) : "");
-
-// arguments 键值可读展示：字符串原样，其余 JSON 串化（对象/数组防 [object Object]）
-function ArgsView({ args }) {
-  const entries = Object.entries(args || {});
-  if (!entries.length) return <div class="muted detail-muted">（无参数）</div>;
-  return (
-    <div class="tp-meta" data-testid="approval-args">
-      {entries.map(([k, v]) => (
-        <span class="tp-chip" style="word-break:break-all" key={k}>
-          {k}：{typeof v === "string" ? v : JSON.stringify(v)}
-        </span>
-      ))}
-    </div>
-  );
-}
 
 // 编辑表单：arguments 走 JSON 文本、target 走单行；提交时解析（坏 JSON 就地报错，
 // 不发请求）。语义是「编辑参数后批准」——只出批准，不出拒绝（拒绝不带新参数）
@@ -112,20 +98,12 @@ export function ApprovalRow({ item, busy, editing, onEdit, onCancelEdit, onDecid
         </span>
         <span class="confirm-tool">工具：{item.tool}</span>
       </div>
-      {!decided && writeAuthorization && ["write_file", "write_note"].includes(item.tool) ? (
-        <div class="tp-kind-note" data-kind="write-auth">
-          批准后会授权本任务后续的文件和笔记写入。
-        </div>
-      ) : null}
       {item.status === "unknown_result" ? (
         <div class="tp-warn" data-testid="approval-unknown">
           结果未知，需核验——不自动执行，请人工核对后再处置
         </div>
       ) : null}
-      {item.target ? (
-        <div class="detail-muted" style="word-break:break-all">目标：{item.target}</div>
-      ) : null}
-      <ArgsView args={item.arguments} />
+      <ApprovalSummary item={item} writeAuthorization={writeAuthorization} />
       <div class="muted tp-time">发起 {fmtTime(item.created_at)}</div>
       {!decided ? (
         editing === item.id ? (

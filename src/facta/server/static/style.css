@@ -535,6 +535,11 @@ body {
 .tp-detail { margin-top: 8px; border-top: 1px dashed var(--border); padding-top: 8px; }
 .tp-run { margin: 6px 0; padding-left: 8px; border-left: 2px solid var(--border); }
 .tp-kind-note { margin: 4px 0; font-size: 13px; color: #b45309; }  /* 写授权提示（117 观察 3 收口） */
+/* 审批人话摘要（P0-06）：四问先行，原始 JSON 折叠在详情里 */
+.approval-summary { display: flex; flex-direction: column; gap: 4px; font-size: 13px; margin: 8px 0 10px; }
+.approval-raw { margin-bottom: 12px; }
+.approval-raw summary { cursor: pointer; }
+.approval-raw .confirm-args { margin-top: 8px; margin-bottom: 0; }
 
 /* 项目设置折叠区块（118 §5：并入本页，不新建第八入口） */
 .tp-projects { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
