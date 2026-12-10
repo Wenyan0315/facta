@@ -1,7 +1,7 @@
 # 验收：记忆页四态补齐
 
 - 日期：2026-12-10 ｜ 环境：macOS / Python 3.14.7 / Chromium（playwright）｜ commit：5011eb6
-- 关联 PRD：[prd-memory-four-states.md](prd-memory-four-states.md) ｜ 关联 PR：__（创建后回填）
+- 关联 PRD：[prd-memory-four-states.md](prd-memory-four-states.md) ｜ 关联 PR：[#169](https://github.com/Wenyan0315/facta/pull/169)
 
 ## 1. 浏览器验收
 
@@ -23,7 +23,7 @@
 - [x] 单测 / 集成：`pytest -q tests/test_app.py tests/test_learned.py` → 119 passed
 - [x] 浏览器测试：`pytest -q tests/test_browser.py` → 46 passed
 - [x] 静态检查：`ruff check` 通过；`mypy src/facta/server/app.py` 通过
-- [ ] CI：待 PR 创建后由 GitHub Actions 回填
+- [x] CI：PR #169 全绿（macOS / Ubuntu py3.11 / py3.12、agent、vscode、PR 描述三件套）
 
 ## 4. 结论
 
