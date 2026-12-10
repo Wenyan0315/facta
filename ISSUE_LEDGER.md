@@ -93,9 +93,9 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 | PROD-05 | 桌面委派页大面积空白、辅助信息多 | [§2.2 L61](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L61) | **未处理** | 桌面布局未改 |
 | PROD-06 | 9–11 px 浅灰辅助文字过多 | [§2.2 L62](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L62) | **未处理** | 字号/对比度规范未落地 |
 | PROD-07 | mock 复读内部注入的最后一条消息 | [§2.2 L63](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L63) | **未处理** | `src/facta/core/llm.py:159-161` 仍取 `messages[-1]` 作为“最新一句” |
-| PROD-08 | 推荐只读任务无交付内容却显示“完成” | [§2.2 L64](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L64) | **未处理** | `App.jsx:205` 把 `done` 计入“执行结束”；交付/验收语义未拆 |
-| PROD-09 | 新任务显示“未设置验收（存量任务）” | [§2.2 L65](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L65) | **未处理；根因在服务端标记** | `AcceptancePanel.jsx:43-44` 的文案；`src/facta/server/app.py:1367-1372` 对所有无契约任务写 `legacy_unverified`，不只是 UI 泄漏 |
-| PROD-10 | 无持续可见的全局 mock 标识 | [§2.2 L66](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L66) | **未处理** | `src/facta/server/static/app.js:724-737` 徽章只拼版本/沙箱/确认/检索，没有 mock |
+| PROD-08 | 推荐只读任务无交付内容却显示“完成” | [§2.2 L64](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L64) | **已修复** | PR #179：`frontend/src/tasks/status.js` 三态（已验收 / 执行结束只读 / 执行结束未验收）；`TaskCard.jsx`、`App.jsx` 指标拆分；`test_readonly_done_is_not_counted_as_finished` 等 3 条浏览器用例 |
+| PROD-09 | 新任务显示“未设置验收（存量任务）” | [§2.2 L65](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L65) | **已修复** | PR #181：`app.py:1367-1372` 不再写 `legacy_unverified`；`task.py:219-225` 不再按 done 补报；T8 断言 task 与 `to_dict` 均为空串；无契约界面显示「未设置验收」 |
+| PROD-10 | 无持续可见的全局 mock 标识 | [§2.2 L66](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L66) | **已修复** | PR #178：`/api/status` 返回 `provider`；`navigation.js` 全局徽章「演示模式 · 模拟输出」；`test_navigation_shows_mock_badge_on_every_page` / `_hides_mock_badge_for_real_provider` |
 | PROD-11 | 审批主界面展示原始 JSON；任务摘要 Markdown 未渲染 | [§2.2 L67](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L67) | **未处理** | `ApprovalPanel.jsx:50/60/175` 仍用 JSON/`<pre>`；`frontend/src/tasks/` 无 Markdown 渲染器 |
 | PROD-12 | 失效临时路径项目无删除/清理入口 | [§2.2 L68](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L68) | **未处理** | `src/facta/server/app.py` 与 `frontend/src` 均未找到项目删除端点/入口 |
 
@@ -104,8 +104,8 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 | ID | P0 项 | 出处 | 状态 | 与实测项关系 |
 |---|---|---|---|---|
 | PROD-P0-01 | 重做有意义的演示脚本（项目介绍 + 模拟修改） | [§13 L531](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L531) | **未处理** | PROD-07 / PROD-08 |
-| PROD-P0-02 | 持续可见的 mock／降级标识 | [§13 L532](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L532) | **未处理** | PROD-10（检索降级已有，mock 缺） |
-| PROD-P0-03 | 统一用户可见状态（执行/待处理/待验收/已验收/失败/取消） | [§13 L533](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L533) | **未处理** | PROD-08；含“只读任务不算执行结束” |
-| PROD-P0-04 | 限制 `legacy_unverified`，修新任务“存量任务” | [§13 L534](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L534) | **未处理** | PROD-09 |
+| PROD-P0-02 | 持续可见的 mock／降级标识 | [§13 L532](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L532) | **已修复** | PR #178；PROD-10 关闭 |
+| PROD-P0-03 | 统一用户可见状态（执行/待处理/待验收/已验收/失败/取消） | [§13 L533](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L533) | **已修复** | PR #179；PROD-08 关闭；含“只读任务不算执行结束” |
+| PROD-P0-04 | 限制 `legacy_unverified`，修新任务“存量任务” | [§13 L534](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L534) | **已修复** | PR #181；PROD-09 关闭 |
 | PROD-P0-05 | 默认 Coding 主路径（仓库→目标→变更→测试→交付） | [§13 L535](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L535) | **未处理** | PROD-01/02/05/12 的上层收敛 |
 | PROD-P0-06 | 审批人话摘要（目标/diff/影响/可逆/授权范围） | [§13 L536](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L536) | **未处理** | PROD-11 |
