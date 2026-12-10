@@ -387,6 +387,37 @@ def test_http_install_lifecycle_and_origin_guard(tmp_path, monkeypatch):
     assert evil.status_code == 403
 
 
+def test_http_upload_bad_zip_is_actionable(tmp_path):
+    """坏 ZIP 的 400 文案要说清下一步，而不是只报「不是有效的 ZIP」。"""
+    client = _client(tmp_path, _store(tmp_path))
+    resp = client.post(
+        "/api/skills/upload",
+        content=b"not a zip",
+        headers={"content-type": "application/zip", "x-filename": "broken.zip"},
+    )
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert "不是有效的 ZIP 文件" in detail and "重新选择" in detail
+
+
+def test_http_install_unwritable_data_dir_is_actionable(tmp_path, monkeypatch):
+    """数据目录不可写（OSError）→ 503 + 可行动文案，不再暴露 500/Internal Server Error。"""
+    store = _store(tmp_path)
+    client = _client(tmp_path, store)
+
+    def deny(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(store, "install", deny)
+    resp = client.post(
+        "/api/skills/install", json={"preview_id": "whatever", "mode": "enable"}
+    )
+    assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert "技能数据目录不可写" in detail
+    assert "权限" in detail and "--data-dir" in detail
+
+
 def test_http_uninstall_without_tasks(tmp_path, monkeypatch):
     monkeypatch.setattr("facta.server.app._maybe_start_queued", lambda *a, **k: None)
     store = _store(tmp_path)
