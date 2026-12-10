@@ -790,6 +790,7 @@ body {
 .tc-overview__metrics i { width: 7px; height: 7px; background: #d0d5dd; border-radius: 50%; }
 .tc-overview__metrics i.is-active { background: #2f6fed; }
 .tc-overview__metrics i.is-done { background: #12b76a; }
+.tc-overview__metrics i.is-finished { background: #98a2b3; }
 .tc-overview__metrics .is-attention { color: #b42318; }
 .tc-overview__metrics .is-attention i { background: #f04438; }
 .tc-error { margin: 0; padding: 12px 14px; background: #fef3f2; border: 1px solid #fecdca; border-radius: 9px; }
