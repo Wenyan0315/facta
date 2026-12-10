@@ -5,7 +5,7 @@
 - 验收判定纯确定性（退出码/文件/候选/人工确认），零 LLM——judge 高分不能
   翻案硬断言失败；
 - 候选失效铁律：候选变化后旧证据作废，同参新检查必须真实重跑；
-- 无契约任务行为不变 + outcome_evidence=legacy_unverified 如实标注；
+- 无契约任务行为不变，outcome_evidence 保持空串（不写 legacy_unverified）；
 - V2 fail-closed：拒绝/超时的检查 = insufficient_evidence，不写通过。
 """
 
@@ -33,6 +33,7 @@ from facta.orchestrator.task import (
     TASK_MAX_CONTINUATIONS,
     TASK_WAITING_STEER,
     Task,
+    to_dict,
 )
 from facta.server.app import _task_verdict
 from facta.server.run_store import STATUS_COMPLETED, Run
@@ -220,14 +221,15 @@ def test_human_criterion_requires_explicit_confirm():
     assert "重新确认" in task.acceptance_results[0]["detail"]
 
 
-# ---------- T8：无契约任务行为不变 + legacy_unverified ----------
+# ---------- T8：无契约任务行为不变，不写 legacy_unverified ----------
 
 
-def test_no_contract_task_keeps_behavior_and_marks_legacy():
+def test_no_contract_task_keeps_behavior_without_legacy_marker():
     task = _task()
     _task_verdict(task, _run(), Session())
     assert task.status == TASK_DONE
-    assert task.outcome_evidence == "legacy_unverified"
+    assert task.outcome_evidence == ""
+    assert to_dict(task)["outcome_evidence"] == ""
     assert task.acceptance_results == []
 
 

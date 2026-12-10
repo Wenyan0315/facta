@@ -1365,10 +1365,10 @@ def _task_verdict(
             task.status = TASK_FAILED
             return None
         # R2/R3 验收门（详见 _acceptance_verdict）：有契约时 done 只在必需项
-        # 全过时成立；无契约维持现状，仅如实标注 legacy_unverified
+        # 全过时成立；无契约不写 outcome_evidence——空串=未设置验收，
+        # 不能给新任务套历史迁移标记「legacy_unverified」
         if task.acceptance is not None:
             return _acceptance_verdict(task, workspace)
-        task.outcome_evidence = "legacy_unverified"
         task.status = TASK_DONE
     return None
 

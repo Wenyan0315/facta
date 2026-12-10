@@ -217,14 +217,12 @@ def to_dict(task: Task) -> dict:
         "merge_commit": task.merge_commit,
         "disposition": task.disposition,
         # R2/R3：验收面（契约 + 判定结果 + 风险档 + 结果责任标注）。
-        # 存量任务 outcome_evidence 为空：done 态补报 legacy_unverified，
-        # 不回写不倒填（旧任务=未设置验收条件，如实展示）。
+        # 无契约任务保持空串（未设置验收），不补报 legacy_unverified：
+        # 新任务不得被标成「存量任务」；该标记只留给显式历史迁移。
         "acceptance": task.acceptance,
         "acceptance_results": task.acceptance_results,
         "risk_level": risk_level(task),
-        "outcome_evidence": task.outcome_evidence or (
-            "legacy_unverified" if task.status == TASK_DONE else ""
-        ),
+        "outcome_evidence": task.outcome_evidence,
     }
 
 
