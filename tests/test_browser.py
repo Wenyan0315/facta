@@ -1347,6 +1347,10 @@ def test_skills_loading_state_announces_progress(server, browser):
     """)
     page.goto(f"{server}/skills")
     page.get_by_text("正在加载技能目录…").wait_for()
+    # 加载文案是首屏同步渲染的，catalog 请求要到 effect 里才发出：先等拦截钩子
+    # 真正就位再放行（macOS CI 慢一拍时 __releaseCatalog 尚未定义，直接调用会
+    # TypeError，把「加载态可见」测成失败——PR #166 合并后 main 红过一次）。
+    page.wait_for_function("typeof window.__releaseCatalog === 'function'")
     page.evaluate("window.__releaseCatalog()")
     page.get_by_text("上传 ZIP").wait_for()
     page.get_by_text("正在加载技能目录…").wait_for(state="detached")
@@ -1378,6 +1382,7 @@ def test_skills_install_busy_state_announces_progress(server, browser):
     page.locator("#skill-preview").wait_for()
     page.locator("#skill-install-enable").click()
     page.get_by_text("正在安装并启用…").wait_for()
+    page.wait_for_function("typeof window.__releaseInstall === 'function'")
     page.evaluate("window.__releaseInstall()")
     page.locator(".skill-installed__row[data-skill-id]").first.wait_for()
     page.close()
