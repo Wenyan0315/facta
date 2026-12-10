@@ -576,6 +576,53 @@ def test_delegate_task_confirm_approve_done(task_server, browser):
     page.close()
 
 
+@pytest.mark.parametrize("task_server", ["write-race"], indirect=True)
+def test_task_badge_survives_stale_list_refresh(task_server, browser):
+    """推送先到、慢半拍的列表响应后到：徽章不得被写回「执行中」。
+
+    复现时序：页面挂载时发起的 GET /api/tasks 在服务端算出的仍是 running，
+    而 waiting-approval 的 SSE 先到；旧响应随后落地。修复前它会把推送状态
+    覆盖回 running，要等 60s 兜底轮询才自愈——正是 macOS CI 偶发红的形态。
+    """
+    base, repo = task_server
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    page.locator(".tc-new-task").click()
+    page.fill("#input", "写一个 hello.txt")
+    page.locator("#task-preset").select_option("demo")
+    page.locator("#task-project").select_option("custom")
+    page.fill("#task-path", str(repo))
+    page.click("#send")
+    page.wait_for_url("**/tasks?task=*")
+    _wait_task_status(page, "waiting-approval")
+    page.wait_for_selector('[data-testid="approval-approve"]')
+
+    task_id = parse_qs(urlsplit(page.url).query)["task"][0]
+    tasks = _json_request(f"{base}/api/tasks")
+    stale = [dict(item, status="running") if item["task_id"] == task_id else item
+             for item in tasks]
+
+    def stale_list(route):
+        if urlsplit(route.request.url).path != "/api/tasks":
+            route.continue_()
+            return
+        # 模拟「更早算出的快照，晚于推送才送达」：压 4s 再回灌 running。
+        # 先让浏览器把 SSE 快照画出来，旧响应才落地——这正是要防的落地顺序。
+        time.sleep(4)
+        route.fulfill(
+            status=200, content_type="application/json",
+            body=json.dumps(stale, ensure_ascii=False),
+        )
+
+    page.route("**/api/tasks", stale_list)
+    page.reload()
+    page.wait_for_selector('[data-testid="task-card"][data-status="waiting-approval"]')
+    page.wait_for_timeout(9000)   # 等两次延迟的旧响应都落地后仍不被写回
+    assert page.locator('[data-testid="task-card"]').get_attribute("data-status") == "waiting-approval"
+    assert page.locator('[data-testid="approval-approve"]').count() == 1
+    page.close()
+
+
 def _json_request(url: str, payload: dict | None = None) -> dict:
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(
