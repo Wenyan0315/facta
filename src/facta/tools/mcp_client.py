@@ -29,7 +29,6 @@ import os
 import queue
 import subprocess
 import threading
-import time
 from typing import TYPE_CHECKING
 
 from facta.tools.registry import Tool, ToolRegistry
@@ -104,14 +103,9 @@ class McpClient:
             env={**os.environ, **(env or {})},
             cwd=cwd,
         )
-        # 启动探活：服务器起不来（脚本路径错/依赖缺）就立刻报，别等 initialize
-        # 空等超时（三方评审第 5 条）。100ms 沉降期：Popen 刚返回时子进程可能
-        # 还没来得及退出，立刻 poll 有竞态——健康服务器多等 100ms 无感
-        time.sleep(0.1)
-        if self._proc.poll() is not None:
-            raise McpError(
-                f"MCP 服务器启动失败（退出码 {self._proc.returncode}）：{' '.join(command)}"
-            )
+        # 握手即探活：进程起不来时 stdout 立刻 EOF，读线程把哨兵 None 入队，
+        # _request 会马上抛 McpError；不再固定 sleep 0.1s 等「沉降」。
+        # （路径错由 Popen 直接抛 OSError；脚本秒退由 EOF/BrokenPipe 接住。）
         self._queue: queue.Queue[dict | None] = queue.Queue()
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
         self._reader.start()
@@ -122,14 +116,23 @@ class McpClient:
         self._call_lock = threading.Lock()
 
         # 握手：initialize（要响应）+ notifications/initialized（通知，无 id 无响应）
-        self._request(
-            "initialize",
-            {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "facta", "version": "0.9"},
-            },
-        )
+        try:
+            self._request(
+                "initialize",
+                {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "facta", "version": "0.9"},
+                },
+            )
+        except McpError:
+            self.close()
+            raise
+        except OSError as exc:
+            self.close()
+            raise McpError(
+                f"MCP 服务器启动失败：{' '.join(command)}（{exc}）"
+            ) from exc
         self._notify("notifications/initialized", {})
 
     # ---- 管道与分帧 ----
