@@ -12,6 +12,9 @@ const knowledgeLinks = [
   ["graph", "/graph", "关系视图"],
 ];
 
+// 教学/演示档不是真实模型；徽章要在所有页面持续可见（产品评审 P0）。
+const FAKE_PROVIDERS = new Set(["mock", "echo", "repeat"]);
+
 class FactaNavigation extends HTMLElement {
   connectedCallback() {
     if (this.firstElementChild) return;
@@ -30,7 +33,23 @@ class FactaNavigation extends HTMLElement {
         ${mainLinks.map(link).join("")}
         ${group("知识", knowledgeLinks)}
         ${group("设置", [["mcp", "/mcp", "工具连接"]])}
-      </nav>`;
+      </nav>
+      <div class="facta-nav__mode" data-testid="mock-badge" hidden></div>`;
+    this._loadModeBadge();
+  }
+
+  async _loadModeBadge() {
+    try {
+      const response = await fetch("/api/status");
+      if (!response.ok) return;
+      const status = await response.json();
+      if (!FAKE_PROVIDERS.has(status.provider) || !this.isConnected) return;
+      const badge = this.querySelector('[data-testid="mock-badge"]');
+      if (!badge) return;
+      badge.textContent = "演示模式 · 模拟输出";
+      badge.title = "当前未调用真实模型，页面内容为模拟结果";
+      badge.hidden = false;
+    } catch (_) { /* 状态端点不可用：不挡导航，也不冒充真实模型 */ }
   }
 }
 
