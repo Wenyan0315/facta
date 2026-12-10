@@ -697,6 +697,7 @@ def test_status_endpoint_reflects_env_levels(monkeypatch):
     body = _make_client().get("/api/status").json()
     assert body == {
         "version": __version__,   # ADR 118 §6：跑的是哪个版本，端点上可观测
+        "provider": "mock",       # 全局 mock 标识：前端据此决定是否显示演示徽章
         "sandbox_level": "none",
         "sandbox_backend": None,
         "approval_policy": "untrusted",

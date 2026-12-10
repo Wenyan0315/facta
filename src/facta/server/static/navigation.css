@@ -34,6 +34,18 @@ facta-navigation a {
   gap: 3px;
 }
 
+.facta-nav__mode {
+  margin-top: 8px;
+  padding: 5px 9px;
+  border: 1px solid #d99a2b;
+  border-radius: 999px;
+  background: #fff6e5;
+  color: #8a5a00;
+  font-size: 12px;
+  font-weight: 650;
+  width: fit-content;
+}
+
 .facta-nav__links a,
 .facta-nav__links summary {
   display: block;

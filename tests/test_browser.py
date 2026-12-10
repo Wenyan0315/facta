@@ -288,6 +288,25 @@ def test_chat_page_shows_env_badge(server, browser):
     page.close()
 
 
+def test_navigation_shows_mock_badge_on_every_page(server, browser):
+    # PROD-P0-02：mock 档要在任意页面持续可见，而不只在对话页/设置里。
+    page = browser.new_page()
+    page.goto(f"{server}/tasks")
+    badge = page.wait_for_selector('[data-testid="mock-badge"]', state="visible")
+    assert "演示模式" in (badge.inner_text() or "")
+    assert "模拟" in (badge.get_attribute("title") or "")
+    page.close()
+
+
+def test_navigation_hides_mock_badge_for_real_provider(degraded_server, browser):
+    # 真模型档不能冒充演示；徽章保持隐藏。
+    page = browser.new_page()
+    page.goto(f"{degraded_server}/tasks")
+    page.wait_for_selector("facta-navigation", state="attached")
+    assert page.locator('[data-testid="mock-badge"]').is_hidden()
+    page.close()
+
+
 def test_env_badge_shows_rag_degradation(degraded_server, browser):
     # ER-13：语义检索降级不能只活在日志/doctor；侧栏徽章要显示降级与原因
     page = browser.new_page()

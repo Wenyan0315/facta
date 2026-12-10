@@ -2807,6 +2807,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         mode, reason = rag_mode(ctx.provider)
         return {
             "version": __version__,
+            "provider": ctx.provider,   # 全局 mock 标识：前端据此区分真实模型/演示
             "sandbox_level": sandbox_level(),
             "sandbox_backend": detect_backend(),
             "approval_policy": approval_policy(),
