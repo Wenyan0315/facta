@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import {
   fetchProjects,
   fetchRuns,
@@ -48,6 +48,10 @@ export default function App() {
   const [projectError, setProjectError] = useState("");
   const [skills, setSkills] = useState(null);
   const [error, setError] = useState(null);
+  // SSE 最新游标：HTTP 全量刷新与推送并发时，用它判定「响应是否已被更新的事件
+  // 超越」。任务视图的 waiting-approval 是从 Run 现推的派生状态，Task.updated_at
+  // 在确认挂起时不前进，光靠时间戳分不出新旧——必须用事件游标。
+  const lastEventId = useRef("");
   // 筛选写进 URL：刷新、前进后退和分享链接都保持用户主动选择（UED 指导 §8）。
   const [filter, setFilter] = useState(() =>
     FILTERS.some(([value]) => value === params.get("filter")) ? params.get("filter") : "all");
@@ -61,14 +65,21 @@ export default function App() {
   };
 
   const refreshList = async () => {
+    // 请求发出前的推送游标。若响应回来时游标已前进，说明期间有一条更新的
+    // SSE 事实到达；这份 HTTP 快照是更早时刻算的，绝不能反过来覆盖它。
+    // 不加这一步会出现：确认卡已出现（审批查询直达），页头却因慢半拍的
+    // 列表响应被写回「执行中」，要等 60s 兜底轮询才自愈。
+    const eventMark = lastEventId.current;
     try {
       const [nextTasks, nextRuns, nextSummaries] = await Promise.all([
         fetchTasks(),
         fetchRuns(),
         fetchSubtaskSummaries().catch(() => null),
       ]);
-      setTasks(nextTasks);
-      setRuns(nextRuns);
+      if (lastEventId.current === eventMark) {
+        setTasks(nextTasks);
+        setRuns(nextRuns);
+      }
       if (nextSummaries !== null) setSummaries(nextSummaries);
       setError(null);
     } catch (e) {
@@ -109,6 +120,7 @@ export default function App() {
     };
     const onEnvelope = (apply) => (event) => {
       if (!alive) return;
+      if (event.lastEventId) lastEventId.current = event.lastEventId;
       try {
         apply(JSON.parse(event.data).data || {});
       } catch (err) {
