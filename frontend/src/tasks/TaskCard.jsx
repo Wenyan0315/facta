@@ -11,6 +11,7 @@ import ApprovalPanel from "./ApprovalPanel.jsx";
 import AcceptancePanel, { acceptanceChip, awaitingAcceptance } from "./AcceptancePanel.jsx";
 import RunDetail from "./RunDetail.jsx";
 import SubtaskPanel from "./SubtaskPanel.jsx";
+import { doneStatusLabel, isVerifiedDone } from "./status.js";
 
 const STATUS_ZH = {
   queued: "排队中",
@@ -316,8 +317,8 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
     <article class={`task-item ${needsAction && !cancelling ? "needs-action" : ""}`} data-testid="task-card"
       data-task-id={task.task_id} data-status={task.status}>
       <Heading class={`task-head task-head-button${detail ? " task-detail-heading" : ""}`} href={detail ? undefined : taskHref}>
-        <span class={`task-badge ${task.status === "done" ? "finished" : task.status}`}>
-          {cancelling ? "正在取消" : STATUS_ZH[task.status] || task.status}
+        <span class={`task-badge ${task.status === "done" ? (isVerifiedDone(task) ? "done" : "finished") : task.status}`}>
+          {cancelling ? "正在取消" : task.status === "done" ? doneStatusLabel(task) : STATUS_ZH[task.status] || task.status}
         </span>
         <TitleWrap class="task-heading">
           <Title class="task-title">{task.goal}</Title>

@@ -13,6 +13,7 @@ playwright 未装或 chromium 缺席时本地整模块 skip，不挡三门；CI 
 import io
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -1139,6 +1140,70 @@ def test_task_detail_hides_normal_states_and_fits_mobile(task_server, browser):
     assert "无检查记录" in text and "未设置验收" in text
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     page.close()
+
+
+def test_readonly_done_is_not_counted_as_finished(task_server, browser):
+    # P0 状态语义：只读任务没有交付物，不算“执行结束”，更不能显示“完成”。
+    base, _repo = task_server
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    page.wait_for_selector(".tc-overview__metrics")
+    before = _metric_counts(page)
+    _seed_task(task_server.root, "只读检索跑完", authorization="readonly")
+    page.reload()
+    page.wait_for_selector(".tc-overview__metrics")
+    after = _metric_counts(page)
+    assert after["已验收"] == before["已验收"]
+    assert after["执行结束"] == before["执行结束"]
+    badge = page.locator('[data-testid="task-card"] .task-badge').first
+    assert "执行结束（只读）" in badge.inner_text()
+    assert "完成" not in badge.inner_text()
+    page.close()
+
+
+def test_verified_done_shows_accepted_not_finished(task_server, browser):
+    # 只有验收通过才叫“已验收”；done 本身只代表执行结束。
+    base, _repo = task_server
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    page.wait_for_selector(".tc-overview__metrics")
+    before = _metric_counts(page)
+    _seed_task(
+        task_server.root, "改完并验收", authorization="write",
+        outcome_evidence="verified", acceptance={"status": "passed"},
+    )
+    page.reload()
+    page.wait_for_selector(".tc-overview__metrics")
+    after = _metric_counts(page)
+    assert after["已验收"] == before["已验收"] + 1
+    assert after["执行结束"] == before["执行结束"]
+    badge = page.locator('[data-testid="task-card"] .task-badge').first
+    assert "已验收" in badge.inner_text()
+    assert "完成" not in badge.inner_text()
+    page.close()
+
+
+def test_write_done_without_acceptance_is_finished_not_completed(task_server, browser):
+    base, _repo = task_server
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    page.wait_for_selector(".tc-overview__metrics")
+    before = _metric_counts(page)
+    _seed_task(task_server.root, "改完但没验收", authorization="write")
+    page.reload()
+    page.wait_for_selector(".tc-overview__metrics")
+    after = _metric_counts(page)
+    assert after["已验收"] == before["已验收"]
+    assert after["执行结束"] == before["执行结束"] + 1
+    badge = page.locator('[data-testid="task-card"] .task-badge').first
+    assert "执行结束（未验收）" in badge.inner_text()
+    page.close()
+
+
+def _metric_counts(page) -> dict[str, int]:
+    """读任务中心四个指标；模块级 server 有存量任务，断言用差值。"""
+    text = page.locator(".tc-overview__metrics").inner_text()
+    return {label: int(count) for count, label in re.findall(r"(\d+) (进行中|待你处理|已验收|执行结束)", text)}
 
 
 def _seed_task(root, goal: str, **fields) -> str:

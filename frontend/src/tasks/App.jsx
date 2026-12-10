@@ -7,6 +7,7 @@ import {
   fetchTasks,
 } from "./api.js";
 import TaskCard from "./TaskCard.jsx";
+import { isVerifiedDone } from "./status.js";
 
 const FALLBACK_MS = 60000;
 const SKILL_TITLES = {
@@ -26,7 +27,7 @@ const FILTERS = [
   ["all", "全部"],
   ["active", "进行中"],
   ["attention", "待你处理"],
-  ["done", "执行结束"],
+  ["done", "已结束"],
 ];
 const isActive = (task) => ["queued", "running"].includes(task.status);
 const needsAttention = (task) =>
@@ -203,6 +204,11 @@ export default function App() {
     active: scopeTasks.filter(isActive).length,
     attention: scopeTasks.filter(needsAttention).length,
     done: scopeTasks.filter((task) => task.status === "done").length,
+    verified: scopeTasks.filter(isVerifiedDone).length,
+    // 只读任务没有交付物，不计入「执行结束」；它们仍在「已结束」筛选里。
+    finished: scopeTasks.filter(
+      (task) => task.status === "done" && !isVerifiedDone(task) && task.authorization !== "readonly",
+    ).length,
   };
   // 筛选状态同步到 URL：刷新、前进后退与分享链接都保持用户选择。
   const chooseFilter = (value) => {
@@ -261,7 +267,8 @@ export default function App() {
         <div class="tc-overview__metrics">
           <span><i class="is-active" aria-hidden="true" />{counts.active} 进行中</span>
           <span class={counts.attention ? "is-attention" : ""}><i aria-hidden="true" />{counts.attention} 待你处理</span>
-          <span><i class="is-done" aria-hidden="true" />{counts.done} 执行结束</span>
+          <span><i class="is-done" aria-hidden="true" />{counts.verified} 已验收</span>
+          <span><i class="is-finished" aria-hidden="true" />{counts.finished} 执行结束</span>
         </div>
       </section>
 
