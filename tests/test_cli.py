@@ -114,6 +114,10 @@ def test_main_full_flow_with_new_then_quit(monkeypatch, capsys):
     from types import SimpleNamespace
 
     import facta.__main__ as entry
+    import facta.cli as cli_mod
+    import facta.core.telemetry as telemetry_mod
+    import facta.orchestrator.assemble as assemble_mod
+    import facta.orchestrator.checkpoint as checkpoint_mod
     from facta.cli import EXIT_NEW, EXIT_QUIT
     from facta.core.llm import MockLLM
     from facta.memory.store import Session
@@ -143,15 +147,16 @@ def test_main_full_flow_with_new_then_quit(monkeypatch, capsys):
             return SimpleNamespace(system_prompt="sys", registry=None)
 
     ctx = Ctx()
-    monkeypatch.setattr(entry, "assemble", lambda provider: ctx)
-    monkeypatch.setattr(entry, "heal", lambda *a: 1)
-    monkeypatch.setattr(entry, "read_ledger", lambda path: [])
-    monkeypatch.setattr(entry, "ledger_path", lambda sid: "ledger")
-    monkeypatch.setattr(entry, "settle_session", lambda *a, **k: "settled")
-    monkeypatch.setattr(entry, "verify_calls", lambda *a: SimpleNamespace(ok=False))
+    # 入口按需 import（冷启动优化）：patch 真值模块，而不是已不再常驻的入口属性。
+    monkeypatch.setattr(assemble_mod, "assemble", lambda provider: ctx)
+    monkeypatch.setattr(checkpoint_mod, "heal", lambda *a: 1)
+    monkeypatch.setattr(checkpoint_mod, "read_ledger", lambda path: [])
+    monkeypatch.setattr(checkpoint_mod, "ledger_path", lambda sid: "ledger")
+    monkeypatch.setattr(assemble_mod, "settle_session", lambda *a, **k: "settled")
+    monkeypatch.setattr(telemetry_mod, "verify_calls", lambda *a: SimpleNamespace(ok=False))
 
     reasons = iter([EXIT_NEW, EXIT_QUIT])
-    monkeypatch.setattr(entry, "run_chat", lambda *a, **k: (Session(), next(reasons)))
+    monkeypatch.setattr(cli_mod, "run_chat", lambda *a, **k: (Session(), next(reasons)))
     monkeypatch.setattr(entry.sys, "argv", ["facta", "mock"])
 
     entry.main()
