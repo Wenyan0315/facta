@@ -128,6 +128,12 @@ def test_close_terminates_process():
     assert proc.poll() is not None  # 进程已终止，无孤儿
 
 
+def test_dead_server_fails_fast_with_mcp_error():
+    # 握手即探活：脚本秒退不能等满超时，也不能把 BrokenPipe 泄漏给调用方
+    with pytest.raises(McpError, match="MCP 服务器"):
+        McpClient([sys.executable, "-c", "raise SystemExit(3)"], timeout=2)
+
+
 class _FakeListClient:
     """只实现 register_mcp_tools 用到的接口，用于注入畸形 tools/list 响应。"""
 

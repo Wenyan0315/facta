@@ -242,9 +242,9 @@ wheel `facta-2.0.0` / 清华镜像 / `--no-cache-dir` / mock provider。
 
 - 装配内部：KB 同步 0.86 ms、技能扫描 0.12 ms、图谱同步 0.10 ms、会话/配置/MCP 配置
   均 <0.1 ms；`facta demo` 的 MCP 清单是空表（ER-06 隔离），所以 MCP 连接为 0。
-  真实清单启用 command 型服务器时，每台约 +106 ms（其中 100 ms 是
-  `mcp_client.py` 的固定启动沉降期）——它不在 demo 默认路径，且改动涉及「服务器起不
-  来要立刻报」的失败探测语义，本轮不动。
+  真实清单启用 command 型服务器时，每台约 +23 ms（原 100 ms 固定启动沉降期已改为
+  「握手即探活」：进程秒退由 stdout EOF / BrokenPipe 立刻报 McpError，健康进程不再
+  白等）。
 - import 的 143 ms 里，`facta.server.app` 累计 90.8 ms（其中 FastAPI 链 ~86 ms）、
   uvicorn ~48 ms；FastAPI/uvicorn 是 Web 入口的必需依赖，**没有不动架构就删掉的低风险
   空间**。
