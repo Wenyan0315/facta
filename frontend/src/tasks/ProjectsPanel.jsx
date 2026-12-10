@@ -12,6 +12,11 @@ export const MODE_ZH = {
   "in-repo": "就地式（<工作仓>/.facta/learned）",
 };
 
+function actionableSwitchError(message) {
+  if (message.includes("项目未登记")) return "项目已不在登记表中，请刷新页面后重试。";
+  return `${message.replace(/。$/, "")}。请确认工作仓目录存在且可写，然后重试。`;
+}
+
 export default function ProjectsPanel({ projects, onChanged }) {
   // asking = 正在等显式确认的那条项目名；一次只问一个（写工作仓是重动作）
   const [asking, setAsking] = useState(null);
@@ -27,7 +32,7 @@ export default function ProjectsPanel({ projects, onChanged }) {
       setAsking(null);
       onChanged?.();
     } catch (e) {
-      setErr(e.message);   // 400「就地模式须显式确认」等如实显示，不猜
+      setErr(actionableSwitchError(e.message));   // 400/404 都补下一步，不猜也不静默
     } finally {
       setBusy(false);
     }
@@ -36,9 +41,11 @@ export default function ProjectsPanel({ projects, onChanged }) {
   return (
     <details class="tp-projects" data-testid="projects-panel" open>
       <summary>已登记项目（{(projects || []).length}）</summary>
-      {err ? <div class="tp-err">{err}</div> : null}
+      {err ? <div class="tp-err" role="alert">{err}</div> : null}
       {(projects || []).length === 0 ? (
-        <p class="muted">还没有登记项目。添加常用仓库后，可在委派时直接选择。</p>
+        <p class="muted">
+          还没有登记项目。在下方填写项目名称和本地 Git 仓库目录；登记后，委派任务时可直接选择，并沿用它的项目记忆。
+        </p>
       ) : null}
       {(projects || []).map((p) => (
         <div class="tp-project" key={p.name}>
@@ -57,7 +64,8 @@ export default function ProjectsPanel({ projects, onChanged }) {
             asking === p.name ? (
               <div class="tp-confirm-row">
                 <div class="tp-warn">
-                  切到就地式会在<strong>工作仓内</strong>创建 .facta/learned/ 并写入文件（git 可见）。
+                  切到就地式会把项目记忆写进<strong>工作仓内的 .facta/learned/</strong>（git 可见）。
+                  这是写操作，需要你确认；确认后仍可从本页切回集中式，已写入工作仓的文件不会被删除。
                 </div>
                 <label class="tp-ide">
                   <input
