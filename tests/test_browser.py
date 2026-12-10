@@ -440,6 +440,142 @@ def test_mcp_page_loads_manifest(server, browser):
     page.close()
 
 
+def test_mcp_page_loading_state_announces_progress(server, browser):
+    """加载态：请求未返回时明确说「正在加载 MCP 配置…」。"""
+    page = browser.new_page()
+    page.add_init_script("""
+      const realFetch = window.fetch.bind(window);
+      window.fetch = (url, opts) => {
+        if (String(url).endsWith('/api/mcp')) {
+          return new Promise((resolve) => {
+            window.__releaseMcp = () => resolve(realFetch(url, opts));
+          });
+        }
+        return realFetch(url, opts);
+      };
+    """)
+    page.goto(f"{server}/mcp")
+    page.get_by_text("正在加载 MCP 配置…").wait_for()
+    page.evaluate("window.__releaseMcp()")
+    page.get_by_text("清单文件：").wait_for()
+    page.get_by_text("正在加载 MCP 配置…").wait_for(state="detached")
+    page.close()
+
+
+def test_mcp_page_load_failure_is_actionable_and_retryable(server, browser):
+    """失败态：说清失败原因与下一步，「重试」能把页面救回来。"""
+    page = browser.new_page()
+    calls = {"n": 0}
+
+    def handle(route):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            route.fulfill(
+                status=503,
+                content_type="application/json",
+                body=json.dumps({
+                    "detail": "MCP 清单文件不可读：/tmp/mcp_servers.json（Permission denied）。"
+                              "请检查该文件或所在目录权限，然后重试。",
+                }),
+            )
+        else:
+            route.continue_()
+
+    page.route("**/api/mcp", handle)
+    page.goto(f"{server}/mcp")
+    alert = page.locator('[role="alert"]')
+    alert.wait_for()
+    text = alert.inner_text()
+    assert "MCP 配置加载失败" in text
+    assert "请确认服务仍在运行" in text
+    assert "权限" in text
+    page.get_by_role("button", name="重试").click()
+    page.get_by_text("清单文件：").wait_for()
+    page.close()
+
+
+def test_mcp_page_empty_state_guides_add(server, browser):
+    """空态：告诉用户在哪里新增，而不是只说「暂无服务器」。"""
+    page = browser.new_page()
+    page.goto(f"{server}/mcp")
+    empty = page.locator(".notes-banner", has_text="还没有配置 MCP 服务器")
+    empty.wait_for()
+    assert "接入本地命令或远程 URL" in empty.inner_text()
+    page.get_by_role("button", name="＋ 新增服务器").wait_for()
+    page.close()
+
+
+def test_mcp_page_corrupt_manifest_is_read_only(server, browser):
+    """阻塞态：清单损坏时不给任何写入口，只给修复路径。"""
+    page = browser.new_page()
+    page.route("**/api/mcp", lambda route: route.fulfill(
+        status=200,
+        content_type="application/json",
+        body=json.dumps({
+            "managed_path": "/tmp/mcp_servers.json",
+            "effective_path": "/tmp/mcp_servers.json",
+            "env_override": False,
+            "hash": "",
+            "parse_error": "Expecting value: line 1 column 1 (char 0)",
+            "servers": [],
+            "active": [],
+        }),
+    ))
+    page.goto(f"{server}/mcp")
+    alert = page.locator('[role="alert"]')
+    alert.wait_for()
+    text = alert.inner_text()
+    assert "只读保护" in text and "修好或删除" in text
+    assert page.get_by_role("button", name="＋ 新增服务器").count() == 0
+    page.close()
+
+
+def test_mcp_page_write_blocked_is_actionable(server, browser):
+    """阻塞态：磁盘不可写时给出可行动文案，并允许重新载入。"""
+    page = browser.new_page()
+
+    def handle(route):
+        if route.request.method == "PUT":
+            route.fulfill(
+                status=503,
+                content_type="application/json",
+                body=json.dumps({
+                    "detail": "MCP 清单文件不可写：/tmp/mcp_servers.json（Permission denied）。"
+                              "请检查该文件或所在目录权限，然后重试。",
+                }),
+            )
+        else:
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps({
+                    "managed_path": "/tmp/mcp_servers.json",
+                    "effective_path": "/tmp/mcp_servers.json",
+                    "env_override": False,
+                    "hash": "abc",
+                    "parse_error": None,
+                    "servers": [{
+                        "name": "notes", "command": ["python", "notes.py"], "url": None,
+                        "prefix": "", "timeout": 30, "enabled": True, "has_headers": False,
+                    }],
+                    "active": ["notes"],
+                }),
+            )
+
+    page.route("**/api/mcp**", handle)
+    page.goto(f"{server}/mcp")
+    entry = page.locator(".memory-entry")
+    entry.wait_for()
+    entry.hover()   # 条目操作按钮 hover 才显示（style.css 有意设计）
+    page.get_by_role("button", name="停用", exact=True).click()
+    alert = page.locator('[role="alert"]')
+    alert.wait_for()
+    text = alert.inner_text()
+    assert "MCP 清单文件不可写" in text and "请检查" in text
+    page.get_by_role("button", name="重新载入").wait_for()
+    page.close()
+
+
 def test_ide_context_chip_appears_and_can_be_dropped(server, browser):
     """ADR 107：壳投递 → focus 拉取 → chip 可见 → 点「×」后服务端信箱也空。
 

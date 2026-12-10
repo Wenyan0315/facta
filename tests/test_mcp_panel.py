@@ -209,3 +209,29 @@ def test_write_on_corrupt_manifest_400(client_env):
     resp = client.post("/api/mcp/servers/new", json=_body("any"))
     assert resp.status_code == 400
     assert manifest.read_text(encoding="utf-8") == "{broken"   # 坏文件只能手修
+
+
+def test_read_disk_error_maps_to_actionable_503(client_env, monkeypatch, tmp_path):
+    """清单不可读 → 503 + 可行动文案，不漏成 500。"""
+    client, _manifest = client_env
+    monkeypatch.setattr("facta.server.app.MANAGED_MCP_PATH", tmp_path)   # 目录：read_text 抛 OSError
+    resp = client.get("/api/mcp")
+    assert resp.status_code == 503
+    assert "MCP 清单文件不可读" in resp.json()["detail"]
+    assert "请检查该文件或所在目录权限" in resp.json()["detail"]
+
+
+def test_write_disk_error_maps_to_actionable_503(client_env, monkeypatch):
+    """落盘失败 → 503 + 可行动文案，不漏成 500。"""
+    client, manifest = client_env
+    _write_manifest(manifest, [])
+    base = client.get("/api/mcp").json()["hash"]
+
+    def boom(*_args, **_kwargs):
+        raise OSError(13, "Permission denied")
+
+    monkeypatch.setattr("facta.server.app.os.replace", boom)
+    resp = client.post("/api/mcp/servers/new", json=_body(base))
+    assert resp.status_code == 503
+    assert "MCP 清单文件不可写" in resp.json()["detail"]
+    assert "请检查该文件或所在目录权限" in resp.json()["detail"]

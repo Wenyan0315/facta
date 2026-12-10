@@ -3710,6 +3710,12 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             text = MANAGED_MCP_PATH.read_text(encoding="utf-8")
         except FileNotFoundError:
             return "", [], None
+        except OSError as exc:
+            raise HTTPException(
+                503,
+                f"MCP 清单文件不可读：{MANAGED_MCP_PATH}（{exc}）。"
+                "请检查该文件或所在目录权限，然后重试。",
+            ) from None
         try:
             return text, load_server_specs(MANAGED_MCP_PATH), None
         except ValueError as exc:
@@ -3730,6 +3736,12 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from None
             os.replace(tmp, MANAGED_MCP_PATH)
+        except OSError as exc:
+            raise HTTPException(
+                503,
+                f"MCP 清单文件不可写：{MANAGED_MCP_PATH}（{exc}）。"
+                "请检查该文件或所在目录权限，然后重试。",
+            ) from None
         finally:
             tmp.unlink(missing_ok=True)
         return file_hash(text)

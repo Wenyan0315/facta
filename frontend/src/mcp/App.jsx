@@ -15,7 +15,7 @@ import { addServer, deleteServer, fetchMcp, updateServer } from "./api.js";
 const toCmdText = (cmd) => (cmd || []).join(", ");
 const fromCmdText = (text) => text.split(",").map((s) => s.trim()).filter(Boolean);
 
-function ServerForm({ initial, busy, err, onSave, onCancel }) {
+function ServerForm({ initial, busy, err, onSave, onCancel, onReload }) {
   // initial 为 null = 新增（name 可填）；否则编辑（name 只读——它是条目身份）
   const [name, setName] = useState(initial?.name ?? "");
   const [type, setType] = useState(initial?.command ? "stdio" : "http");
@@ -83,7 +83,12 @@ function ServerForm({ initial, busy, err, onSave, onCancel }) {
         <button onClick={onCancel} disabled={busy}>取消</button>
       </div>
       {err && (
-        <div class="notes-banner notes-banner-err"><span>{err.message}</span></div>
+        <div class="notes-banner notes-banner-err" role="alert">
+          <span>{err.message}</span>
+          {onReload && (err.status === 409 || err.status === 404 || err.status >= 500) && (
+            <button onClick={onReload}>重新载入</button>
+          )}
+        </div>
       )}
     </div>
   );
@@ -139,16 +144,25 @@ function ServerRow({ entry, baseHash, onChanged }) {
   };
 
   const errBanner = err && (
-    <div class="notes-banner notes-banner-err">
+    <div class="notes-banner notes-banner-err" role="alert">
       <span>{err.message}</span>
-      {(err.status === 409 || err.status === 404) && (
+      {(err.status === 409 || err.status === 404 || err.status >= 500) && (
         <button onClick={() => { setErr(null); setMode(null); onChanged(); }}>重新载入</button>
       )}
     </div>
   );
 
   if (mode === "edit") {
-    return <ServerForm initial={entry} busy={busy} err={err} onSave={save} onCancel={() => setMode(null)} />;
+    return (
+      <ServerForm
+        initial={entry}
+        busy={busy}
+        err={err}
+        onSave={save}
+        onCancel={() => setMode(null)}
+        onReload={() => { setErr(null); setMode(null); onChanged(); }}
+      />
+    );
   }
 
   // 运行时对照：active 名单来自服务启动时的装配（重启才刷新）
@@ -208,7 +222,14 @@ function AddForm({ baseHash, onChanged }) {
   if (!open) return <button onClick={() => setOpen(true)}>＋ 新增服务器</button>;
   return (
     <div>
-      <ServerForm initial={null} busy={busy} err={err} onSave={save} onCancel={() => setOpen(false)} />
+      <ServerForm
+        initial={null}
+        busy={busy}
+        err={err}
+        onSave={save}
+        onCancel={() => setOpen(false)}
+        onReload={() => { setErr(null); onChanged(); }}
+      />
     </div>
   );
 }
@@ -219,17 +240,49 @@ export default function App() {
   const load = async () => {
     try {
       setState({ data: await fetchMcp() });
-    } catch {
-      setState({ error: true });
+    } catch (e) {
+      setState({ error: e.message || "未知错误" });
     }
+  };
+
+  const retry = () => {
+    setState({ loading: true });
+    load();
   };
 
   useEffect(() => { load(); }, []);
 
-  if (state.loading) return <p class="muted">加载中…</p>;
-  if (state.error) return <p class="muted">加载失败</p>;
+  if (state.loading) return <p class="muted" role="status">正在加载 MCP 配置…</p>;
+  if (state.error) {
+    return (
+      <div class="notes-banner notes-banner-err" role="alert">
+        <span>MCP 配置加载失败：{state.error} 请确认服务仍在运行，然后点「重试」。</span>
+        <button onClick={retry}>重试</button>
+      </div>
+    );
+  }
 
   const { data } = state;
+
+  // 清单损坏：面板不提供任何写入口（新增/编辑都会 400），只给修复路径。
+  if (data.parse_error) {
+    return (
+      <div role="alert">
+        <div class="notes-banner notes-banner-err">
+          <span>
+            清单文件损坏，面板已进入只读保护：{data.parse_error}。
+            请修好或删除 {data.managed_path} 后刷新页面，恢复编辑。
+          </span>
+        </div>
+        {data.env_override && (
+          <div class="notes-banner">
+            <span>当前生效的是 MCP_SERVERS 指向的个人文件：{data.effective_path}——修复前请确认要改的是哪一个文件。</span>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   const enabledNames = data.servers.filter((s) => s.enabled).map((s) => s.name);
   const pendingAdd = enabledNames.filter((n) => !data.active.includes(n));
   const pendingRemove = data.active.filter((n) => !enabledNames.includes(n));
@@ -237,14 +290,13 @@ export default function App() {
 
   return (
     <div>
-      {data.parse_error && (
-        <div class="notes-banner notes-banner-err">
-          <span>清单文件损坏，面板无法写入：{data.parse_error}（请手修或删除该文件）</span>
-        </div>
-      )}
       {data.env_override && (
         <div class="notes-banner">
-          <span>当前生效的是 MCP_SERVERS 指向的个人文件：{data.effective_path}——面板改动不影响当前运行配置（密钥文件不经面板读写）</span>
+          <span>
+            当前生效的是 MCP_SERVERS 指向的个人文件：{data.effective_path}。
+            面板只写 {data.managed_path}，这里的改动不影响当前运行配置；
+            要改当前生效配置，请直接编辑该文件后重启服务。
+          </span>
         </div>
       )}
       {pending && (
@@ -260,18 +312,19 @@ export default function App() {
         清单文件：{data.managed_path}（面板管文件不管进程；MCP 装配在服务启动时一次完成）
       </p>
 
-      {data.servers.length === 0 ? (
-        <p class="muted">暂无服务器（新增一台，或手编清单后重启）</p>
-      ) : (
-        data.servers.map((s) => (
-          <ServerRow
-            key={s.name}
-            entry={{ ...s, active: data.active.includes(s.name) }}
-            baseHash={data.hash}
-            onChanged={load}
-          />
-        ))
+      {data.servers.length === 0 && (
+        <div class="notes-banner">
+          <span>还没有配置 MCP 服务器。点下方「＋ 新增服务器」接入本地命令或远程 URL；保存后重启服务生效。</span>
+        </div>
       )}
+      {data.servers.map((s) => (
+        <ServerRow
+          key={s.name}
+          entry={{ ...s, active: data.active.includes(s.name) }}
+          baseHash={data.hash}
+          onChanged={load}
+        />
+      ))}
       <p><AddForm baseHash={data.hash} onChanged={load} /></p>
     </div>
   );
