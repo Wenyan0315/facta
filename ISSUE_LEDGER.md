@@ -1,17 +1,18 @@
 # 问题台账（ISSUE_LEDGER）
 
-> 一页式台账：外部评审、M5 复审与巡检发现的在册问题，逐条记录**级别 / 证据 / 状态 / 再评估条件**。
+> 一页式台账：外部评审、产品评审、M5 复审与巡检发现的在册问题，逐条记录**级别 / 证据 / 状态 / 再评估条件**。
 > 状态口径：`已修复`（代码与回归证据齐）、`已覆盖`（有回归测试钉住，无需改码）、
-> `部分`（主路径已修，残余有明确归属）、`待办`（未处理）、`搁置`（用户明确暂不处理）、`未到期`（触发信号未成立）。
+> `部分`（主路径已修，残余有明确归属）、`待办`（未处理）、`搁置`（用户明确暂不处理）、
+> `待发布`（改动已完成，只等 2.1.0 发布窗口，不算搁置）、`未到期`（触发信号未成立）。
 >
 > 维护规则：每轮评审先按 ID 对账并更新本表；本表只记录现状，不充当发布门禁。
 > 历史巡检的 87 项细节仍在 [`docs/robustness-patrol.md`](docs/robustness-patrol.md)，本表只收口高优先级与跨轮次条目。
 
 ## 1. 外部评审 2026-12-05（ER-20261205）处置表
 
-复核日期 2026-12-06，基线 `main @ 1c1aedb`。状态以当前代码/测试为准，不以外评原文或旧台账为准。
-外评报告是评审工作区的未入库材料（`docs/reviews/external-review-2026-12-05.md` 与 `-issues.md`），
-轮次索引见 [`docs/reviews/README.md`](docs/reviews/README.md)。
+复核日期 2026-12-06；2026-12-10 收口并入库。状态以当前代码/测试为准，不以外评原文或旧台账为准。
+外评报告与问题表已随本轮入库（[`docs/reviews/external-review-2026-12-05.md`](docs/reviews/external-review-2026-12-05.md) 与
+[`-issues.md`](docs/reviews/external-review-2026-12-05-issues.md)），轮次索引见 [`docs/reviews/README.md`](docs/reviews/README.md)。
 
 | ID | 级别 | 问题（简） | 状态 | 证据位置（当前 main） | 剩余项 |
 |---|---|---|---|---|---|
@@ -25,14 +26,14 @@
 | ER-08 | P2 | 安装提示 `pip install "facta[web]"` 不可执行 | **已修复** | `docs/troubleshooting.md:263` 改为本地 wheel 路径 / `-e ".[web]"` | 无 |
 | ER-09 | P2 | 文档称 wheel 不带演示数据，与 #141 后事实相反 | **已修复** | `docs/getting-started.md:184`、`docs/troubleshooting.md:222-226` 改为「随包示例，`facta demo` 灌入」 | 无 |
 | ER-10 | P2 | 支持口径 3.11+ 但 CI 只验 3.12，macOS seatbelt 不跑 | **已修复** | `.github/workflows/ci.yml:17-26` 覆盖 Ubuntu 3.11/3.12 + macOS 3.12；main run `47603108631` 四 job 全绿 | `macos-13` 在本账户不可用，实际用 `macos-latest` |
-| ER-11 | P2 | v2.0.0 后大量修复未发布，无 wheel 渠道 | **搁置** | `README.md:85` 标注源码版本 `2.0.0` | 2.1.0 发布流程（用户口径本轮不碰） |
-| ER-12 | P2 | 无问题台账、评审轮次索引、M5 验收报告、SECURITY | **已修复** | PR #145：`ISSUE_LEDGER.md`、`docs/reviews/README.md` 轮次索引、`m5-acceptance-report.md`、`SECURITY.md`、README 导航 | 无 |
+| ER-11 | P2 | v2.0.0 后大量修复未发布，无 wheel 渠道 | **待发布** | `README.md:85` 标注源码版本 `2.0.0`；`pyproject` 版本同源 | 待 2.1.0 发布流程（不是搁置；进入发布窗口即关闭） |
+| ER-12 | P2 | 无问题台账、评审轮次索引、M5 验收报告、SECURITY/CONTRIBUTING | **部分** | PR #145：`ISSUE_LEDGER.md`、`docs/reviews/README.md` 轮次索引、`m5-acceptance-report.md`、`SECURITY.md`、README 导航均已落地 | **`CONTRIBUTING.md` 仍缺**；补文件或明确以 README/SECURITY 为贡献入口后转已修复 |
 | ER-13 | P2 | 语义检索降级在界面不可见 | **已修复** | `src/facta/server/static/app.js`（`loadEnvBadge`）消费 `rag_mode`/`rag_reason`：降级显示「检索 词袋（降级）」、`title` 给出原因；`tests/test_browser.py::test_env_badge_shows_rag_degradation` 用真降级服务断言；README / getting-started / troubleshooting 同步 | 无 |
 | ER-14 | P3 | README ADR 计数过期（118→119） | **已修复** | `README.md:152-153`、`:245`、`:277`、`:279` 均为 119 | 无 |
 | ER-15 | P3 | README 结构描述漂移（入口数/evalkit 位置/模块树） | **已修复** | `README.md:175` 八入口；`:234-241` 模块树含 `evalkit/` 与 `demo.py` | 无 |
 | ER-16 | P3 | demo 横幅在 stdout 非终端时丢失 | **已修复** | `src/facta/demo.py:168-169` `exec` 前 `flush()`；`tests/test_demo.py:135-142` 断言 flush | 无 |
 | ER-17 | P3 | 空数据根重建图谱返回 500 | **已修复** | `app.py:3522-3532` 捕获 `FileNotFoundError/RuntimeError` 返回 503 | 无 |
-| ER-18 | P3 | `.env` 权限、CI permissions、actions 弃用、`graph.json` 入库 | **部分（设计冲突）** | `.github/workflows/ci.yml` 已有 `permissions: contents: read` 与 actions v5/v6；`.env` 本地 `chmod 600` | **`data/graph.json` 未按运行态移除**：与 ADR 035（graph.json 进 git）、ADR 052（记忆写围栏含 graph.json）、`docs/architecture.md:139`、`docs/configuration.md:153/189` 冲突；需先改设计口径 |
+| ER-18 | P3 | `.env` 权限、CI permissions、actions 弃用、`graph.json` 入库 | **部分（设计冲突，非普通缺陷）** | `.github/workflows/ci.yml` 已有 `permissions: contents: read` 与 actions v5/v6；`.env` 本地 `chmod 600` | **`data/graph.json` 未按运行态移除不是遗漏**：与 ADR 035（graph.json 进 git）、ADR 052（记忆写围栏含 graph.json）、`docs/architecture.md:139`、`docs/configuration.md:153/189` 的资产口径正面冲突；需先改设计口径，再谈移除 |
 | ER-19 | P3 | 零散文档漂移（入口数/评审命名/验收数字） | **已修复** | `docs/getting-started.md:238` 「四个入口」；`docs/reviews/README.md:13-14` 同日多轮后缀；验收数字已更新 | 无 |
 
 **复核纠偏**：ER-13 原台账写「侧栏徽章展示」与代码不符——`rag_mode` 只进了 `/api/status` 与测试，
@@ -58,12 +59,13 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 
 - **ER-01 行为侧**：默认工作区策略一旦拍板（或用例反馈「任务跑错目录」）再复评；「明示」与写风险提示已落地，行为本身仍维持 ADR 117 裁定。
 - **ER-13**：已关闭；若侧栏徽章不再消费 `rag_mode` / `rag_reason`，以新的证据位置重开。
-- **ER-18 graph.json 残余**：与 ADR 035（进 git）、ADR 052（写围栏）及 `docs/architecture.md` / `docs/configuration.md` 的资产口径冲突；要按运行态移除，须先改 ADR 与文档，再 `git rm --cached` + `.gitignore`。本轮只登记冲突，未动。
-- **ER-11**：进入 2.1.0 发布流程时复评；发布后关闭。
+- **ER-18 graph.json 残余**：与 ADR 035（进 git）、ADR 052（写围栏）及 `docs/architecture.md` / `docs/configuration.md` 的资产口径冲突；要按运行态移除，须先改 ADR 与文档，再 `git rm --cached` + `.gitignore`。本轮只登记冲突，未动；这是设计取舍，不是普通缺陷。
+- **ER-11**：等 2.1.0 发布窗口打开后执行发布并关闭；状态为 **待发布**，不是搁置。
+- **ER-12 残余**：补 `CONTRIBUTING.md`，或在 README 明确贡献入口后把状态改回已修复。
 - **M5-FU-01/02/03/04**：若相关代码重构触及归属校验、候选指纹或审批恢复，先跑对应 R1–R11 回归，再更新本表。
 - **任何标 `已覆盖` 的条目**：只证明有回归测试钉住；真实仓库 + 真实模型试用仍按 `m5-acceptance-report.md` §未覆盖 执行。
 
-## 4. ER-18 `data/graph.json` 专项复核（2026-12-06）
+## 4. ER-18 `data/graph.json` 专项复核（2026-12-06；非普通缺陷）
 
 - **现状**：`data/graph.json` 仍被 Git 跟踪，`.gitignore` 未忽略；技术上可由 `POST /api/graph/rebuild`
   或 `sync_graph` 从 `data/notes` 再生（重建接口在空/缺目录时返回 503，不是 500）。
@@ -73,3 +75,37 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
   - `docs/architecture.md:139` 与 `docs/configuration.md:153/189` 都写明「进 git」「是资产，不是缓存，不要直接删」。
 - **结论**：按用户「冲突就先只报告不动手」的口径，本轮不执行 `git rm --cached` 与 `.gitignore` 变更。
   若确认要转运行态，需先改 ADR 035/052 与上述文档口径，再移除跟踪并补「可由重建接口再生」说明。
+
+## 5. 产品评审 2026-12-10（PROD-20261210）
+
+报告：[`docs/product-review-and-coding-agent-restructure-2026-12-10.md`](docs/product-review-and-coding-agent-restructure-2026-12-10.md) ·
+复核日期 2026-12-10，基线 `main @ 7bf56e3`。原报告是产品/体验评审，不含 P0–P3 缺陷分级；
+本表按原报告 §2.2 的 12 条实测问题编号，状态以当前前端/服务端代码为准。
+
+### 5.1 实测问题 12 条
+
+| ID | 问题（简） | 出处 | 状态 | 证据与剩余项 |
+|---|---|---|---|---|
+| PROD-01 | 51 条任务中 37 done，待办被历史淹没 | [§2.2 L57](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L57) | **未处理** | `frontend/src/tasks/App.jsx:205` 仍只按 `status === "done"` 计数/过滤，无待办优先分组 |
+| PROD-02 | 任务列表无搜索、归档、分页 | [§2.2 L58](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L58) | **未处理** | `frontend/src/tasks/` 只有状态筛选（`App.jsx:29`），无 search/archive/page 实现 |
+| PROD-03 | 移动端任务页约 9344 px | [§2.2 L59](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L59) | **未处理（样本相关）** | 报告自述样本不可外推；移动端布局未改 |
+| PROD-04 | 移动端首屏被导航/会话/清单挤占 | [§2.2 L60](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L60) | **未处理** | 移动端导航与首屏顺序未改 |
+| PROD-05 | 桌面委派页大面积空白、辅助信息多 | [§2.2 L61](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L61) | **未处理** | 桌面布局未改 |
+| PROD-06 | 9–11 px 浅灰辅助文字过多 | [§2.2 L62](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L62) | **未处理** | 字号/对比度规范未落地 |
+| PROD-07 | mock 复读内部注入的最后一条消息 | [§2.2 L63](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L63) | **未处理** | `src/facta/core/llm.py:159-161` 仍取 `messages[-1]` 作为“最新一句” |
+| PROD-08 | 推荐只读任务无交付内容却显示“完成” | [§2.2 L64](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L64) | **未处理** | `App.jsx:205` 把 `done` 计入“执行结束”；交付/验收语义未拆 |
+| PROD-09 | 新任务显示“未设置验收（存量任务）” | [§2.2 L65](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L65) | **未处理；根因在服务端标记** | `AcceptancePanel.jsx:43-44` 的文案；`src/facta/server/app.py:1367-1372` 对所有无契约任务写 `legacy_unverified`，不只是 UI 泄漏 |
+| PROD-10 | 无持续可见的全局 mock 标识 | [§2.2 L66](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L66) | **未处理** | `src/facta/server/static/app.js:724-737` 徽章只拼版本/沙箱/确认/检索，没有 mock |
+| PROD-11 | 审批主界面展示原始 JSON；任务摘要 Markdown 未渲染 | [§2.2 L67](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L67) | **未处理** | `ApprovalPanel.jsx:50/60/175` 仍用 JSON/`<pre>`；`frontend/src/tasks/` 无 Markdown 渲染器 |
+| PROD-12 | 失效临时路径项目无删除/清理入口 | [§2.2 L68](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L68) | **未处理** | `src/facta/server/app.py` 与 `frontend/src` 均未找到项目删除端点/入口 |
+
+### 5.2 P0 六项（单独列出）
+
+| ID | P0 项 | 出处 | 状态 | 与实测项关系 |
+|---|---|---|---|---|
+| PROD-P0-01 | 重做有意义的演示脚本（项目介绍 + 模拟修改） | [§13 L531](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L531) | **未处理** | PROD-07 / PROD-08 |
+| PROD-P0-02 | 持续可见的 mock／降级标识 | [§13 L532](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L532) | **未处理** | PROD-10（检索降级已有，mock 缺） |
+| PROD-P0-03 | 统一用户可见状态（执行/待处理/待验收/已验收/失败/取消） | [§13 L533](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L533) | **未处理** | PROD-08；含“只读任务不算执行结束” |
+| PROD-P0-04 | 限制 `legacy_unverified`，修新任务“存量任务” | [§13 L534](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L534) | **未处理** | PROD-09 |
+| PROD-P0-05 | 默认 Coding 主路径（仓库→目标→变更→测试→交付） | [§13 L535](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L535) | **未处理** | PROD-01/02/05/12 的上层收敛 |
+| PROD-P0-06 | 审批人话摘要（目标/diff/影响/可逆/授权范围） | [§13 L536](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L536) | **未处理** | PROD-11 |
