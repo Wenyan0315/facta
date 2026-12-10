@@ -190,7 +190,7 @@ wheel 自带随包示例笔记/技能（用 `facta demo` 灌进独立演示根�
 cd facta
 python -m pip install build
 python -m build --wheel
-# 产物：dist/facta-2.0.0-py3-none-any.whl
+# 产物：dist/facta-2.1.0-py3-none-any.whl
 ```
 
 不想装 `build` 也可以直接用 pip 构建：
@@ -206,7 +206,7 @@ python3 -m venv /tmp/facta-wheel
 source /tmp/facta-wheel/bin/activate
 
 # Web 入口需要 [web]；还要语义检索就换成 [web,rag]
-python -m pip install "dist/facta-2.0.0-py3-none-any.whl[web]"
+python -m pip install "dist/facta-2.1.0-py3-none-any.whl[web]"
 
 # 先看界面（无需 key）
 FACTA_PROVIDER=mock facta-server

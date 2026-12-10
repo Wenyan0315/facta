@@ -2,7 +2,7 @@
   "name": "facta",
   "displayName": "Facta",
   "description": "Facta 个人 AI Agent 的 VS Code 宿主——连接本地 facta.server，界面原样复用（做壳不重写 UI）",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "publisher": "facta",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/Wenyan0315/facta.git" },

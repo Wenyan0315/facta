@@ -134,8 +134,8 @@ The original 2.0 task panel is shown with a scripted model and demo data.
 你也可以从任务面板取消任务。已登记项目的记忆可集中存放，也可存放在项目目录下。从 VS Code 扩展源码构建后，可以用 **Facta: 打开任务面板**命令打开同一界面。<br>
 You can also cancel a task from the panel. Registered projects can keep memory centrally or inside the project directory. With the VS Code extension built from source, open the same panel using the **Facta: 打开任务面板** command.
 
-长任务面板已合入 `main`，源码版本为 `2.0.0`。设计与验收进展见 [ADR 115](docs/decisions/115-m1-controllable-long-tasks.md)、[ADR 116](docs/decisions/116-m2-bounding-and-skills.md)、[ADR 117](docs/decisions/117-m3-multitask-and-authorization.md) 和 [ADR 118](docs/decisions/118-m4-host-and-release.md)。产品流程（PRD 分界、十分钟首条任务、评审收窄）见 [ADR 120](docs/decisions/120-product-flow-in-dev-loop.md)。<br>
-The task panel is available on `main`, where the source version is `2.0.0`. The product flow (PRD boundary, ten-minute first task, narrower review) is recorded in ADR 120.
+长任务面板已合入 `main`，源码版本为 `2.1.0`。设计与验收进展见 [ADR 115](docs/decisions/115-m1-controllable-long-tasks.md)、[ADR 116](docs/decisions/116-m2-bounding-and-skills.md)、[ADR 117](docs/decisions/117-m3-multitask-and-authorization.md) 和 [ADR 118](docs/decisions/118-m4-host-and-release.md)。产品流程（PRD 分界、十分钟首条任务、评审收窄）见 [ADR 120](docs/decisions/120-product-flow-in-dev-loop.md)。<br>
+The task panel is available on `main`, where the source version is `2.1.0`. The product flow (PRD boundary, ten-minute first task, narrower review) is recorded in ADR 120.
 
 ## 接入真实模型 / Configure a Real Model
 
@@ -350,6 +350,16 @@ On a fresh clone the dev server root has no index page — open a subpage direct
 | [docs/posts/](docs/posts/) | 对外设计文章（先仓库后外发）/ Outward design articles (repo-first) |
 | [docs/manual-test-cases.md](docs/manual-test-cases.md) | 人工测试用例集 / Manual test cases |
 | [docs/github-bot.md](docs/github-bot.md) | facta-bot 接入指南（issue 打 label 自动修、PR 自动审查的 GitHub 接入层配置手册）/ facta-bot integration guide (GitHub entry layer: label an issue to auto-fix, auto-review PRs) |
+
+## 维护者发布 / Release
+
+发布走 `scripts/release.sh`：先校验包版本 / `__version__` / 发布说明 / tag 前缀，再跑测试与 lint、构建 wheel 和 vsix、生成 release notes 副本，最后打印 `git tag` 与 `gh release` 命令。<br>
+Releases go through `scripts/release.sh`: version consistency, tests and lint, wheel/vsix builds, release-notes copy, then the `git tag` / `gh release` commands.
+
+```bash
+scripts/release.sh 2.1.0 --dry-run   # 全流程排练；不创建 tag，也不创建 GitHub Release
+scripts/release.sh 2.1.0             # 真发版；最后一步需要人工输入 yes 确认
+```
 
 ## 许可证 / License
 

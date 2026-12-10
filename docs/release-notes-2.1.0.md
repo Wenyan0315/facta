@@ -1,6 +1,6 @@
 # Facta 2.1.0 发布说明（草案，未发布）
 
-- 状态：**发布准备稿**。版本号、git tag、GitHub Release 均**未执行**（本轮明确不发版、不打 tag、不发布）。
+- 状态：**发布准备稿**。源码版本号已 bump 到 `2.1.0`；git tag、GitHub Release 均**未执行**（本轮明确不发版、不打 tag、不发布）。
 - 日期：2026-12-06
 - 基线：`main @ 46c4b39`（本轮 #152–#158）；上一版 `v2.0.0`。
 - 发布载体：按 [ADR 118 §6](decisions/118-m4-host-and-release.md) 的现有流程，Release notes 即变更历史真值源，
@@ -73,12 +73,12 @@ python -m facta demo
 | 4 | 全量测试 + 覆盖率 | `coverage run --source=src/facta -m pytest -q` | 2026-12-06 PR #161 worktree 复跑：`1508 passed, 7 skipped in 110.82s`；总覆盖率 92.96%（10103 语句 / 711 未覆盖；`server/app.py` 1913 / 162 未覆盖，91.53%）；PR #158 记录为 92.43% / 765 | 有证据 |
 | 5 | CI 三平台 | GitHub Actions `CI`：Ubuntu 22.04 py3.11 / py3.12 + macOS py3.12，另含 `vscode` job | `main @ 46c4b39` run `47643301895` success；本发布文档 PR 的 CI 读数见该 PR | 有证据（发布前以候选提交的新 CI run 为准） |
 | 6 | 测试数据卫生 | CI「测试前快照 / 测试数据卫生闸」比对 `data/`、`git status`、worktree/分支基线 | `main @ 46c4b39` CI 同 run 通过 | 有证据 |
-| 7 | wheel 构建与干净安装 | `python -m build --wheel`；全新 venv `pip install "facta-2.0.0-py3-none-any.whl[web]"` | 构建出 `facta-2.0.0-py3-none-any.whl`；干净 venv 安装成功，`facta` 可执行 | 有证据（版本号仍为 2.0.0，发布时需 bump 到 2.1.0） |
+| 7 | wheel 构建与干净安装 | `python -m build --wheel`；全新 venv `pip install "facta-2.0.0-py3-none-any.whl[web]"` | 构建出 `facta-2.0.0-py3-none-any.whl`；干净 venv 安装成功，`facta` 可执行 | 有证据（2.0.0 轮次；本轮已 bump 到 2.1.0 并重建 wheel，发布前以 2.1.0 干净安装为准） |
 | 8 | `facta demo` 冒烟 | `facta demo --data-dir <tmp> --port 8123`；请求 `/api/status`、`/skills` | `{"version":"2.0.0",...}` 200；`/skills` 200；演示数据 3 篇笔记 / 2 个技能 | 有证据 |
 | 9 | 示例技能首条任务（机器） | demo 内：下载 `sample.zip` → 上传 → 安装并启用 → `POST /api/tasks`（`skill=release-checklist`）→ 轮询 | 上传 200、安装 200、任务 `running → done`，`authorization=readonly`，`skill_name=release-checklist` | 有证据 |
 | 10 | 真实模型任务验收 | 真实 provider + 真实 key | 未执行；本轮无可用密钥 | **未验证** |
 | 11 | 十分钟首条任务（真人） | 未读过文档的真人受试者，计时到任务 `done` | 未执行；机器计时不能替代 | **未验证** |
-| 12 | 版本号 / tag / GitHub Release | `src/facta/__init__.py`、`git tag v2.1.0`、`gh release create` | 均未执行；源码版本仍为 `2.0.0` | 本轮不做 |
+| 12 | 版本号 / tag / GitHub Release | `scripts/release.sh 2.1.0 --dry-run`、`git tag v2.1.0`、`gh release create` | 版本号已 bump 到 `2.1.0`；tag 与 GitHub Release 未执行 | 本轮只排练，不发版 |
 
 发布动作（用户确认后才执行）：版本号 bump 到 `2.1.0` → 附注 tag `v2.1.0` →
 `gh release create v2.1.0`（正文用本文件 §1–§3）→ 上传 wheel 与 `.vsix` 附件。
