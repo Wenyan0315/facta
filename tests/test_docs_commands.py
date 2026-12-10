@@ -4,12 +4,13 @@
 前端入口路径必须和代码/构建配置一致。改了这些地方就来改这里。
 """
 import io
+import re
 import tomllib
 import zipfile
 from pathlib import Path
 
 from facta import __version__
-from facta.skill_install import SAMPLE_SKILL_ID, sample_skill_zip
+from facta.skill_install import SAMPLE_SKILL_ID, parse_skill_dir, sample_skill_zip
 
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -35,6 +36,24 @@ def test_demo_sample_skills_exist():
         names = zf.namelist()
         assert f"{SAMPLE_SKILL_ID}/SKILL.md" in names
         assert f"{SAMPLE_SKILL_ID}/references/checklist.md" in names
+
+
+def test_minimal_skill_example_is_installable(tmp_path):
+    """README 里的最小技能包必须真能被解析器接受，不能是摆设。"""
+    section = README.split("## 最小技能包 / Minimal Skill Package", 1)[1].split("\n## ", 1)[0]
+    blocks = re.findall(r"```markdown\n(.*?)```", section, re.DOTALL)
+    assert blocks, "README 最小技能包缺少 SKILL.md 示例"
+    skill_dir = tmp_path / "hello-skill"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text(blocks[0], encoding="utf-8")
+
+    parsed = parse_skill_dir(skill_dir)
+    assert parsed.name == "hello-skill"
+    assert parsed.description
+    assert parsed.body.strip()
+    assert parsed.compatible
+    assert "--data-binary @hello-skill.zip" in section
+    assert '"mode":"enable"' in section
 
 
 def test_console_scripts_declared_in_pyproject():
