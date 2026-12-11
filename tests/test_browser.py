@@ -2359,3 +2359,74 @@ def test_mobile_chat_sidebar_leaves_first_screen_to_conversation(server, browser
     assert box("#sidebar")["width"] == 260
     assert box("#sidebar")["height"] >= 700
     page.close()
+
+_SMALL_TEXT_SCAN = """() => {
+  const light = ["rgb(138, 138, 142)", "rgb(152, 162, 179)", "rgb(156, 163, 175)"];
+  const out = [];
+  const seen = new Set();
+  for (const el of document.querySelectorAll("body *")) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 2 || rect.height < 2) continue;
+    const own = Array.from(el.childNodes).some(
+      (node) => node.nodeType === 3 && node.textContent.trim());
+    if (!own) continue;
+    const style = getComputedStyle(el);
+    if (style.visibility === "hidden" || style.opacity === "0") continue;
+    const size = parseFloat(style.fontSize);
+    const key = `${el.tagName}|${el.className}|${size}|${style.color}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (size < 11 || light.includes(style.color)) {
+      out.push({
+        tag: el.tagName.toLowerCase(),
+        cls: String(el.className).slice(0, 60),
+        size,
+        color: style.color,
+        text: el.textContent.trim().slice(0, 30),
+      });
+    }
+  }
+  return out;
+}"""
+
+
+def test_non_task_pages_auxiliary_text_is_readable(server, browser):
+    """PROD-06 剩余项：对话/技能/记忆/资料/关系/项目/工具/Brief 页的辅助文字。
+
+    台账「剩余」的判定口径：9–11px 浅灰。这里直接量渲染结果——没有可见
+    文字小于 11px，也没有 `#8a8a8e`(138,138,142) 这类浅灰；同时窄屏不横向溢出。
+    """
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    pages = ["/", "/skills", "/memory", "/notes", "/graph", "/projects", "/mcp", "/brief"]
+    for path in pages:
+        page.goto(f"{server}{path}")
+        page.wait_for_timeout(800)
+        offenders = page.evaluate(_SMALL_TEXT_SCAN)
+        assert offenders == [], f"{path} 仍有过小/过浅的辅助文字：{offenders}"
+
+    # 浅灰不只看两个已知色值：次要文字统一到 #667085（与任务页同口径）。
+    # 用常驻元素断言，避免依赖「暂无会话」这类空态文案（前面用例可能已建会话）。
+    page.goto(server)
+    page.wait_for_selector("#env-badge")
+    assert page.locator("#env-badge").evaluate(
+        "el => getComputedStyle(el).color") == "rgb(102, 112, 133)"
+    assert page.locator(".todo-head").evaluate(
+        "el => getComputedStyle(el).color") == "rgb(102, 112, 133)"
+
+    # 任务页侧栏步骤序号原来 10px，一并抬到 11px
+    page.goto(f"{server}/tasks")
+    page.wait_for_timeout(600)
+    step = page.locator(".task-sidebar__guide i")
+    if step.count():
+        assert step.first.evaluate(
+            "el => parseFloat(getComputedStyle(el).fontSize)") >= 11
+
+    # 窄屏抽查：辅助文字同样达标，且没有横向溢出
+    page.set_viewport_size({"width": 390, "height": 844})
+    for path in ["/", "/memory", "/skills", "/tasks"]:
+        page.goto(f"{server}{path}")
+        page.wait_for_timeout(700)
+        assert page.evaluate(_SMALL_TEXT_SCAN) == [], f"{path} 移动端仍有过小/过浅的辅助文字"
+        assert page.evaluate(
+            "document.documentElement.scrollWidth <= window.innerWidth"), f"{path} 390px 横向溢出"
+    page.close()
