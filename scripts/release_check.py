@@ -72,7 +72,10 @@ def _check_tags(tags: list[str], version: str) -> list[str]:
     errors: list[str] = []
     tag = f"v{version}"
     if tag in tags:
-        errors.append(f"tag {tag} 已存在——不能重复发布同一版本")
+        errors.append(
+            f"tag {tag} 已存在——不能重复发布同一版本；"
+            f"若上次 push/release 中途失败，先 git tag -d {tag} 再重跑"
+        )
     errors += [
         f"tag {existing} 缺 v 前缀（发布 tag 统一用 vX.Y.Z）"
         for existing in tags
