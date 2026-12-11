@@ -78,6 +78,9 @@ export default function App() {
   });
   // 搜索词同样写 URL：刷新、分享和「筛选 + 搜索」组合都能原样恢复。
   const [query, setQuery] = useState(() => params.get("q") || "");
+  // 历史组展开状态也写 URL（history=all）：刷新/分享保持「我就是要看全部」。
+  const [historyExpanded, setHistoryExpanded] = useState(
+    () => params.get("history") === "all");
 
   const refreshSummaries = async () => {
     try {
@@ -237,12 +240,23 @@ export default function App() {
     setFilter(value);
     // 换筛选后回到第 1 页：否则停在第 3 页却只剩 1 页结果，看起来像「没有任务」。
     setPage(1);
+    // 展开只属于「全部」视图：换筛选时一并收起，避免分享出无意义的组合状态。
+    setHistoryExpanded(false);
     const next = new URLSearchParams(window.location.search);
     if (value === "all") next.delete("filter");
     else next.set("filter", value);
     next.delete("page");
+    next.delete("history");
     const query = next.toString();
     window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+  };
+  const chooseHistory = (expanded) => {
+    setHistoryExpanded(expanded);
+    const next = new URLSearchParams(window.location.search);
+    if (expanded) next.set("history", "all");
+    else next.delete("history");
+    const search = next.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${search ? `?${search}` : ""}`);
   };
   const needle = query.trim().toLowerCase();
   // 当前标题就是 goal（TaskCard 直接渲染 task.goal）；仍把 title 纳入，避免
@@ -407,7 +421,7 @@ export default function App() {
             {INBOX_GROUPS.map(([key, title, matches]) => {
               const groupTasks = visibleTasks.filter(matches);
               if (!groupTasks.length) return null;
-              const preview = key === "history"
+              const preview = key === "history" && !historyExpanded
                 ? groupTasks.slice(0, HISTORY_PREVIEW)
                 : groupTasks;
               return (
@@ -420,13 +434,34 @@ export default function App() {
                   <h3 id={`task-group-${key}-title`} class="tc-group__title">
                     {title}<span>{groupTasks.length}</span>
                   </h3>
-                  <div class="tc-task-list">
+                  <div class="tc-task-list" id={key === "history" ? "task-history-list" : undefined}>
                     {preview.map((task) => renderTask(task))}
                   </div>
-                  {groupTasks.length > preview.length ? (
+                  {key === "history" && groupTasks.length > preview.length ? (
                     <p class="tc-group__more">
                       还有 {groupTasks.length - preview.length} 条较早的任务未显示。
-                      <a href={filterHref("done")}>查看全部已结束任务</a>
+                      <button
+                        type="button"
+                        aria-expanded="false"
+                        aria-controls="task-history-list"
+                        onClick={() => chooseHistory(true)}
+                      >
+                        展开全部
+                      </button>
+                      <a href={filterHref("done")}>在已结束中查看</a>
+                    </p>
+                  ) : null}
+                  {key === "history" && historyExpanded && groupTasks.length > HISTORY_PREVIEW ? (
+                    <p class="tc-group__more">
+                      已显示全部 {groupTasks.length} 条历史任务。
+                      <button
+                        type="button"
+                        aria-expanded="true"
+                        aria-controls="task-history-list"
+                        onClick={() => chooseHistory(false)}
+                      >
+                        收起
+                      </button>
                     </p>
                   ) : null}
                 </section>

@@ -1368,7 +1368,7 @@ def test_task_list_defaults_to_all_and_keeps_manual_filter(task_server, browser)
 
     page = browser.new_page()
     page.goto(f"{base}/tasks")
-    all_btn = page.get_by_role("button", name="全部")
+    all_btn = page.locator(".tc-filters button", has_text="全部")
     all_btn.wait_for()
     assert all_btn.get_attribute("aria-pressed") == "true"
     for task_id in (running_id, done_id, blocked_id):
@@ -1395,7 +1395,7 @@ def test_task_list_defaults_to_all_and_keeps_manual_filter(task_server, browser)
     )
     assert page.get_by_role("button", name="待你处理").get_attribute("aria-pressed") == "true"
 
-    page.get_by_role("button", name="全部").click()
+    page.locator(".tc-filters button", has_text="全部").click()
     page.wait_for_selector(f'[data-task-id="{running_id}"]')
     page.close()
 
@@ -1485,7 +1485,7 @@ def test_task_inbox_groups_pending_first_and_collapses_history(task_server, brow
     page.get_by_role("button", name="待你处理").click()
     page.wait_for_selector(f'[data-task-id="{blocked_id}"]')
     assert page.locator(".tc-group").count() == 0
-    page.get_by_role("button", name="全部").click()
+    page.locator(".tc-filters button", has_text="全部").click()
     page.locator(".tc-search input").fill("分组 · 进行中")
     page.wait_for_function("document.querySelectorAll('[data-testid=\"task-card\"]').length === 1")
     assert page.locator(".tc-group").count() == 0
@@ -1498,6 +1498,66 @@ def test_task_inbox_groups_pending_first_and_collapses_history(task_server, brow
     page.wait_for_selector(f'[data-task-id="{done_ids[0]}"]')
     assert "filter=done" in page.url
     assert page.locator('[data-testid="task-card"]').count() == min(history_total, 20)
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_history_expands_inline_and_keeps_state_in_url(task_server, browser):
+    """PROD-01 交互：历史组就地展开/收起，展开状态写 URL 并在刷新后保持，换筛选自动收起。"""
+    base, repo = task_server
+    root = repo.parent
+    base_time = time.time()
+    done_ids = [
+        _seed_task(root, f"展开 · 历史 {index}", status="done",
+                   created_at=base_time + index * 0.000001)
+        for index in range(8)
+    ]
+    history_total = len(_closed_tasks(_json_request(f"{base}/api/tasks")))
+    assert history_total > 5
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    history = page.locator('[data-testid="task-group-history"]')
+    history.wait_for()
+    expand = page.get_by_role("button", name="展开全部")
+    assert expand.get_attribute("aria-expanded") == "false"
+    assert history.locator('[data-testid="task-card"]').count() == 5
+
+    expand.click()
+    page.wait_for_function(
+        "(total) => document.querySelectorAll("
+        "'[data-testid=\"task-group-history\"] [data-testid=\"task-card\"]').length === total",
+        arg=history_total,
+    )
+    assert "history=all" in page.url
+    assert page.get_by_role("button", name="收起").get_attribute("aria-expanded") == "true"
+    more_text = page.locator(".tc-group__more").inner_text()
+    assert f"已显示全部 {history_total} 条历史任务" in more_text and "收起" in more_text
+
+    # 刷新后仍是展开态：URL 是唯一真值源。
+    page.reload()
+    page.wait_for_selector(f'[data-task-id="{done_ids[0]}"]')
+    assert history.locator('[data-testid="task-card"]').count() == history_total
+    assert "history=all" in page.url
+
+    # 收起：回到 5 条并清掉 URL 参数。
+    page.get_by_role("button", name="收起").click()
+    page.wait_for_function(
+        "document.querySelectorAll("
+        "'[data-testid=\"task-group-history\"] [data-testid=\"task-card\"]').length === 5")
+    assert "history=all" not in page.url
+
+    # 展开后换筛选：自动收起并清参数；回「全部」仍是折叠态。
+    page.get_by_role("button", name="展开全部").click()
+    page.wait_for_selector(f'[data-task-id="{done_ids[0]}"]')
+    page.locator(".tc-filters button", has_text="已结束").click()
+    page.wait_for_selector(f'[data-task-id="{done_ids[0]}"]')
+    assert "history=all" not in page.url
+    assert page.locator(".tc-group").count() == 0
+    page.locator(".tc-filters button", has_text="全部").click()
+    page.wait_for_selector('[data-testid="task-group-history"]')
+    assert history.locator('[data-testid="task-card"]').count() == 5
+    assert "history=all" not in page.url
     page.close()
 
 
