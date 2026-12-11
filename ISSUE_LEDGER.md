@@ -86,7 +86,7 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 
 | ID | 问题（简） | 出处 | 状态 | 证据与剩余项 |
 |---|---|---|---|---|
-| PROD-01 | 51 条任务中 37 done，待办被历史淹没 | [§2.2 L57](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L57) | **部分** | 分页已完成：每页 20 条，页码写 URL（刷新/分享保持），换筛选回第 1 页，计数与筛选语义不变；`test_task_list_paginates_without_changing_counts` 覆盖。**剩余**：待办优先分组、归档 |
+| PROD-01 | 51 条任务中 37 done，待办被历史淹没 | [§2.2 L57](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L57) | **部分** | 分页已完成：每页 20 条，页码写 URL（刷新/分享保持），换筛选回第 1 页，计数与筛选语义不变；`test_task_list_paginates_without_changing_counts` 覆盖。待办优先分组已完成：「全部」且未搜索时按 待你处理 → 进行中 → 已结束 分区，历史只展开最近 5 条并给「查看全部已结束任务」出口；显式筛选/搜索保持单列表 + 分页；「已结束」口径改为 done + cancelled，与分组共用 `isClosed`；PRD [prd-task-inbox-grouping.md](docs/prd-task-inbox-grouping.md)，`test_task_inbox_groups_pending_first_and_collapses_history` 覆盖。**剩余**：归档 |
 | PROD-02 | 任务列表无搜索、归档、分页 | [§2.2 L58](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L58) | **部分** | 分页见 PR #186；搜索本 PR #188：按标题/目标与仓库路径包含匹配，`q` 写 URL，与四个筛选叠加，空结果显示「没有匹配「…」的任务」并可清除；`test_task_list_search_combines_with_filter_and_has_empty_state` 覆盖。**剩余**：归档 |
 | PROD-03 | 移动端任务页约 9344 px | [§2.2 L59](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L59) | **未处理（样本相关）** | 报告自述样本不可外推；移动端布局未改 |
 | PROD-04 | 移动端首屏被导航/会话/清单挤占 | [§2.2 L60](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L60) | **未处理** | 移动端导航与首屏顺序未改 |

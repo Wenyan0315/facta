@@ -1241,6 +1241,17 @@ def _seed_task(root, goal: str, **fields) -> str:
     return task_id
 
 
+# 任务中心「待办 / 进行中」口径（与 frontend/src/tasks/App.jsx 的 needsAttention / isActive 同款）；
+# 其余状态归「已结束」。页面分组与被折叠条数都按这组口径计算。
+PENDING_OR_ACTIVE = {
+    "queued", "running", "waiting-approval", "waiting-steer", "blocked", "failed",
+}
+
+
+def _closed_tasks(tasks: list[dict]) -> list[dict]:
+    return [task for task in tasks if task["status"] not in PENDING_OR_ACTIVE]
+
+
 def _seed_run(root, run_id: str, task_id: str, preview: str, **fields) -> None:
     """落盘一条 Run 元快照：任务详情「最近运行摘要」从 /api/runs 读它。"""
     payload = {
@@ -1391,24 +1402,27 @@ def test_task_list_defaults_to_all_and_keeps_manual_filter(task_server, browser)
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
 def test_task_list_paginates_without_changing_counts(task_server, browser):
-    """P1 分页：每页 20 条、页码写 URL、换筛选回第 1 页，计数仍按全量算。"""
+    """P1 分页：显式筛选下每页 20 条、页码写 URL、换筛选回第 1 页，计数仍按全量算。"""
     base, repo = task_server
-    # task_server 是模块级夹具，前面的用例可能已经留下任务：按当前总数算页。
-    initial = len(_json_request(f"{base}/api/tasks"))
     for index in range(25):
         _seed_task(repo.parent, f"分页任务 {index:02d}", status="done")
-    total = initial + 25
-    pages = (total + 19) // 20
-    second_page_count = min(20, total - 20)
+    total = len(_json_request(f"{base}/api/tasks"))
 
     page = browser.new_page()
     page.goto(f"{base}/tasks")
+    # 分组视图不铺全量历史；分页仍适用于显式筛选，这里从「已结束」进入。
+    page.locator(".tc-filters button", has_text="已结束").click()
     page.wait_for_selector(".tc-pagination")
     cards = page.locator('[data-testid="task-card"]')
     assert cards.count() == 20
-    assert page.locator(".tc-list-head > div:first-child > span").inner_text() == f"{total} / {total}"
+    head = page.locator(".tc-list-head > div:first-child > span").inner_text()
+    closed, shown_total = (int(value) for value in head.split(" / "))
+    # 分母仍是全量任务数：筛选只改分子，不改「共多少条」。
+    assert shown_total == total
+    pages = (closed + 19) // 20
+    second_page_count = min(20, closed - 20)
     pagination = page.locator(".tc-pagination").inner_text()
-    assert f"第 1 / {pages} 页" in pagination and f"共 {total} 条" in pagination
+    assert f"第 1 / {pages} 页" in pagination and f"共 {closed} 条" in pagination
     assert page.get_by_role("button", name="上一页").is_disabled()
 
     page.get_by_role("button", name="下一页").click()
@@ -1426,6 +1440,64 @@ def test_task_list_paginates_without_changing_counts(task_server, browser):
     page.wait_for_function("document.querySelectorAll('[data-testid=\"task-card\"]').length === 20")
     assert f"第 1 / {pages} 页" in page.locator(".tc-pagination").inner_text()
     assert "page=" not in page.url
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_inbox_groups_pending_first_and_collapses_history(task_server, browser):
+    """PROD-01：待办优先分组——待你处理 > 进行中 > 已结束；历史只展开最近 5 条。"""
+    base, repo = task_server
+    root = repo.parent
+    blocked_id = _seed_task(root, "分组 · 待你处理", status="blocked")
+    running_id = _seed_task(root, "分组 · 进行中", status="running")
+    # created_at 按微秒递增：保证这 8 条历史是本用例里最新的，折叠断言不受残留任务影响；
+    # 只比当前时间晚几微秒，不会盖过后续用例新造的任务。
+    base_time = time.time()
+    done_ids = [
+        _seed_task(root, f"分组 · 历史 {index}", status="done",
+                   created_at=base_time + index * 0.000001)
+        for index in range(8)
+    ]
+
+    history_total = len(_closed_tasks(_json_request(f"{base}/api/tasks")))
+    assert history_total > 5
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    inbox = page.locator('[data-testid="task-group-inbox"]')
+    active = page.locator('[data-testid="task-group-active"]')
+    history = page.locator('[data-testid="task-group-history"]')
+    inbox.wait_for()
+    # 待办在最上，历史在最后；组内任务归属明确。
+    assert inbox.bounding_box()["y"] < active.bounding_box()["y"] < history.bounding_box()["y"]
+    assert page.locator(f'[data-testid="task-group-inbox"] [data-task-id="{blocked_id}"]').count() == 1
+    assert page.locator(f'[data-testid="task-group-active"] [data-task-id="{running_id}"]').count() == 1
+    # 历史组只展开最近 5 条：最新 5 条可见，较早 3 条收起。
+    for task_id in done_ids[3:]:
+        assert page.locator(f'[data-testid="task-group-history"] [data-task-id="{task_id}"]').count() == 1
+    for task_id in done_ids[:3]:
+        assert page.locator(f'[data-task-id="{task_id}"]').count() == 0
+    more = page.locator(".tc-group__more")
+    assert f"还有 {history_total - 5} 条较早的任务未显示" in more.inner_text()
+    assert page.locator(".tc-pagination").count() == 0
+
+    # 兼容口径：显式筛选、搜索都回单列表，不分组。
+    page.get_by_role("button", name="待你处理").click()
+    page.wait_for_selector(f'[data-task-id="{blocked_id}"]')
+    assert page.locator(".tc-group").count() == 0
+    page.get_by_role("button", name="全部").click()
+    page.locator(".tc-search input").fill("分组 · 进行中")
+    page.wait_for_function("document.querySelectorAll('[data-testid=\"task-card\"]').length === 1")
+    assert page.locator(".tc-group").count() == 0
+    assert page.locator(f'[data-task-id="{running_id}"]').count() == 1
+
+    # 折叠出口：清掉搜索回到分组视图，点链接进入「已结束」完整列表。
+    page.locator(".tc-search input").fill("")
+    page.wait_for_selector('[data-testid="task-group-history"]')
+    page.locator(".tc-group__more a").click()
+    page.wait_for_selector(f'[data-task-id="{done_ids[0]}"]')
+    assert "filter=done" in page.url
+    assert page.locator('[data-testid="task-card"]').count() == min(history_total, 20)
     page.close()
 
 
