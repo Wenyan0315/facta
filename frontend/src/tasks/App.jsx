@@ -369,7 +369,9 @@ export default function App() {
         <div class="tc-list-head">
           <div>
             <h2 id="task-list-title">我的任务</h2>
-            <span>{visibleTasks.length} / {counts.all}</span>
+            {/* 分母跟「当前口径的全量」走：已归档视图里全量就是归档数，
+                否则会出现「5 / 0」这种自相矛盾的读法。 */}
+            <span>{visibleTasks.length} / {filter === "archived" ? counts.archived : counts.all}</span>
           </div>
           <div class="tc-list-tools">
             <div class="tc-search">
