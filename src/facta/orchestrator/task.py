@@ -407,6 +407,9 @@ class TaskStore:
                 tmp.unlink(missing_ok=True)
         # M5 承诺件 b：落盘成功后外发（先真值源后投影——推送丢了顶多少刷
         # 一次 UI，落盘不能被外发缝的故障牵连）。守卫在收口点。
+        # 由此读面（GET /api/tasks/{id}）可能比推送面先看到新状态：两条通道只
+        # 保证最终一致（外发必达、终态不回退），没有跨通道原子性——断言推送
+        # 序列的消费方要等推送面追平，别用读面结果推断总线已到（含测试）。
         if self.on_save is not None:
             try:
                 self.on_save(task)

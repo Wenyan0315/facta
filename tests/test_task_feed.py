@@ -13,6 +13,7 @@
 
 import json
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -85,6 +86,57 @@ def _wait_task_status(client, task_id: str, statuses, timeout: float = 5.0) -> s
             return status
         time.sleep(0.05)
     raise AssertionError(f"任务 {task_id} 未在 {timeout}s 内到达 {statuses}（当前 {status}）")
+
+
+def _wait_bus_status(bus, type_: str, status: str, timeout: float = 5.0):
+    """等推送面自己追平到目标状态，返回该代全程序列。
+
+    读面（GET /api/tasks/{id}）与推送面（TaskBus）是两条独立通道：TaskStore.save
+    先落盘、后外发（见 task.py save 的注释），所以「GET 已读到 done」不代表「总线
+    已收到 done」——两者之间没有原子性承诺，只是最终一致（外发必达、终态不回退）。
+    断言推送序列前必须等推送面到齐，而不是拿读面结果推断。这不是放宽断言：序列
+    到齐后下面的逐条严格断言一字不改。
+    """
+    deadline = time.time() + timeout
+    last = ""
+    while time.time() < deadline:
+        events = bus.since(f"{bus.gen}:0")
+        if events is not None:
+            last = next(
+                (e.data.get("status", "") for e in reversed(events) if e.type == type_), "",
+            )
+            if last == status:
+                return events
+        time.sleep(0.02)
+    raise AssertionError(f"推送面未在 {timeout}s 内追平到 {type_}={status}（当前 {last}）")
+
+
+def _wait_first_run_id(client, task_id: str, timeout: float = 5.0) -> str:
+    """等 worker 起轮、run_ids 就位（拍下首个 Run id）。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        run_ids = client.get(f"/api/tasks/{task_id}").json()["run_ids"]
+        if run_ids:
+            return run_ids[0]
+        time.sleep(0.05)
+    return ""
+
+
+def _confirm_scenario(tmp_path):
+    """确认挂起剧本：先点菜 run_command（非白名单 → 挂起确认），批准后收尾。"""
+    from facta.tools.context import ToolContext
+    from facta.tools.terminal import register_terminal_tools
+
+    registry = ToolRegistry()
+    register_terminal_tools(registry, ToolContext(notes_dir=tmp_path, workspace_root=tmp_path))
+    llm = ScriptedLLM([
+        Message(role="assistant", content="", tool_calls=[
+            {"id": "c1", "name": "run_command", "arguments": json.dumps({"command": "touch ok.txt"})},
+        ]),
+        Message(role="assistant", content="已执行"),
+    ])
+    app = create_app(_make_ctx(llm=llm, registry=registry))
+    return app, TestClient(app)
 
 
 def _resolve_confirm_when_pending(client, run_id: str, approve: bool):
@@ -257,35 +309,17 @@ def test_confirm_push_instant_via_bus(tmp_path):
     # 接线（关闭 20s 轮询毛刺的核心）：确认挂起即时推 task.updated(
     # waiting-approval)；run.updated 跟随 Run 状态。经 app.state.task_bus 的
     # 全程序列断言（HTTP 流面的帧语义已由上面两条离线覆盖）
-    from facta.tools.context import ToolContext
-    from facta.tools.terminal import register_terminal_tools
-
-    registry = ToolRegistry()
-    register_terminal_tools(registry, ToolContext(notes_dir=tmp_path, workspace_root=tmp_path))
-    # 剧本：先点菜 run_command（非白名单 → 挂起确认），批准后收尾
-    llm = ScriptedLLM([
-        Message(role="assistant", content="", tool_calls=[
-            {"id": "c1", "name": "run_command", "arguments": json.dumps({"command": "touch ok.txt"})},
-        ]),
-        Message(role="assistant", content="已执行"),
-    ])
-    app = create_app(_make_ctx(llm=llm, registry=registry))
-    client = TestClient(app)
+    app, client = _confirm_scenario(tmp_path)
 
     task_id = client.post("/api/tasks", json={"goal": "建个文件"}).json()["task_id"]
-    run_id = ""
-    for _ in range(100):   # 等 run_ids 就位（worker 起轮）
-        run_ids = client.get(f"/api/tasks/{task_id}").json()["run_ids"]
-        if run_ids:
-            run_id = run_ids[0]
-            break
-        time.sleep(0.05)
+    run_id = _wait_first_run_id(client, task_id)
     assert run_id
     assert _resolve_confirm_when_pending(client, run_id, approve=True).status_code == 200
     assert _wait_task_status(client, task_id, {TASK_DONE}) == TASK_DONE
 
     bus = app.state.task_bus
-    events = bus.since(f"{bus.gen}:0")   # 本代游标从 0 起 = 总线环形缓冲全程序列（小样本覆盖）
+    # 读面 done 只证明落盘完成；推送面紧随其后（先落盘后外发），等它追平再断言序列。
+    events = _wait_bus_status(bus, "task.updated", TASK_DONE)
     assert events is not None
     task_statuses = [e.data["status"] for e in events if e.type == "task.updated"]
     assert "waiting-approval" in task_statuses   # 确认挂起即时进推送面
@@ -293,6 +327,59 @@ def test_confirm_push_instant_via_bus(tmp_path):
     run_statuses = [e.data["status"] for e in events if e.type == "run.updated"]
     assert "waiting_approval" not in run_statuses   # Run 状态词汇不与任务词汇混
     assert "completed" in run_statuses
+
+
+def test_bus_done_emit_lag_after_api_done_is_waited_out(tmp_path, monkeypatch):
+    """根因回归（2026-12-11 ubuntu-3.12 偶发 'running' == 'done'）：
+
+    TaskStore.save 先落盘后外发，读面读到终态与推送面收到终态之间存在真实窗口。
+    旧写法拿 GET 的 done 推断「总线已到」，窗口里就会读到 running。本用例把那
+    条 done 的 task.updated 暂扣在手（确定性复现窗口，不赌调度运气）：先断言此刻
+    推送面确实还没到，再放行并确认等待写法拿到完整序列。
+    """
+    app, client = _confirm_scenario(tmp_path)
+    bus = app.state.task_bus
+    real_emit = bus.emit
+    withheld: list[tuple[str, dict]] = []
+    released = threading.Event()
+
+    def holding_emit(type_, data=None):
+        # 只扣「终态」那条：恰好是落盘已可见、外发还没发出的那个瞬间
+        if type_ == "task.updated" and (data or {}).get("status") == TASK_DONE and not released.is_set():
+            withheld.append((type_, data or {}))
+            return
+        real_emit(type_, data)
+
+    monkeypatch.setattr(bus, "emit", holding_emit)
+
+    def release() -> None:
+        released.set()
+        while withheld:
+            real_emit(*withheld.pop(0))
+
+    task_id = client.post("/api/tasks", json={"goal": "建个文件"}).json()["task_id"]
+    run_id = _wait_first_run_id(client, task_id)
+    assert run_id
+    assert _resolve_confirm_when_pending(client, run_id, approve=True).status_code == 200
+    assert _wait_task_status(client, task_id, {TASK_DONE}) == TASK_DONE
+
+    stale = bus.since(f"{bus.gen}:0") or []
+    stale_last = next(
+        (e.data.get("status", "") for e in reversed(stale) if e.type == "task.updated"), "",
+    )
+    assert stale_last and stale_last != TASK_DONE   # 读面已 done，推送面还在路上
+
+    timer = threading.Timer(0.3, release)
+    timer.start()
+    try:
+        events = _wait_bus_status(bus, "task.updated", TASK_DONE)
+    finally:
+        timer.cancel()
+        release()   # 兜底：终态事件不留在手里
+
+    statuses = [e.data["status"] for e in events if e.type == "task.updated"]
+    assert "waiting-approval" in statuses
+    assert statuses[-1] == TASK_DONE
 
 
 # ---------- TaskBus 单测：游标代号 / 续传 / 断层 ----------
