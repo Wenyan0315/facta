@@ -157,6 +157,25 @@ class ProjectsManifest:
         self._save(data)
         return entry
 
+    def remove(self, name: str) -> dict:
+        """移除登记（PROD-12 第 1 种口径）：只删 projects.json 条目，不碰任何数据。
+
+        只在 repo_root 不存在时允许——路径还在的项目「移除登记」等于误删入口，
+        用户会以为项目被删了；这种情况由调用方映射 409 拒绝。
+        记忆桶、任务、对话一律不动：移除后 resolve_learned_dir 不再命中该条目
+        （外部仓回落 None，与未登记仓一致）；路径恢复后同名同路径重新登记，
+        learned_path 指向原目录，旧记忆继续可读（动作可逆）。
+        """
+        data = self._load()
+        entry = data.get(name)
+        if entry is None:
+            raise ValueError(f"项目未登记：{name}")
+        if Path(entry["repo_root"]).expanduser().is_dir():
+            raise ValueError("项目路径仍存在，不能只移除登记")
+        del data[name]
+        self._save(data)
+        return entry
+
 
 def resolve_learned_dir(repo_root: Path | None, own_dir: Path | None = None) -> Path | None:
     """归属判定（单一函数，优先级见模块头）→ 项目 learned 目录 / 本仓全局 / None。
