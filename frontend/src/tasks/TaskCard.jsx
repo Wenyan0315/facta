@@ -1,8 +1,10 @@
 import { useState } from "preact/hooks";
 import {
+  archiveTask,
   cancelTask,
   fetchTaskBilling,
   fetchTaskWorktree,
+  restoreTask,
   resumeTask,
   settleTaskWorktree,
   steerRun,
@@ -130,7 +132,9 @@ function DiffView({ wt }) {
   );
 }
 
-export default function TaskCard({ task, runs, detail, projectName, subtaskSummary = null, onChanged }) {
+export default function TaskCard({
+  task, runs, detail, projectName, subtaskSummary = null, onChanged, onNotice,
+}) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
   const [steerText, setSteerText] = useState("");
@@ -210,6 +214,26 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
     setSettleR(result);
     setWt(null);
     onChanged?.();
+  });
+  // 归档/恢复（PRD prd-task-archive.md）：动作成功后卡片通常立刻离场，回执只能
+  // 交给列表（onNotice）显示；失败也走同一处，列表视图没有详情区的红字位。
+  const archive = () => act(async () => {
+    try {
+      await archiveTask(task.task_id);
+      onNotice?.({ text: "已归档，可在「已归档」中恢复。" });
+    } catch (error) {
+      onNotice?.({ text: `归档失败。${error.message}`, error: true });
+      throw error;
+    }
+  });
+  const restore = () => act(async () => {
+    try {
+      await restoreTask(task.task_id);
+      onNotice?.({ text: "已恢复。" });
+    } catch (error) {
+      onNotice?.({ text: `恢复失败。${error.message}`, error: true });
+      throw error;
+    }
   });
   const sendInstruction = (event) => {
     event.preventDefault();
@@ -405,6 +429,15 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
         ) : null}
         {detail && task.source_session_id && task.source_session_id !== task.session_id ? (
           <a class="tp-btn" href={`/?session=${encodeURIComponent(task.source_session_id)}`}>查看原对话</a>
+        ) : null}
+        {TERMINAL.includes(task.status) ? (
+          task.archived_at ? (
+            <button type="button" class="tp-btn" data-testid="task-restore"
+              disabled={busy} onClick={restore}>恢复</button>
+          ) : (
+            <button type="button" class="tp-btn" data-testid="task-archive"
+              disabled={busy} onClick={archive}>归档</button>
+          )
         ) : null}
       </div>
 
