@@ -160,3 +160,19 @@ source ∈ executed | restored | human | legacy
 | V2 Verifier 超时/不可解析：证据不足，不写通过 | T10 |
 | V0 无契约：模型调用数不因提案默认增加 | T15 |
 | 同一验收候选变化后必须重跑；恢复同操作只执行一次 | T5 / T11 |
+
+## 10. 收益评测（2026-12-12）
+
+R3 的残余不是结构，而是「分级是否真的省验证成本、又没放过坏交付」。离线回放报告见
+[`reviews/r3-risk-verifier-benefit-2026-12-12.md`](reviews/r3-risk-verifier-benefit-2026-12-12.md)，
+分析器为 [`evals/risk_verifier_analysis.py`](../evals/risk_verifier_analysis.py)（只读真实
+`data/tasks` 快照 + 复用本 Spec 的 `risk_level` / `evaluate_acceptance` / `acceptance_gate`，
+不接 LLM、不改运行时）。
+
+结论（同报告）：
+
+- 风险门在可回放的 V2 任务上按预期工作：3 条已确认坏交付（最新真实检查 failed）全部拦下，
+  3 条好交付不误伤，4 条无证据落 pending；门自身 0 次 LLM 调用、单任务中位 2.8µs。
+- **残余缺口**：51 条真实记录中显式契约数为 0，风险档目前只是展示/派生字段，V2 无契约交付
+  仍按旧语义 `done`。因此 R3 维持「部分」，不转 fixed；要对 V2 无契约自动派生契约属于
+  行为变更，需单独立项拍板（见台账 R3 条）。

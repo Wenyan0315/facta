@@ -101,7 +101,7 @@ ADR 计数与结构描述漂移（ER-14、ER-15）；空数据根下 `POST /api/
 |---|---|---|
 | R1 逐调用 Context/Usage/Latency Trace | **已落地** | `CallLedger`（`telemetry.py:305`），`tests/test_call_trace.py` |
 | R2 Task 可选 Acceptance Contract | **已落地** | `normalize_contract`、`evaluate_acceptance`、`acceptance_gate`（`acceptance.py:47,188,216`） |
-| R3 按风险选择 Verifier | **已落地（结构）** | 任务带 `risk_level`；不给契约的任务以 `done` 收尾并标 `outcome_evidence: legacy_unverified`（实测）。收益未评测 |
+| R3 按风险选择 Verifier | **部分落地（已补离线收益证据）** | 任务带 `risk_level`；不给契约的任务以 `done` 收尾（实测）。收益回放见 [`r3-risk-verifier-benefit-2026-12-12.md`](r3-risk-verifier-benefit-2026-12-12.md)：51 条真实快照（V0 41 / V2 10，显式契约 0），V2 回放拦下 3/3「最新检查 failed 却已 done」的已确认坏交付，3 条好交付不误伤，4 条无证据如实 pending；门自身 0 次 LLM、单任务中位 2.8µs。残余：真实记录无一使用契约，V2 无契约仍按旧语义 `done` |
 | R4 Skill 成为带回归证据的能力资产 | **部分落地** | `evals/skills/` 三个技能有用例与接线测试；各 README 写明「状态为未评测」，真实模型首跑未见记录 |
 | R5 Durable Subtask MVP | **已落地** | `SubtaskRecord`/`SubtaskStore`（`subtask.py:60-101`），子任务 resume/retry 端点（`app.py:3041-3046`） |
 | R6 触发后再改 Replan | **未到期** | 触发信号未成立，不计缺口 |

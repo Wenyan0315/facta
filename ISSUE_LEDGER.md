@@ -113,3 +113,20 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 ### 5.3 已知环境差异
 
 - `tests/test_artifact_merge.py::test_e1_full_chain_fix_verify_merge` 在本机 Python 3.14 venv 的 worktree 下会超时；同一用例随完整套件在 CI 的 Python 3.11/3.12 上通过（PR #183 的 macOS/Ubuntu 矩阵全绿）。仅记录解释器/本地环境差异，不调整该用例超时。
+
+## 6. 外部评审 AI 内核 R3 收益评测（2026-12-12）
+
+报告：[`docs/reviews/r3-risk-verifier-benefit-2026-12-12.md`](docs/reviews/r3-risk-verifier-benefit-2026-12-12.md) ·
+分析器：[`evals/risk_verifier_analysis.py`](evals/risk_verifier_analysis.py) ·
+回归：[`tests/test_risk_verifier_analysis.py`](tests/test_risk_verifier_analysis.py)
+
+| ID | 项 | 状态 | 证据 | 残余 / 再评估条件 |
+|---|---|---|---|---|
+| R3 | 按风险选择 Verifier 的收益 | **部分** | 51 条真实 Task 快照（V0 41 / V2 10，显式契约 0）离线回放：V2 中 3 条「最新真实检查 failed 却已 done」的已确认坏交付，风险门回放全部拦下（3/3）；3 条好交付不误伤；4 条无检查/候选证据如实落 pending。门自身 0 次 LLM 调用、0 Token、单任务中位 2.8µs、最大 24µs；V0 不新增检查 | **不是门失效，是接线缺口**：真实记录里没有一条任务带契约，`risk_level` 目前只是展示/派生字段，V2 无契约交付仍按旧语义 `done`。关闭条件：① 首个真实 V2 契约任务按门收官并被复核；或 ② 产品拍板「V2 无契约自动派生证据要求」（会改变旧任务收官语义，须单独立项，不在本 PR 动手） |
+
+**结论与限制**：
+
+- 「省验证成本」只在机制自身成立：纯确定性判定、零 LLM、微秒级；**没有**与「全量 LLM 回验」基线做对照，不换算成金额节省。
+- 「没放过坏交付」只在有证据可比对的 V2 回放里成立；语料来自本机运行记录、夹具/脚本任务占比高、样本 51 条，不外推总体漏检率。
+- 因此 R3 保持 **部分**，不为了关账转 fixed；本次交付的是可复跑证据与明确的剩余归属。
+
