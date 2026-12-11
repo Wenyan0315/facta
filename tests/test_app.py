@@ -1326,6 +1326,48 @@ def test_task_terminal_rejects_cancel_and_resume():
     assert client.post(f"/api/tasks/{tid}/resume", json={}).status_code == 409
 
 
+def test_task_archive_restore_roundtrip_and_rejects_unfinished():
+    """归档/恢复（PRD prd-task-archive.md）：只加时间戳、不改状态、幂等、未结束拒绝。"""
+    from facta.orchestrator.task import TASK_RUNNING, TaskStore
+
+    client = _make_client()
+    created, done = _make_done_task(client)
+    tid = created["task_id"]
+    assert done["archived_at"] == 0.0
+
+    archived = client.post(f"/api/tasks/{tid}/archive")
+    assert archived.status_code == 200
+    body = archived.json()
+    assert body["archived_at"] > 0
+    assert body["status"] == "done"                 # 归档 ≠ 关闭：状态一个字不动
+    assert body["outcome_evidence"] == done["outcome_evidence"]
+    first_stamp = body["archived_at"]
+
+    # 幂等：重复归档不刷新时间戳（否则「归档时间」随点击漂移）
+    again = client.post(f"/api/tasks/{tid}/archive").json()
+    assert again["archived_at"] == first_stamp
+    assert client.get(f"/api/tasks/{tid}").json()["archived_at"] == first_stamp
+
+    restored = client.post(f"/api/tasks/{tid}/restore")
+    assert restored.status_code == 200
+    assert restored.json()["archived_at"] == 0.0
+    assert restored.json()["status"] == "done"
+    # 恢复也是幂等的：未归档任务再恢复不出错
+    assert client.post(f"/api/tasks/{tid}/restore").json()["archived_at"] == 0.0
+
+    # 未结束任务没有归档入口；绕过 UI 直接调也明确拒绝，状态不变
+    running = TaskStore().create("还在跑", session_id=created["session_id"])
+    running.status = TASK_RUNNING
+    TaskStore().save(running)
+    refused = client.post(f"/api/tasks/{running.task_id}/archive")
+    assert refused.status_code == 409
+    assert "任务还没结束" in refused.json()["detail"]
+    assert client.get(f"/api/tasks/{running.task_id}").json()["status"] == "running"
+
+    assert client.post("/api/tasks/nope/archive").status_code == 404
+    assert client.post("/api/tasks/nope/restore").status_code == 404
+
+
 def test_steer_endpoint_validation():
     client = _make_client()
     created, done = _make_done_task(client)
