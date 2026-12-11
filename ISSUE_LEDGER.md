@@ -91,7 +91,7 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 | PROD-03 | 移动端任务页约 9344 px | [§2.2 L59](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L59) | **未处理（样本相关）** | 报告自述样本不可外推；移动端布局未改 |
 | PROD-04 | 移动端首屏被导航/会话/清单挤占 | [§2.2 L60](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L60) | **未处理** | 移动端导航与首屏顺序未改 |
 | PROD-05 | 桌面委派页大面积空白、辅助信息多 | [§2.2 L61](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L61) | **未处理** | 桌面布局未改 |
-| PROD-06 | 9–11 px 浅灰辅助文字过多 | [§2.2 L62](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L62) | **未处理** | 字号/对比度规范未落地 |
+| PROD-06 | 9–11 px 浅灰辅助文字过多 | [§2.2 L62](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L62) | **部分** | PR #191：任务中心与任务侧栏辅助文字最低 11px、次要说明统一 `#667085`，筛选/搜索 12px，状态标签 11–12px；`test_task_auxiliary_text_is_readable` 断言计算字号与颜色，390px 无横向溢出。**剩余**：对话/技能/记忆/图等其他页面的 9–11px 浅灰未逐一收敛 |
 | PROD-07 | mock 复读内部注入的最后一条消息 | [§2.2 L63](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L63) | **已修复** | PR #183：`MockLLM` 只读最后一条 user 消息，不再取 `messages[-1]`；`test_mock_ignores_internal_time_stamp` 断言「今天：」不被复读；无用户消息时明确说明只有系统上下文 |
 | PROD-08 | 推荐只读任务无交付内容却显示“完成” | [§2.2 L64](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L64) | **已修复** | PR #179：`frontend/src/tasks/status.js` 三态（已验收 / 执行结束只读 / 执行结束未验收）；`TaskCard.jsx`、`App.jsx` 指标拆分；`test_readonly_done_is_not_counted_as_finished` 等 3 条浏览器用例 |
 | PROD-09 | 新任务显示“未设置验收（存量任务）” | [§2.2 L65](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L65) | **已修复** | PR #181：`app.py:1367-1372` 不再写 `legacy_unverified`；`task.py:219-225` 不再按 done 补报；T8 断言 task 与 `to_dict` 均为空串；无契约界面显示「未设置验收」 |
