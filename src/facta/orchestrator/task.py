@@ -109,6 +109,9 @@ class Task:
                               # 与 TASK_MAX_COST 独立生效，先到者熔断）
     created_at: float = 0.0
     updated_at: float = 0.0
+    # 归档时间戳（0=未归档）。归档是**独立维度**不是状态：只表示用户把这条
+    # 已结束任务从主视图收起，status / isClosed 口径不变（PRD prd-task-archive.md §2）。
+    archived_at: float = 0.0
     cancel_requested: bool = False
     fuse_fired: bool = False
     blocked_reason: str = ""   # 落 blocked 的原因（否则「在跑」与「被拒」分不清）
@@ -194,6 +197,8 @@ def to_dict(task: Task) -> dict:
         "started_at": task.started_at,
         "created_at": task.created_at,
         "updated_at": task.updated_at,
+        # 归档（0=未归档）：前端据此把任务从主视图移出，仅在「已归档」筛选可见
+        "archived_at": task.archived_at,
         "cancel_requested": task.cancel_requested,
         "fuse_fired": task.fuse_fired,
         "blocked_reason": task.blocked_reason,
