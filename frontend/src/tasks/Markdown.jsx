@@ -40,7 +40,14 @@ function cleanNode(node) {
       node.removeAttribute(attr.name);
     }
   }
-  if (tag === "A") node.setAttribute("rel", "noopener noreferrer");
+  // 外链明确走新标签页：任务摘要里的链接指向模型给出的外部资料，点击
+  // 不应把用户带离任务详情；站内相对链接（/tasks、#锚点、mailto）留在原标签页。
+  if (tag === "A") {
+    const href = (node.getAttribute("href") || "").trim();
+    node.setAttribute("rel", "noopener noreferrer");
+    if (/^https?:\/\//i.test(href)) node.setAttribute("target", "_blank");
+    else node.removeAttribute("target");
+  }
   Array.from(node.childNodes).forEach(cleanNode);
 }
 
