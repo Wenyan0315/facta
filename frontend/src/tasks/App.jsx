@@ -64,6 +64,8 @@ export default function App() {
     const value = Number(params.get("page"));
     return Number.isInteger(value) && value > 0 ? value : 1;
   });
+  // 搜索词同样写 URL：刷新、分享和「筛选 + 搜索」组合都能原样恢复。
+  const [query, setQuery] = useState(() => params.get("q") || "");
 
   const refreshSummaries = async () => {
     try {
@@ -230,12 +232,27 @@ export default function App() {
     const query = next.toString();
     window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
   };
+  const needle = query.trim().toLowerCase();
+  // 当前标题就是 goal（TaskCard 直接渲染 task.goal）；仍把 title 纳入，避免
+  // 以后加独立标题字段时搜索悄悄漏掉。仓库路径按完整字符串做包含匹配。
+  const matchesQuery = (task) => !needle || [task.title, task.goal, task.repo_root]
+    .some((value) => String(value || "").toLowerCase().includes(needle));
   const visibleTasks = scopeTasks.filter((task) => {
     if (filter === "active") return isActive(task);
     if (filter === "attention") return needsAttention(task);
     if (filter === "done") return task.status === "done";
     return true;
-  });
+  }).filter(matchesQuery);
+  const chooseQuery = (value) => {
+    setQuery(value);
+    setPage(1);
+    const next = new URLSearchParams(window.location.search);
+    if (value.trim()) next.set("q", value);
+    else next.delete("q");
+    next.delete("page");
+    const search = next.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${search ? `?${search}` : ""}`);
+  };
   const pageCount = Math.max(1, Math.ceil(visibleTasks.length / PAGE_SIZE));
   // SSE 新增/筛选变化都可能让当前页越界：渲染时收敛，不额外写 URL 触发重渲染。
   const currentPage = Math.min(page, pageCount);
@@ -306,18 +323,32 @@ export default function App() {
             <h2 id="task-list-title">我的任务</h2>
             <span>{visibleTasks.length} / {counts.all}</span>
           </div>
-          <div class="tc-filters" aria-label="筛选任务">
-            {FILTERS.map(([value, label]) => (
-              <button
-                key={value}
-                class={filter === value ? "is-active" : ""}
-                aria-pressed={filter === value}
-                onClick={() => chooseFilter(value)}
-              >
-                {label}
-                {value !== "all" && counts[value] ? <span>{counts[value]}</span> : null}
-              </button>
-            ))}
+          <div class="tc-list-tools">
+            <div class="tc-search">
+              <input
+                type="search"
+                value={query}
+                aria-label="搜索任务"
+                placeholder="搜索标题、目标或仓库路径"
+                onInput={(event) => chooseQuery(event.currentTarget.value)}
+              />
+              {query ? (
+                <button type="button" onClick={() => chooseQuery("")}>清除</button>
+              ) : null}
+            </div>
+            <div class="tc-filters" aria-label="筛选任务">
+              {FILTERS.map(([value, label]) => (
+                <button
+                  key={value}
+                  class={filter === value ? "is-active" : ""}
+                  aria-pressed={filter === value}
+                  onClick={() => chooseFilter(value)}
+                >
+                  {label}
+                  {value !== "all" && counts[value] ? <span>{counts[value]}</span> : null}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -338,8 +369,18 @@ export default function App() {
           </div>
         ) : visibleTasks.length === 0 ? (
           <div class="tc-filter-empty">
-            <strong>这个筛选下没有任务</strong>
-            <button onClick={() => chooseFilter("all")}>查看全部任务</button>
+            {needle ? (
+              <>
+                <strong>没有匹配「{query.trim()}」的任务</strong>
+                <p>可以换个关键词试试：任务标题、目标或仓库路径。</p>
+                <button onClick={() => chooseQuery("")}>清除搜索</button>
+              </>
+            ) : (
+              <>
+                <strong>这个筛选下没有任务</strong>
+                <button onClick={() => chooseFilter("all")}>查看全部任务</button>
+              </>
+            )}
           </div>
         ) : (
           <>

@@ -87,7 +87,7 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 | ID | 问题（简） | 出处 | 状态 | 证据与剩余项 |
 |---|---|---|---|---|
 | PROD-01 | 51 条任务中 37 done，待办被历史淹没 | [§2.2 L57](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L57) | **部分** | 分页已完成：每页 20 条，页码写 URL（刷新/分享保持），换筛选回第 1 页，计数与筛选语义不变；`test_task_list_paginates_without_changing_counts` 覆盖。**剩余**：待办优先分组、归档 |
-| PROD-02 | 任务列表无搜索、归档、分页 | [§2.2 L58](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L58) | **未处理** | `frontend/src/tasks/` 只有状态筛选（`App.jsx:29`），无 search/archive/page 实现 |
+| PROD-02 | 任务列表无搜索、归档、分页 | [§2.2 L58](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L58) | **部分** | 分页见 PR #186；搜索本 PR #188：按标题/目标与仓库路径包含匹配，`q` 写 URL，与四个筛选叠加，空结果显示「没有匹配「…」的任务」并可清除；`test_task_list_search_combines_with_filter_and_has_empty_state` 覆盖。**剩余**：归档 |
 | PROD-03 | 移动端任务页约 9344 px | [§2.2 L59](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L59) | **未处理（样本相关）** | 报告自述样本不可外推；移动端布局未改 |
 | PROD-04 | 移动端首屏被导航/会话/清单挤占 | [§2.2 L60](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L60) | **未处理** | 移动端导航与首屏顺序未改 |
 | PROD-05 | 桌面委派页大面积空白、辅助信息多 | [§2.2 L61](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L61) | **未处理** | 桌面布局未改 |
