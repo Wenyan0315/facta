@@ -2540,3 +2540,40 @@ def test_desktop_delegation_form_is_the_page_content(server, browser):
     assert box("#composer")["bottom"] == 844
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     page.close()
+
+def test_mobile_task_list_height_stays_usable_with_many_tasks(task_server, browser):
+    """PROD-03：51 条任务规模下，390px 任务页不再是一条近万像素的长列表。
+
+    评审样本：51 条任务、页面高约 9344px。分页（20/页）与待办优先分组
+    落地后，同一规模下只渲染 待你处理 10 + 进行中 3 + 已结束 5 共 18 张卡。
+    这里锁住结果：首屏分组仍在、渲染卡数受控、整页高度远低于评审读数。
+    """
+    base, repo = task_server
+    root = repo.parent
+    now = time.time()
+    for i in range(37):
+        _seed_task(root, f"历史任务 {i}：整理评审记录与结论", status="done",
+                   created_at=now - 7200 - i * 60, updated_at=now - 7000 - i * 60)
+    for i in range(10):
+        _seed_task(root, f"待你处理任务 {i}：确认写入范围", status="blocked",
+                   blocked_reason="等待补充信息",
+                   created_at=now - 60 - i, updated_at=now - 50 - i)
+    for i in range(3):
+        _seed_task(root, f"进行中任务 {i}：跑测试并汇总", status="running",
+                   created_at=now - 30 - i, updated_at=now - 20 - i)
+
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    page.goto(f"{base}/tasks")
+    page.wait_for_selector('[data-testid="task-card"]')
+    page.wait_for_timeout(600)
+    metrics = page.evaluate("""() => ({
+      height: document.documentElement.scrollHeight,
+      cards: document.querySelectorAll('[data-testid="task-card"]').length,
+    })""")
+    assert metrics["cards"] <= 24, f"52 条任务仍渲染了 {metrics['cards']} 张卡"
+    assert metrics["height"] <= 4800, f"移动端页面高 {metrics['height']}px，接近评审读数 9344px"
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    # 待办仍在最前，历史收在最后（分组顺序不因窄屏改变）
+    titles = [t.split("\n")[0] for t in page.locator(".tc-group__title").all_inner_texts()]
+    assert titles == ["待你处理", "进行中", "已结束"]
+    page.close()
