@@ -1,7 +1,11 @@
 name: CI
 
 on:
+  # 功能分支只走 pull_request（一次）；push 只在 main 跑。
+  # 否则同一 commit 会 push + PR 双跑，后完成的那条若 cancelled，
+  # 分支保护的必需检查会被这条 cancelled 卡住，PR 明明有绿灯也合不了。
   push:
+    branches: [main]
   pull_request:
 
 # ER-18：默认 token 只读——CI 不需要写仓库
