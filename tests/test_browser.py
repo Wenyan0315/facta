@@ -1513,6 +1513,40 @@ def test_task_summary_renders_markdown_and_strips_unsafe_html(task_server, brows
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_auxiliary_text_is_readable(task_server, browser):
+    """PROD-06：任务页辅助文字不再用 9–10px 浅灰；最小 11px，次要信息用 #667085。"""
+    base, repo = task_server
+    task_id = _seed_task(
+        repo.parent, "可读性任务", status="blocked", blocked_reason="等待补充信息")
+    page = browser.new_page()
+
+    def px(selector):
+        return page.locator(selector).first.evaluate(
+            "el => parseFloat(getComputedStyle(el).fontSize)")
+
+    page.goto(f"{base}/tasks?task={task_id}")
+    page.locator(".task-next").wait_for()
+    assert px(".task-next") >= 12
+    assert px(".task-context") >= 11
+    assert page.locator(".task-context").first.evaluate(
+        "el => getComputedStyle(el).color") == "rgb(102, 112, 133)"
+    assert px(".task-state-others") >= 12
+    assert px(".task-detail-section > summary small") >= 11
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert px(".task-next") >= 11
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+    page.goto(f"{base}/tasks")
+    assert px(".tc-overview__lead > span") >= 11
+    assert px(".tc-list-head > div:first-child > span") >= 12
+    assert px(".tc-filters button") >= 12
+    assert page.locator(".tc-overview__lead > span").evaluate(
+        "el => getComputedStyle(el).color") == "rgb(102, 112, 133)"
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
 def test_done_task_primary_action_reads_view_result(task_server, browser):
     """完成态列表卡的主按钮说「查看结果」，不再说「查看任务」（复审 §6.4）。"""
     base, repo = task_server
