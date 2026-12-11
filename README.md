@@ -302,6 +302,7 @@ On a fresh clone the dev server root has no index page — open a subpage direct
 | [docs/reviews/](docs/reviews/) | 评审与规划轮次索引及报告 / Review and planning round index |
 | [m5-acceptance-report.md](m5-acceptance-report.md) | M5 验收报告（自动化证据与未覆盖项）/ M5 acceptance report (automated evidence and gaps) |
 | [SECURITY.md](SECURITY.md) | 安全策略与私下披露渠道 / Security policy and private disclosure |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 贡献入口：本地测试与静态检查、PR 四问 + 视角自检、提交信息规范 / How to contribute: local checks, PR description gate, commit conventions |
 | [docs/posts/](docs/posts/) | 对外设计文章（先仓库后外发）/ Outward design articles (repo-first) |
 | [docs/manual-test-cases.md](docs/manual-test-cases.md) | 人工测试用例集 / Manual test cases |
 | [docs/github-bot.md](docs/github-bot.md) | facta-bot 接入指南（issue 打 label 自动修、PR 自动审查的 GitHub 接入层配置手册）/ facta-bot integration guide (GitHub entry layer: label an issue to auto-fix, auto-review PRs) |

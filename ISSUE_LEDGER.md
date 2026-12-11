@@ -27,7 +27,7 @@
 | ER-09 | P2 | 文档称 wheel 不带演示数据，与 #141 后事实相反 | **已修复** | `docs/getting-started.md:184`、`docs/troubleshooting.md:222-226` 改为「随包示例，`facta demo` 灌入」 | 无 |
 | ER-10 | P2 | 支持口径 3.11+ 但 CI 只验 3.12，macOS seatbelt 不跑 | **已修复** | `.github/workflows/ci.yml:17-26` 覆盖 Ubuntu 3.11/3.12 + macOS 3.12；main run `47603108631` 四 job 全绿 | `macos-13` 在本账户不可用，实际用 `macos-latest` |
 | ER-11 | P2 | v2.0.0 后大量修复未发布，无 wheel 渠道 | **待发布** | `README.md:85` 标注源码版本 `2.0.0`；`pyproject` 版本同源 | 待 2.1.0 发布流程（不是搁置；进入发布窗口即关闭） |
-| ER-12 | P2 | 无问题台账、评审轮次索引、M5 验收报告、SECURITY/CONTRIBUTING | **部分** | PR #145：`ISSUE_LEDGER.md`、`docs/reviews/README.md` 轮次索引、`m5-acceptance-report.md`、`SECURITY.md`、README 导航均已落地 | **`CONTRIBUTING.md` 仍缺**；补文件或明确以 README/SECURITY 为贡献入口后转已修复 |
+| ER-12 | P2 | 无问题台账、评审轮次索引、M5 验收报告、SECURITY/CONTRIBUTING | **已修复** | PR #145：`ISSUE_LEDGER.md`、`docs/reviews/README.md` 轮次索引、`m5-acceptance-report.md`、`SECURITY.md`、README 导航均已落地；`CONTRIBUTING.md` 补上（贡献入口 / 本地测试与静态检查 / 四问+视角自检 / 提交规范，正文只指向既有文档不重复） | 无 |
 | ER-13 | P2 | 语义检索降级在界面不可见 | **已修复** | `src/facta/server/static/app.js`（`loadEnvBadge`）消费 `rag_mode`/`rag_reason`：降级显示「检索 词袋（降级）」、`title` 给出原因；`tests/test_browser.py::test_env_badge_shows_rag_degradation` 用真降级服务断言；README / getting-started / troubleshooting 同步 | 无 |
 | ER-14 | P3 | README ADR 计数过期（118→119） | **已修复** | `README.md:152-153`、`:245`、`:277`、`:279` 均为 119 | 无 |
 | ER-15 | P3 | README 结构描述漂移（入口数/evalkit 位置/模块树） | **已修复** | `README.md:175` 八入口；`:234-241` 模块树含 `evalkit/` 与 `demo.py` | 无 |
@@ -61,7 +61,7 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 - **ER-13**：已关闭；若侧栏徽章不再消费 `rag_mode` / `rag_reason`，以新的证据位置重开。
 - **ER-18 graph.json 残余**：与 ADR 035（进 git）、ADR 052（写围栏）及 `docs/architecture.md` / `docs/configuration.md` 的资产口径冲突；要按运行态移除，须先改 ADR 与文档，再 `git rm --cached` + `.gitignore`。本轮只登记冲突，未动；这是设计取舍，不是普通缺陷。
 - **ER-11**：等 2.1.0 发布窗口打开后执行发布并关闭；状态为 **待发布**，不是搁置。
-- **ER-12 残余**：补 `CONTRIBUTING.md`，或在 README 明确贡献入口后把状态改回已修复。
+- **ER-12**：已关闭（`CONTRIBUTING.md` 落地）；若贡献入口再次分叉（例如加 CI 之外的提交要求），以新证据重开。
 - **M5-FU-01/02/03/04**：若相关代码重构触及归属校验、候选指纹或审批恢复，先跑对应 R1–R11 回归，再更新本表。
 - **任何标 `已覆盖` 的条目**：只证明有回归测试钉住；真实仓库 + 真实模型试用仍按 `m5-acceptance-report.md` §未覆盖 执行。
 
