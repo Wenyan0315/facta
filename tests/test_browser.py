@@ -1241,6 +1241,19 @@ def _seed_task(root, goal: str, **fields) -> str:
     return task_id
 
 
+def _seed_run(root, run_id: str, task_id: str, preview: str, **fields) -> None:
+    """落盘一条 Run 元快照：任务详情「最近运行摘要」从 /api/runs 读它。"""
+    payload = {
+        "run_id": run_id, "session_id": "", "task_id": task_id,
+        "status": "done", "title": "", "preview": preview, "reply_text": "",
+        "created_at": time.time(), **fields,
+    }
+    runs_dir = root / "tasks" / "runs"   # RunLog 挂在 TaskStore.root 下
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    (runs_dir / f"{run_id}.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
 def _seed_subtask(root, task_id: str, ordinal: int, status: str, **fields) -> str:
     """落盘一条子任务现场（SubtaskStore 布局），供协作区展开态断言。
 
@@ -1466,6 +1479,36 @@ def test_task_list_search_combines_with_filter_and_has_empty_state(task_server, 
     page.wait_for_function("document.querySelectorAll('[data-testid=\"task-card\"]').length > 0")
     assert search.input_value() == ""
     assert "q=" not in page.url
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_summary_renders_markdown_and_strips_unsafe_html(task_server, browser):
+    """PROD-11 剩余项：任务摘要按 Markdown 渲染，但脚本/事件属性/危险链接被清掉。"""
+    base, repo = task_server
+    run_id = uuid.uuid4().hex
+    task_id = _seed_task(repo.parent, "Markdown 摘要渲染", run_ids=[run_id])
+    _seed_run(repo.parent, run_id, task_id, (
+        "## 交付摘要\n\n"
+        "- **已完成**：`README` 校对\n"
+        "- 待办：补充截图\n\n"
+        "```bash\npytest -q\n```\n\n"
+        "[危险链接](javascript:window.__xss=1)\n\n"
+        '<img src=x onerror="window.__xss=2">\n\n'
+        "<script>window.__xss=3</script>"
+    ))
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={task_id}")
+    page.locator(".task-result h2").wait_for()
+    assert page.locator(".task-result h2").inner_text() == "交付摘要"
+    assert "已完成" in page.locator(".task-result .task-markdown strong").inner_text()
+    assert "pytest -q" in page.locator(".task-result pre code").inner_text()
+    assert page.locator(".task-result script, .task-result img").count() == 0
+    assert page.evaluate("window.__xss") is None
+    danger = page.locator(".task-result a", has_text="危险链接")
+    assert danger.count() == 1
+    assert danger.get_attribute("href") is None
     page.close()
 
 

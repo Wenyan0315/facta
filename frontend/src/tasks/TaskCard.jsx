@@ -9,6 +9,7 @@ import {
 } from "./api.js";
 import ApprovalPanel from "./ApprovalPanel.jsx";
 import AcceptancePanel, { acceptanceChip, awaitingAcceptance } from "./AcceptancePanel.jsx";
+import Markdown from "./Markdown.jsx";
 import RunDetail from "./RunDetail.jsx";
 import SubtaskPanel from "./SubtaskPanel.jsx";
 import { doneStatusLabel, isVerifiedDone } from "./status.js";
@@ -454,7 +455,8 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
           <ApprovalPanel task={task} legacyRunId={waitingApproval ? lastRunId : null} onDecided={onChanged} />
           {recentResult ? (
             <section class="task-result" aria-label="最近运行摘要">
-              <strong>最近运行摘要</strong><p>{recentResult.preview}</p>
+              <strong>最近运行摘要</strong>
+              <Markdown text={recentResult.preview} />
             </section>
           ) : null}
 
@@ -525,7 +527,9 @@ export default function TaskCard({ task, runs, detail, projectName, subtaskSumma
                     <span class="task-title">{run.title || "(无标题)"}</span>
                     <span class="task-caret">{openRun === run.run_id ? "▾" : "▸"}</span>
                   </button>
-                  <div class="task-preview">{run.preview || "（无交付摘要）"}</div>
+                  <div class="task-preview">
+                    {run.preview ? <Markdown text={run.preview} /> : "（无交付摘要）"}
+                  </div>
                   {openRun === run.run_id ? <RunDetail runId={run.run_id} /> : null}
                 </div>
               ))}
