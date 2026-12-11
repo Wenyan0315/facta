@@ -31,6 +31,9 @@ const FILTERS = [
   ["active", "进行中"],
   ["attention", "待你处理"],
   ["done", "已结束"],
+  // PRD prd-task-archive.md：归档是独立维度，不是第七个状态——「已归档」是唯一
+  // 能看到归档任务的地方，其余筛选与分组一律排除已归档。
+  ["archived", "已归档"],
 ];
 const isActive = (task) => ["queued", "running"].includes(task.status);
 const needsAttention = (task) =>
@@ -64,6 +67,9 @@ export default function App() {
   const [projectError, setProjectError] = useState("");
   const [skills, setSkills] = useState(null);
   const [error, setError] = useState(null);
+  // 归档/恢复的操作回执：卡片归档后会立刻从列表消失，回执只能挂在列表上。
+  // {text, error}；换筛选时清掉，避免旧回执留在新视图里。
+  const [notice, setNotice] = useState(null);
   // SSE 最新游标：HTTP 全量刷新与推送并发时，用它判定「响应是否已被更新的事件
   // 超越」。任务视图的 waiting-approval 是从 Run 现推的派生状态，Task.updated_at
   // 在确认挂起时不前进，光靠时间戳分不出新旧——必须用事件游标。
@@ -197,9 +203,14 @@ export default function App() {
     );
   }
 
-  const scopeTasks = projectName
+  const projectTasks = projectName
     ? tasks.filter((task) => project && task.repo_root === project.repo_root)
     : tasks;
+  // 归档是独立维度（PRD prd-task-archive.md §2）：主视图（分组、四个既有筛选、
+  // 页头指标）只看未归档任务；归档任务只在「已归档」筛选可见——那里是另一个
+  // 列表，所以不参与 scopeTasks 的空状态判断。
+  const scopeTasks = projectTasks.filter((task) => !task.archived_at);
+  const archivedTasks = projectTasks.filter((task) => task.archived_at);
   const renderTask = (task, detail = false) => (
     <TaskCard
       key={task.task_id}
@@ -209,6 +220,7 @@ export default function App() {
       runs={runs}
       subtaskSummary={summaries === null ? null : (summaries[task.task_id] || EMPTY_SUMMARY)}
       onChanged={refreshList}
+      onNotice={setNotice}
     />
   );
 
@@ -229,6 +241,7 @@ export default function App() {
     active: scopeTasks.filter(isActive).length,
     attention: scopeTasks.filter(needsAttention).length,
     done: scopeTasks.filter(isClosed).length,
+    archived: archivedTasks.length,
     verified: scopeTasks.filter(isVerifiedDone).length,
     // 只读任务没有交付物，不计入「执行结束」；它们仍在「已结束」筛选里。
     finished: scopeTasks.filter(
@@ -238,6 +251,7 @@ export default function App() {
   // 筛选状态同步到 URL：刷新、前进后退与分享链接都保持用户选择。
   const chooseFilter = (value) => {
     setFilter(value);
+    setNotice(null);
     // 换筛选后回到第 1 页：否则停在第 3 页却只剩 1 页结果，看起来像「没有任务」。
     setPage(1);
     // 展开只属于「全部」视图：换筛选时一并收起，避免分享出无意义的组合状态。
@@ -263,12 +277,12 @@ export default function App() {
   // 以后加独立标题字段时搜索悄悄漏掉。仓库路径按完整字符串做包含匹配。
   const matchesQuery = (task) => !needle || [task.title, task.goal, task.repo_root]
     .some((value) => String(value || "").toLowerCase().includes(needle));
-  const visibleTasks = scopeTasks.filter((task) => {
+  const visibleTasks = (filter === "archived" ? archivedTasks : scopeTasks.filter((task) => {
     if (filter === "active") return isActive(task);
     if (filter === "attention") return needsAttention(task);
     if (filter === "done") return isClosed(task);
     return true;
-  }).filter(matchesQuery);
+  })).filter(matchesQuery);
   const chooseQuery = (value) => {
     setQuery(value);
     setPage(1);
@@ -386,7 +400,22 @@ export default function App() {
           </div>
         </div>
 
-        {scopeTasks.length === 0 ? (
+        {notice ? (
+          <div
+            class={notice.error ? "tc-notice tc-notice--error" : "tc-notice"}
+            role={notice.error ? "alert" : "status"}
+            data-testid="task-archive-notice"
+          >
+            {notice.text}
+          </div>
+        ) : null}
+
+        {filter === "archived" && archivedTasks.length === 0 ? (
+          <div class="tc-filter-empty">
+            <strong>还没有归档的任务</strong>
+            <button onClick={() => chooseFilter("all")}>查看全部任务</button>
+          </div>
+        ) : scopeTasks.length === 0 && archivedTasks.length === 0 ? (
           <div class="tc-first-task">
             <strong>{projectName ? "该项目暂无任务" : "还没有任务"}</strong>
             {!projectError ? (

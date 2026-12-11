@@ -1249,7 +1249,14 @@ PENDING_OR_ACTIVE = {
 
 
 def _closed_tasks(tasks: list[dict]) -> list[dict]:
-    return [task for task in tasks if task["status"] not in PENDING_OR_ACTIVE]
+    # 归档任务不进主视图（PRD prd-task-archive.md），分组/计数口径都不含它们。
+    return [task for task in tasks
+            if task["status"] not in PENDING_OR_ACTIVE and not task.get("archived_at")]
+
+
+def _open_tasks(base: str) -> list[dict]:
+    """主视图可见任务：与 App.jsx 的 scopeTasks 同款（归档只在「已归档」可见）。"""
+    return [task for task in _json_request(f"{base}/api/tasks") if not task.get("archived_at")]
 
 
 def _seed_run(root, run_id: str, task_id: str, preview: str, **fields) -> None:
@@ -1406,7 +1413,7 @@ def test_task_list_paginates_without_changing_counts(task_server, browser):
     base, repo = task_server
     for index in range(25):
         _seed_task(repo.parent, f"分页任务 {index:02d}", status="done")
-    total = len(_json_request(f"{base}/api/tasks"))
+    total = len(_open_tasks(base))
 
     page = browser.new_page()
     page.goto(f"{base}/tasks")
@@ -1562,6 +1569,101 @@ def test_task_history_expands_inline_and_keeps_state_in_url(task_server, browser
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_archive_leaves_inbox_and_restores(task_server, browser):
+    """PROD-01 剩余项：归档只收起、不关闭；默认收件箱排除，已归档可见并可恢复。
+
+    断言口径来自 PRD prd-task-archive.md §2/§3：入口只在已结束任务上、归档后
+    主视图消失、「已归档」筛选（写 URL、刷新保持）能看到且状态不变、恢复后
+    回到「已结束」、未结束任务没有入口。
+    """
+    base, repo = task_server
+    root = repo.parent
+    base_time = time.time()
+    done_id = _seed_task(root, "归档 · 已完成", status="done", created_at=base_time)
+    blocked_id = _seed_task(root, "归档 · 待你处理", status="blocked",
+                            created_at=base_time + 0.000001)
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    history = page.locator('[data-testid="task-group-history"]')
+    history.wait_for()
+    card = page.locator(f'[data-task-id="{done_id}"]')
+    card.wait_for()
+    # 未结束任务没有归档入口：不能让人以为「收起来 = 处理完了」。
+    assert page.locator(f'[data-task-id="{blocked_id}"] [data-testid="task-archive"]').count() == 0
+    assert page.get_by_role("button", name="已归档").inner_text().strip() == "已归档"
+
+    # 归档：卡片离开主视图，回执挂在列表上。
+    card.locator('[data-testid="task-archive"]').click()
+    notice = page.locator('[data-testid="task-archive-notice"]')
+    notice.wait_for()
+    assert notice.inner_text() == "已归档，可在「已归档」中恢复。"
+    page.wait_for_function(
+        "(tid) => !document.querySelector(`[data-task-id=\"${tid}\"]`)", arg=done_id)
+
+    # 「已归档」筛选：写 URL、刷新保持，状态仍是 done（归档 ≠ 关闭）。
+    page.get_by_role("button", name="已归档").click()
+    page.wait_for_selector(f'[data-task-id="{done_id}"]')
+    assert "filter=archived" in page.url
+    assert page.locator(".tc-group").count() == 0
+    assert card.get_attribute("data-status") == "done"
+    page.reload()
+    page.wait_for_selector(f'[data-task-id="{done_id}"]')
+    assert "filter=archived" in page.url
+
+    # 恢复：离开已归档，回「已结束」原位；服务端 archived_at 清零。
+    card.locator('[data-testid="task-restore"]').click()
+    page.wait_for_selector("text=还没有归档的任务")
+    assert page.locator(f'[data-task-id="{done_id}"]').count() == 0
+    assert _json_request(f"{base}/api/tasks/{done_id}")["archived_at"] == 0
+    page.locator(".tc-filters button", has_text="已结束").click()
+    page.wait_for_selector(f'[data-task-id="{done_id}"]')
+    assert "filter=archived" not in page.url
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_archived_filter_paginates_and_combines_with_search(task_server, browser):
+    """「已归档」是单列表 + 分页，且能叠加搜索；归档任务不回流主视图。
+
+    归档不新写一套列表逻辑（沿用 visibleTasks + PAGE_SIZE），这条用例防的是
+    「筛选换了但分页/搜索只对 scopeTasks 生效」这类走样。
+    """
+    base, repo = task_server
+    root = repo.parent
+    now = time.time()
+    token = "ZZ归档令牌"
+    for index in range(25):
+        _seed_task(root, f"归档分页 {index}", status="done",
+                   archived_at=now, created_at=now - index * 0.001)
+    hit_id = _seed_task(root, f"{token} 归档命中", status="cancelled",
+                        archived_at=now, created_at=now + 0.001)
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?filter=archived")
+    page.wait_for_selector(f'[data-task-id="{hit_id}"]')
+    assert page.locator('[data-testid="task-card"]').count() == 20
+    pagination = page.locator(".tc-pagination")
+    assert "共 26 条" in pagination.inner_text()
+    pagination.get_by_role("button", name="下一页").click()
+    page.wait_for_function("window.location.search.includes('page=2')")
+    assert page.locator('[data-testid="task-card"]').count() == 6
+
+    # 归档任务不进主视图：切回「全部」看不到，计数也不算进去。
+    page.locator(".tc-filters button", has_text="全部").click()
+    page.wait_for_function("!window.location.search.includes('filter=archived')")
+    page.wait_for_function(
+        "(tid) => !document.querySelector(`[data-task-id=\"${tid}\"]`)", arg=hit_id)
+
+    # 已归档 + 搜索：命中只剩一条，分页消失。
+    page.goto(f"{base}/tasks?filter=archived&q={token}")
+    page.wait_for_selector(f'[data-task-id="{hit_id}"]')
+    assert page.locator('[data-testid="task-card"]').count() == 1
+    assert page.locator(".tc-pagination").count() == 0
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
 def test_task_list_search_combines_with_filter_and_has_empty_state(task_server, browser):
     """P1 搜索：标题/目标、仓库路径都能搜；与筛选叠加；空结果说清原因并可清除。"""
     base, repo = task_server
@@ -1572,7 +1674,7 @@ def test_task_list_search_combines_with_filter_and_has_empty_state(task_server, 
         repo.parent, "只有仓库路径命中", status="done",
         repo_root="/tmp/facta-search-repo",
     )
-    total = len(_json_request(f"{base}/api/tasks"))
+    total = len(_open_tasks(base))
 
     page = browser.new_page()
     page.goto(f"{base}/tasks")

@@ -48,6 +48,10 @@ export const fetchSkillCatalog = () => get("/api/skills/catalog");
 
 // ---- 写 ----
 export const cancelTask = (taskId) => post(`/api/tasks/${taskId}/cancel`);
+// 归档（PRD prd-task-archive.md）：只对已结束任务开放，幂等；归档不是关闭，
+// 恢复只清 archived_at，任务按原状态回到「已结束」。
+export const archiveTask = (taskId) => post(`/api/tasks/${taskId}/archive`);
+export const restoreTask = (taskId) => post(`/api/tasks/${taskId}/restore`);
 export const resumeTask = (taskId, text = "") => post(`/api/tasks/${taskId}/resume`, { text });
 export const confirmTaskAcceptance = (task, criterionId, status) =>
   post(`/api/tasks/${task.task_id}/acceptance/${encodeURIComponent(criterionId)}/confirm`, {
