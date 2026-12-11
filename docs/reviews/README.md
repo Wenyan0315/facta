@@ -40,7 +40,7 @@ curl -s http://127.0.0.1:8000/api/tasks -H 'content-type: application/json' \
 
 | 轮次 | 类型 | 报告 | 计划 / 处置 | 状态 |
 |---|---|---|---|---|
-| 2026-12-10 | 产品评审 | [`../product-review-and-coding-agent-restructure-2026-12-10.md`](../product-review-and-coding-agent-restructure-2026-12-10.md)（12 条实测 + P0 6 项） | 见 [`ISSUE_LEDGER.md`](../../ISSUE_LEDGER.md) §5 | 全部未处理（PROD-01～12、PROD-P0-01～06） |
+| 2026-12-10 | 产品评审 | [`../product-review-and-coding-agent-restructure-2026-12-10.md`](../product-review-and-coding-agent-restructure-2026-12-10.md)（12 条实测 + P0 6 项） | 见 [`ISSUE_LEDGER.md`](../../ISSUE_LEDGER.md) §5；报告 §2.2 已加「当前状态」列 | PROD-01～11 已修复；PROD-12 进行中（仅移除登记，#204）；PROD-P0-01～04、06 已修复，P0-05 待产品定位拍板 |
 | 2026-12-05-ac | 内部巡检 | [`internal-review-2026-12-05-ac.md`](internal-review-2026-12-05-ac.md) | [`plan-2026-12-05-ac.md`](plan-2026-12-05-ac.md) | 以报告末节逐条对账为准 |
 | 2026-12-05-ab | 内部巡检 | [`internal-review-2026-12-05-ab.md`](internal-review-2026-12-05-ab.md) | [`plan-2026-12-05-ab.md`](plan-2026-12-05-ab.md) | 以报告末节逐条对账为准 |
 | 2026-12-05 | 外部评审 | [`external-review-2026-12-05.md`](external-review-2026-12-05.md) / [`-issues.md`](external-review-2026-12-05-issues.md)（19 条） | PR #142/#143/#144/#146/#149；见台账 §1 | 15 已修复、3 部分（ER-01/12/18）、1 待发布（ER-11） |
