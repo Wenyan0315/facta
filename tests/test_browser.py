@@ -668,6 +668,77 @@ def test_projects_page_empty_state_guides_registration(server, browser):
     page.close()
 
 
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_project_remove_registration_only_for_missing_path(task_server, browser):
+    """PROD-12：失效路径才有「移除登记」；只删登记（记忆桶保留）；重新登记可恢复。
+
+    口径见 PRD prd-project-remove-registration.md：入口条件、可逆性、数据不动。
+    """
+    base, repo = task_server
+    root = repo.parent
+    registry = root / "projects"
+    ghost_learned = registry / "旧项目" / "learned"
+    ghost_learned.mkdir(parents=True, exist_ok=True)
+    (ghost_learned / "preferences.md").write_text("2026-12-01 [preferences] 旧记忆\n", encoding="utf-8")
+    healthy_learned = registry / "健在项目" / "learned"
+    healthy_learned.mkdir(parents=True, exist_ok=True)
+    ghost_repo = root / "gone-repo"
+    (registry / "projects.json").write_text(json.dumps({
+        "旧项目": {
+            "name": "旧项目", "repo_root": str(ghost_repo),
+            "memory_mode": "centralized", "learned_path": str(ghost_learned),
+        },
+        "健在项目": {
+            "name": "健在项目", "repo_root": str(repo),
+            "memory_mode": "centralized", "learned_path": str(healthy_learned),
+        },
+    }, ensure_ascii=False), encoding="utf-8")
+
+    page = browser.new_page()
+    page.goto(f"{base}/projects")
+    panel = page.locator('[data-testid="projects-panel"]')
+    panel.wait_for()
+    ghost = panel.locator(".tp-project", has_text="旧项目")
+    healthy = panel.locator(".tp-project", has_text="健在项目")
+    assert ghost.locator('[data-testid="project-missing"]').inner_text() == "路径不存在"
+    assert ghost.locator('[data-testid="project-remove"]').count() == 1
+    # 路径存在的项目看不到入口（也就没有「通用删除」后门）
+    assert healthy.locator('[data-testid="project-remove"]').count() == 0
+    assert healthy.locator('[data-testid="project-missing"]').count() == 0
+
+    # 确认行：先说清后果，可「算了」取消
+    ghost.locator('[data-testid="project-remove"]').click()
+    confirm = panel.locator('[data-testid="project-remove-confirm"]')
+    confirm.wait_for()
+    assert "只移除登记" in confirm.inner_text() and "均保留" in confirm.inner_text()
+    confirm.get_by_role("button", name="算了").click()
+    assert panel.locator('[data-testid="project-remove-confirm"]').count() == 0
+
+    ghost.locator('[data-testid="project-remove"]').click()
+    confirm.get_by_role("button", name="确认移除").click()
+    notice = panel.locator('[data-testid="project-remove-notice"]')
+    notice.wait_for()
+    assert notice.inner_text() == f"已移除登记：旧项目。记忆仍保留在 {ghost_learned}。"
+    page.wait_for_function(
+        "!Array.from(document.querySelectorAll('.tp-project strong'))"
+        ".some((el) => el.textContent === '旧项目')")
+    # 只删登记：记忆桶文件原样
+    assert (ghost_learned / "preferences.md").read_text(encoding="utf-8") == "2026-12-01 [preferences] 旧记忆\n"
+    assert [p["name"] for p in _json_request(f"{base}/api/projects")["projects"]] == ["健在项目"]
+
+    # 路径恢复后同名同路径重新登记：learned_path 不变，旧记忆继续可读
+    ghost_repo.mkdir()
+    again = _json_request(f"{base}/api/projects", {"name": "旧项目", "repo_root": str(ghost_repo)})
+    assert again["project"]["learned_path"] == str(ghost_learned)
+    page.reload()
+    panel.wait_for()
+    back = panel.locator(".tp-project", has_text="旧项目")
+    assert back.locator('[data-testid="project-missing"]').count() == 0
+    assert back.locator('[data-testid="project-remove"]').count() == 0
+    assert (ghost_learned / "preferences.md").is_file()
+    page.close()
+
+
 def test_projects_in_repo_switch_is_a_confirmed_write(server, browser):
     """阻塞态：写工作仓前必须显式确认；确认后才发 PUT，且能切回集中式。"""
     page = browser.new_page()
