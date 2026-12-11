@@ -129,3 +129,73 @@ facta-navigation a {
     max-height: 5rem;
   }
 }
+
+/* PROD-04：移动端首屏被导航、会话和清单挤占。非任务页把导航压成两行
+   固定高度——品牌 + 模式徽章一行，主链接一行横向滑动——把首屏让给内容
+   与输入框；任务中心沿用任务页自己的侧栏布局。 */
+@media (max-width: 700px) {
+  body:not(.tasks-page):has(#sidebar > facta-navigation) > #sidebar {
+    gap: 6px;
+    padding: 8px 10px;
+  }
+
+  body:not(.tasks-page) facta-navigation {
+    display: grid;
+    grid-template-areas: "brand mode" "links links";
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 3px 8px;
+  }
+
+  body:not(.tasks-page) .facta-nav__brand {
+    grid-area: brand;
+    padding-block: 0;
+    font-size: 14px;
+  }
+
+  body:not(.tasks-page) .facta-nav__brand span {
+    width: 24px;
+    height: 24px;
+    font-size: 12px;
+  }
+
+  body:not(.tasks-page) .facta-nav__mode {
+    grid-area: mode;
+    margin-top: 0;
+    padding: 3px 8px;
+  }
+
+  body:not(.tasks-page) .facta-nav__links {
+    grid-area: links;
+    flex-wrap: nowrap;
+    align-items: center;
+    overflow-x: auto;
+    padding-bottom: 1px;
+    scrollbar-width: none;
+  }
+
+  body:not(.tasks-page) .facta-nav__links::-webkit-scrollbar {
+    display: none;
+  }
+
+  body:not(.tasks-page) .facta-nav__links > :is(a, details) {
+    flex: none;
+  }
+
+  body:not(.tasks-page) .facta-nav__links details {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  body:not(.tasks-page) .facta-nav__links :is(a, summary) {
+    padding: 6px 9px;
+    white-space: nowrap;
+  }
+
+  body:not(.tasks-page) .facta-nav__group {
+    display: flex;
+    gap: 2px;
+    padding-left: 0;
+  }
+}
