@@ -66,11 +66,21 @@ echo "== 4/5 生成 release notes 副本 =="
 mkdir -p dist
 cp "$NOTES" "dist/release-notes-$VERSION.md"
 if grep -qE '草案|未发布' "$NOTES"; then
-  echo "注意：$NOTES 仍标注「草案/未发布」，真发版前请先更新状态。" >&2
+  echo "注意：$NOTES 仍标注「草案/未发布」。" >&2
+  if [[ $DRY_RUN -eq 0 ]]; then
+    echo "真发版拒绝：请先把发布说明状态改成正式版再重跑。" >&2
+    exit 1
+  fi
 fi
 
 WHEEL="dist/facta-$VERSION-py3-none-any.whl"
 VSIX="dist/facta-$VERSION.vsix"
+for f in "$WHEEL" "$VSIX"; do
+  if [[ ! -f "$f" ]]; then
+    echo "缺构建产物：$f（构建阶段失败或产物名不符）" >&2
+    exit 1
+  fi
+done
 echo "== 5/5 发版命令 =="
 cat <<EOF
 git tag -a $TAG -m "Facta $VERSION"
