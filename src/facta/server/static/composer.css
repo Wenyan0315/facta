@@ -42,3 +42,32 @@
   .task-field-grid { grid-template-columns: 1fr; }
   #composer :is(textarea, input, select) { font-size: 16px; }
 }
+
+/* PROD-05：桌面委派首屏没有对话时，不再把整屏留给一句空态提示。
+   表单成为页面主体（居中卡片），提示降为说明行；一旦有消息就恢复底部输入栏。 */
+@media (min-width: 701px) {
+  body:has(#composer.is-task) #chat:has(#messages .empty-hint) {
+    justify-content: center;
+    padding-bottom: 48px;
+  }
+  body:has(#composer.is-task) #messages:has(.empty-hint) {
+    flex: 0 0 auto;
+    padding: 0 24px;
+    text-align: center;
+  }
+  body:has(#composer.is-task) #messages:has(.empty-hint) .empty-hint {
+    margin: 0;
+    font-size: 13px;
+  }
+  body:has(#composer.is-task) #messages:has(.empty-hint) + #composer {
+    flex: 0 1 auto;
+    width: 100%;
+    max-width: 760px;
+    margin: 18px auto 0;
+    padding: 20px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: 0 6px 20px rgba(16, 24, 40, 0.05);
+  }
+}

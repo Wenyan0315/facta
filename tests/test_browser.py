@@ -2430,3 +2430,53 @@ def test_non_task_pages_auxiliary_text_is_readable(server, browser):
         assert page.evaluate(
             "document.documentElement.scrollWidth <= window.innerWidth"), f"{path} 390px 横向溢出"
     page.close()
+
+def test_desktop_delegation_form_is_the_page_content(server, browser):
+    """PROD-05：桌面委派首屏把表单变成页面主体，而不是底部输入栏 + 大片空白。
+
+    改造前 1440×900：空对话区 531px 只有一句提示，表单挤在底部（宽 820、贴底）。
+    现在：提示降为说明行（约 18px），表单居中成卡片（≤760 宽、圆角 12px、不贴底），
+    页面无纵向滚动；有消息后自动回到原来的底部输入栏形态。窄屏不受影响。
+    """
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    page.goto(f"{server}/?compose=task")
+    page.wait_for_selector("#composer.is-task")
+    page.wait_for_timeout(500)
+
+    def box(selector):
+        return page.locator(selector).first.evaluate(
+            "el => { const r = el.getBoundingClientRect();"
+            " return {top: Math.round(r.top), height: Math.round(r.height),"
+            " bottom: Math.round(r.bottom), width: Math.round(r.width)}; }")
+
+    messages = box("#messages")
+    composer = box("#composer")
+    assert messages["height"] <= 40                 # 空对话区不再是 531px 的空白
+    assert 700 <= composer["width"] <= 780          # 居中卡片，不是通栏底栏
+    assert composer["top"] - messages["bottom"] <= 30
+    assert composer["bottom"] <= 800                # 不贴底，上下留白均衡
+    assert page.locator("#composer").evaluate(
+        "el => getComputedStyle(el).borderTopLeftRadius") == "12px"
+    assert page.evaluate("document.documentElement.scrollHeight <= window.innerHeight + 1")
+
+    # 有消息后回到原来的底部输入栏（本改造不改变正常对话形态）
+    page.goto(server)
+    page.fill("#input", "你好")
+    page.locator("#input").press("Enter")
+    page.get_by_text("你好！", exact=False).wait_for()
+    page.click("#compose-task")
+    page.wait_for_timeout(300)
+    assert box("#composer")["width"] == 820
+    assert box("#composer")["bottom"] == 900
+    assert page.locator("#composer").evaluate(
+        "el => getComputedStyle(el).borderTopLeftRadius") == "0px"
+
+    # 窄屏不受影响：输入区仍是通栏贴底
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(f"{server}/?compose=task")
+    page.wait_for_selector("#composer.is-task")
+    page.wait_for_timeout(300)
+    assert box("#composer")["width"] == 390
+    assert box("#composer")["bottom"] == 844
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.close()
