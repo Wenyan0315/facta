@@ -146,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
     print()
     print("下一步：")
     print(f"  1. 打开对话页：http://127.0.0.1:{port}/")
-    print("     问一句：「这个工作区里有哪些笔记？」")
+    print("     输入：「介绍这个项目」或「模拟修改 README」看脚本化演示。")
     print(f"  2. 打开任务页：http://127.0.0.1:{port}/tasks")
     print("     选一个 demo 技能，委派一个只读任务试试。")
     print("  3. 想看真实模型：在 .env 填 DEEPSEEK_API_KEY，然后运行 facta-server。")
