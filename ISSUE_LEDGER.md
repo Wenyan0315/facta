@@ -109,3 +109,7 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 | PROD-P0-04 | 限制 `legacy_unverified`，修新任务“存量任务” | [§13 L534](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L534) | **已修复** | PR #181；PROD-09 关闭 |
 | PROD-P0-05 | 默认 Coding 主路径（仓库→目标→变更→测试→交付） | [§13 L535](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L535) | **未处理** | PROD-01/02/05/12 的上层收敛 |
 | PROD-P0-06 | 审批人话摘要（目标/diff/影响/可逆/授权范围） | [§13 L536](docs/product-review-and-coding-agent-restructure-2026-12-10.md#L536) | **已修复** | PR #182：`ApprovalSummary.jsx` 四问摘要（做什么／动哪个文件／为什么需要你批／批了会怎样，含授权范围与拒绝后果），`ApprovalPanel` 与 `ConfirmCard` 共用；原始参数默认折叠；「编辑参数后批准」保留。PROD-11 的审批 JSON 部分关闭 |
+
+### 5.3 已知环境差异
+
+- `tests/test_artifact_merge.py::test_e1_full_chain_fix_verify_merge` 在本机 Python 3.14 venv 的 worktree 下会超时；同一用例随完整套件在 CI 的 Python 3.11/3.12 上通过（PR #183 的 macOS/Ubuntu 矩阵全绿）。仅记录解释器/本地环境差异，不调整该用例超时。
