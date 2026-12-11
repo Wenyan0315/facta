@@ -36,7 +36,7 @@ dev = [
     "mcp>=2.0",   # MCP 互操作验收的裁判服务器（servers/sdk_server.py）；将来写真实服务器也用
     "mypy>=1.11",   # S4 评审 R6：类型检查进 CI——首轮跑就抓到 rename 端点漏 import 的真 bug
     "ruff>=0.6",    # S4 评审 R6：lint 进 CI
-    "coverage>=7",  # ER-12/覆盖率：CI report-only 基线（不设阈值）
+    "coverage>=7",  # ER-12/覆盖率：CI 门禁（口径与阈值见 [tool.coverage.report]）
     "playwright>=1.40",  # 094 R08：test_browser 三条冒烟（未装时测试自动 skip）
 ]
 rag = [
@@ -66,6 +66,25 @@ where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]   # ".": evals/ 在仓库根目录，接线测试需要 import 它
 testpaths = ["tests"]
+
+# ---- ER-12：覆盖率门禁（此前只出报告、不设阈值）----
+# 口径：**行覆盖率（line）**，未开 `--branch`；分母 = `coverage run --source=src/facta`
+# 收上来的语句数（当前 10188）。CI 只在 Linux/py3.12 那一格跑并以其为唯一真值，
+# 其余矩阵格子不出数（同一份代码，重复统计只会带来两套分母）。
+#
+# 阈值 92：基线 92.93%（10188 条语句 / 720 未覆盖），留 ≈0.9pp（约 95 条语句）的
+# 回落空间。门禁要锁的是「别往下掉」，不是卡住每一处小改动——卡太紧就会把人
+# 逼到「为覆盖率造用例」那条老路上（tests/test_compressor.py 开头的反对意见）。
+#
+# 提高规则（只升不降，一次一档 1pp）：
+#   1. 基线连续两次合并都 ≥ 当前阈值 + 1pp → 下一次动覆盖率相关 PR 时把
+#      fail_under 上调 1，随当次 PR 一起改。
+#   2. 允许下调的唯一情形是分母变了（删掉成片死代码、或缩了 --source 范围），
+#      且必须在同一 PR 里写明原因与新旧分母。
+#   3. 「某环境测试被 skip 所以掉下来」不是下调理由——该补环境依赖
+#      （如 playwright chromium），阈值不动。
+[tool.coverage.report]
+fail_under = 92
 
 # ---- S4 评审 R6：静态检查进 CI（mypy + ruff）----
 # 策略：宽松起步不 strict——先抓真 bug（漏 import / 签名不匹配 / None 滥用），

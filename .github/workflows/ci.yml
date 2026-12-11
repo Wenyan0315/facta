@@ -106,15 +106,26 @@ jobs:
                   print(path.as_posix(), hashlib.sha256(path.read_bytes()).hexdigest())
           PY
 
-      - name: 跑全量测试 + 覆盖率（report-only，仅 Linux/py3.12 一份基线）
+      - name: 跑全量测试 + 覆盖率（仅 Linux/py3.12 一份基线）
         if: runner.os == 'Linux' && matrix.python-version == '3.12'
         env:
           COVERAGE_FILE: ${{ runner.temp }}/.coverage
         run: |
           python -m coverage run --source=src/facta -m pytest -q
-          python -m coverage report > "$RUNNER_TEMP/coverage.txt"
           python -m coverage xml -o "$RUNNER_TEMP/coverage.xml"
           python -m coverage html -d "$RUNNER_TEMP/coverage-html"
+
+      # 门禁：阈值住在 pyproject 的 [tool.coverage.report] fail_under（口径、
+      # 取数与「只升不降」的提档规则也写在那里）。报告放这一步才跑，是因为
+      # 低于阈值时 `coverage report` 退出码非 0——先出 xml/html，坏消息才带
+      # 着现场一起上传。
+      - name: 覆盖率门禁（行覆盖率 ≥ 阈值）
+        if: runner.os == 'Linux' && matrix.python-version == '3.12'
+        env:
+          COVERAGE_FILE: ${{ runner.temp }}/.coverage
+        run: |
+          set -o pipefail
+          python -m coverage report | tee "$RUNNER_TEMP/coverage.txt"
 
       - name: 跑全量测试（其余矩阵格子）
         if: ${{ !(runner.os == 'Linux' && matrix.python-version == '3.12') }}
@@ -138,8 +149,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      # 覆盖率只做基线观测：不设 fail-under、不阻塞合并。先攒数据，再决定是否加门禁。
-      - name: 上传覆盖率报告（report-only）
+      # 覆盖率已从「只观测」转成门禁（阈值见 pyproject），报告仍照常上传：
+      # 门禁失败时 HTML 就是定位现场的那份东西。
+      - name: 上传覆盖率报告
         if: always() && runner.os == 'Linux' && matrix.python-version == '3.12'
         uses: actions/upload-artifact@v4
         with:
