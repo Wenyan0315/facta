@@ -1417,6 +1417,59 @@ def test_task_list_paginates_without_changing_counts(task_server, browser):
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_list_search_combines_with_filter_and_has_empty_state(task_server, browser):
+    """P1 搜索：标题/目标、仓库路径都能搜；与筛选叠加；空结果说清原因并可清除。"""
+    base, repo = task_server
+    token = "ZZ搜索令牌"
+    title_id = _seed_task(repo.parent, f"{token} 标题命中", status="done")
+    running_id = _seed_task(repo.parent, f"{token} 进行中", status="running")
+    repo_id = _seed_task(
+        repo.parent, "只有仓库路径命中", status="done",
+        repo_root="/tmp/facta-search-repo",
+    )
+    total = len(_json_request(f"{base}/api/tasks"))
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    search = page.locator(".tc-search input")
+    search.fill(token)
+    page.wait_for_function("document.querySelectorAll('[data-testid=\"task-card\"]').length === 2")
+    assert page.locator(f'[data-task-id="{title_id}"]').count() == 1
+    assert page.locator(f'[data-task-id="{running_id}"]').count() == 1
+    assert page.locator(f'[data-task-id="{repo_id}"]').count() == 0
+    assert page.locator(".tc-list-head > div:first-child > span").inner_text() == f"2 / {total}"
+    assert "q=" in page.url
+
+    # 搜索与筛选叠加：进行中只留下 running 那条。
+    page.locator(".tc-filters button", has_text="进行中").click()
+    page.wait_for_function(
+        f"document.querySelectorAll('[data-task-id=\"{running_id}\"]').length === 1")
+    assert page.locator('[data-testid="task-card"]').count() == 1
+    assert page.locator(f'[data-task-id="{title_id}"]').count() == 0
+
+    # 仓库路径搜索：先回全部筛选，再按路径片段搜。
+    page.locator(".tc-filters button", has_text="全部").click()
+    search.fill("facta-search-repo")
+    page.wait_for_function(
+        f"document.querySelectorAll('[data-task-id=\"{repo_id}\"]').length === 1")
+    assert page.locator('[data-testid="task-card"]').count() == 1
+
+    page.reload()
+    page.wait_for_selector(f'[data-task-id="{repo_id}"]')
+    assert search.input_value() == "facta-search-repo"
+
+    missing = "zz-no-such-task"
+    search.fill(missing)
+    page.get_by_text(f"没有匹配「{missing}」的任务").wait_for()
+    assert page.locator('[data-testid="task-card"]').count() == 0
+    page.get_by_role("button", name="清除搜索").click()
+    page.wait_for_function("document.querySelectorAll('[data-testid=\"task-card\"]').length > 0")
+    assert search.input_value() == ""
+    assert "q=" not in page.url
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
 def test_done_task_primary_action_reads_view_result(task_server, browser):
     """完成态列表卡的主按钮说「查看结果」，不再说「查看任务」（复审 §6.4）。"""
     base, repo = task_server
