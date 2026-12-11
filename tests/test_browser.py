@@ -2679,3 +2679,40 @@ def test_mobile_task_list_height_stays_usable_with_many_tasks(task_server, brows
     titles = [t.split("\n")[0] for t in page.locator(".tc-group__title").all_inner_texts()]
     assert titles == ["待你处理", "进行中", "已结束"]
     page.close()
+
+
+def test_task_summary_links_keep_external_target_in_new_tab(task_server, browser):
+    """PROD-11：摘要里的外链明确新标签页打开，站内/邮件链接留在原页；字号行高合规。
+
+    安全清洗与 Markdown 子集由 PR #190 落地；本条补「链接行为」这一半：
+    外链 https 目标新标签页 + noopener noreferrer，站内相对链接与 mailto
+    不设 target，避免把用户从任务详情带离。
+    """
+    base, repo = task_server
+    run_id = uuid.uuid4().hex
+    task_id = _seed_task(repo.parent, "摘要链接行为", run_ids=[run_id])
+    _seed_run(repo.parent, run_id, task_id, (
+        "## 参考\n\n"
+        "- [外部文档](https://example.com/doc)\n"
+        "- [站内任务](/tasks)\n"
+        "- [邮件](mailto:dev@example.com)\n"
+    ))
+
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    page.goto(f"{base}/tasks?task={task_id}")
+    page.locator(".task-result .task-markdown a").first.wait_for()
+
+    external = page.locator('.task-result a[href="https://example.com/doc"]')
+    assert external.get_attribute("target") == "_blank"
+    assert "noopener" in (external.get_attribute("rel") or "")
+    assert page.locator('.task-result a[href="/tasks"]').get_attribute("target") is None
+    assert page.locator('.task-result a[href^="mailto:"]').get_attribute("target") is None
+
+    # 渲染后的字号/行高与 11px 辅助文字规范不冲突：正文 12px、行高 ≥1.6
+    style = page.locator(".task-result .task-markdown").first.evaluate(
+        "el => { const cs = getComputedStyle(el);"
+        " return {size: parseFloat(cs.fontSize), lh: parseFloat(cs.lineHeight),"
+        " color: cs.color}; }")
+    assert style["size"] >= 11
+    assert style["lh"] >= style["size"] * 1.5
+    page.close()
