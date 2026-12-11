@@ -256,6 +256,29 @@ def test_task_store_roundtrip(tmp_path):
     assert billing_totals(loaded)["llm_cost"] == 0.3
 
 
+def test_task_store_archived_at_roundtrip_and_legacy_file(tmp_path):
+    """归档时间戳随任务落盘；老任务文件没有该字段时按 0（未归档）读入。
+
+    归档是独立维度（PRD prd-task-archive.md §2）：status 不变，只多一个时间戳，
+    所以老文件兼容必须是「缺字段=0」而不是加载失败。
+    """
+    store = TaskStore(root=tmp_path)
+    task = store.create("归档一条", session_id="20260101-000000")
+    task.status = TASK_DONE
+    task.archived_at = 1_700_000_000.0
+    store.save(task)
+
+    loaded = TaskStore(root=tmp_path).get(task.task_id)
+    assert loaded is not None
+    assert loaded.archived_at == 1_700_000_000.0
+    assert loaded.status == TASK_DONE          # 归档不改状态
+
+    legacy = tmp_path / "deadbeef.json"
+    legacy.write_text('{"task_id": "deadbeef", "goal": "老任务", "status": "done"}', encoding="utf-8")
+    old = TaskStore(root=tmp_path).get("deadbeef")
+    assert old is not None and old.archived_at == 0.0 and old.status == TASK_DONE
+
+
 def test_task_store_concurrent_saves_do_not_collide(tmp_path):
     """IR-20261202-17：多线程 save 同一任务不得互删临时文件。
 
@@ -305,6 +328,8 @@ def test_to_dict_shape(tmp_path):
         "task_id", "goal", "session_id", "repo_root", "status", "run_ids",
         "artifacts", "billing", "continuations", "started_at", "created_at",
         "updated_at", "cancel_requested", "fuse_fired", "blocked_reason",
+        # PRD prd-task-archive.md：归档是独立维度（0=未归档），契约新增
+        "archived_at",
         "skill", "authorization", "authorized_write",   # ADR 117 §3/§4（next_text 刻意不外露）
         # Spec D：第三方安装技能的历史快照（名称/来源/版本；原生技能为空）
         "skill_name", "skill_source", "skill_version",

@@ -3246,6 +3246,35 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             task_store.save(task)
         return {"status": task.status, "cancel_requested": task.cancel_requested}
 
+    @app.post("/api/tasks/{task_id}/archive")
+    def archive_task(task_id: str):
+        """归档任务（PRD prd-task-archive.md 第 2 节）：只收起视图，不关任务。
+
+        只对已结束任务开放——未结束任务有一个「归档」入口等于让人以为它被
+        处理完了；这里明确 409 而不是静默置位。幂等：重复归档回同一时间戳，
+        不刷新 archived_at（否则「归档时间」会随点击漂移）。
+        status / isClosed / 账单 / 验收结果一概不动，恢复即回原位。
+        """
+        task = _require_task(task_id)
+        if task.status not in TASK_TERMINAL:
+            raise HTTPException(409, "任务还没结束，结束后才能归档")
+        if not task.archived_at:
+            task.archived_at = time.time()
+            task_store.save(task)
+        return _task_view(task)
+
+    @app.post("/api/tasks/{task_id}/restore")
+    def restore_task(task_id: str):
+        """从归档恢复（幂等）：只清 archived_at，任务按原状态回到「已结束」。
+
+        不做状态回滚——归档本来就没改状态，恢复也没有可回滚的东西。
+        """
+        task = _require_task(task_id)
+        if task.archived_at:
+            task.archived_at = 0.0
+            task_store.save(task)
+        return _task_view(task)
+
     @app.post("/api/tasks/{task_id}/resume")
     def resume_task(task_id: str, body: ResumeRequest):
         """恢复任务（§3 + ADR 117 §1）：只有 waiting-steer / blocked 可恢复。

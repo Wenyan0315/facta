@@ -851,6 +851,9 @@ body {
 .tc-overview__metrics .is-attention { color: #b42318; }
 .tc-overview__metrics .is-attention i { background: #f04438; }
 .tc-error { margin: 0; padding: 12px 14px; background: #fef3f2; border: 1px solid #fecdca; border-radius: 9px; }
+/* 归档/恢复回执：动作成功后卡片常立刻离场，回执挂在列表上（role=status/alert） */
+.tc-notice { margin: 0 0 12px; padding: 10px 14px; background: #ecfdf3; border: 1px solid #abefc6; border-radius: 9px; color: #067647; font-size: 13px; }
+.tc-notice--error { background: #fef3f2; border-color: #fecdca; color: #b42318; }
 .tc-tasks { min-width: 0; }
 .tc-list-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
 .tc-list-head > div:first-child { display: flex; align-items: baseline; gap: 8px; }
