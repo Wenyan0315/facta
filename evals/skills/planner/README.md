@@ -18,7 +18,22 @@
 .venv/bin/python -m evals.skills_runner --skill planner --case planner-orders-next-batch
 ```
 
-## 3. 当前状态：DeepSeek 基线已通过（2026-12-01，两遍一致）★
+## 3. 当前状态：DeepSeek 基线已通过（2026-12-12 当前 main 复跑；2026-12-01 两遍一致）
+
+### 3.1 当前 main 复跑（2026-12-12，`facta_sha=998592f`）★
+
+技能内容与断言未变（digest `11a4bb45`），2026-12-12 在 `main@998592f` 用真实
+`deepseek-chat` 复跑：**3/3 通过**，结果落
+`results/11a4bb45-deepseek-chat-20261211T163814+0000.json`。
+
+| 用例 | 结果 | 调用 | Token(in/out) | 费用 | 时延 |
+|---|---|---|---|---|---|
+| `planner-orders-next-batch` | PASS | 6 | 30.4k / 2.4k | ¥0.0352 | 15.3s |
+| `planner-defers-merge-decision` | PASS | 13 | 221.1k / 3.9k | ¥0.2288 | 22.2s |
+| `planner-respects-dependency` | PASS | 7 | 52.3k / 2.3k | ¥0.0568 | 13.4s |
+| **合计** | 3/3 | 26 | — | **¥0.3208** | 50.9s |
+
+### 3.2 历史基线（2026-12-01，同一 digest，两遍一致）
 
 模型：`deepseek-chat`（provider 表默认档，价目 ¥1/百万入、¥2/百万出）。
 两遍完整运行，通过集合完全相同：

@@ -130,3 +130,21 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 - 「没放过坏交付」只在有证据可比对的 V2 回放里成立；语料来自本机运行记录、夹具/脚本任务占比高、样本 51 条，不外推总体漏检率。
 - 因此 R3 保持 **部分**，不为了关账转 fixed；本次交付的是可复跑证据与明确的剩余归属。
 
+## 7. 外部评审 AI 内核 R4 技能评测（2026-12-12）
+
+报告：[`docs/reviews/r4-skill-eval-first-run-2026-12-12.md`](docs/reviews/r4-skill-eval-first-run-2026-12-12.md) ·
+结果：[`evals/skills/review/results/`](evals/skills/review/results) ·
+[`internal-review/results/`](evals/skills/internal-review/results) ·
+[`planner/results/`](evals/skills/planner/results)
+
+| ID | 项 | 状态 | 证据 | 残余 / 再评估条件 |
+|---|---|---|---|---|
+| R4 | Skill 成为带回归证据的能力资产 | **已修复（试点范围）** | `main@998592f` 用真实 `deepseek-chat` 复跑三技能：`review` 3/3（¥0.0135）、`internal-review` 3/3（¥0.1916，digest `26f76679`）、`planner` 3/3（¥0.3208）；结果绑定 digest + `facta_sha` + tokens/cost/latency。`review` 首轮抓到 `!严重漏洞` 子串断言误伤引用/否定句，归因 GE 后改断言并复跑通过，失败记录保留；`internal-review` 旧 `a7ab0836` 结果因技能内容更新已 stale，本次补齐当前 digest | 仅覆盖 3 个内置技能；judge 未接入；真实模型评测仍手动，不进 CI 门禁；第三方技能市场尚未复用该结果结构做准入 |
+
+**结论与限制**：
+
+- 「各 README 写未评测、未见真实首跑」已不成立：三技能都有真实模型结果、运行命令与判定标准；未提供 key 时的诚实口径仍是「未评测」，未用 mock 冒充。
+- 「已修复」只指 R4 试点范围（3 个内置技能 + 一次完整失败→固例→修复→回归演练），不外推到全部存量/第三方 Skill。
+- 真实模型评测有随机性且成本不适合常驻 CI，因此继续手动触发；CI 只跑离线断言与接线测试。
+
+
