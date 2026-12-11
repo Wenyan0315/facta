@@ -2716,3 +2716,96 @@ def test_task_summary_links_keep_external_target_in_new_tab(task_server, browser
     assert style["size"] >= 11
     assert style["lh"] >= style["size"] * 1.5
     page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_search_paginates_and_resets_page_with_filter(task_server, browser):
+    """组合回归：筛选 × 搜索 × 分页。
+
+    搜索把页码拉回第 1 页、结果超过 20 条时仍然分页、换筛选保留搜索词且
+    回第 1 页、清除搜索后回到分组视图；分母始终是「当前口径的全量」。
+    """
+    base, repo = task_server
+    token = "ZZ组合搜索分页"
+    for index in range(25):
+        _seed_task(repo.parent, f"{token} {index:02d}", status="done")
+    total = len(_open_tasks(base))
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?filter=done&page=2")
+    page.wait_for_selector(".tc-pagination")
+    assert "page=2" in page.url
+
+    search = page.locator(".tc-search input")
+    search.fill(token)
+    page.wait_for_function("document.querySelectorAll('[data-testid=\"task-card\"]').length === 20")
+    pagination = page.locator(".tc-pagination").inner_text()
+    assert "第 1 / 2 页" in pagination and "共 25 条" in pagination
+    assert "page=" not in page.url and "q=" in page.url
+    assert page.locator(".tc-list-head > div:first-child > span").inner_text() == f"25 / {total}"
+
+    page.get_by_role("button", name="下一页").click()
+    page.wait_for_function("document.querySelectorAll('[data-testid=\"task-card\"]').length === 5")
+    assert "page=2" in page.url and "q=" in page.url
+    assert "第 2 / 2 页" in page.locator(".tc-pagination").inner_text()
+
+    # 换筛选：保留搜索词、回第 1 页；有搜索词时不分组。
+    page.locator(".tc-filters button", has_text="全部").click()
+    page.wait_for_function("document.querySelectorAll('[data-testid=\"task-card\"]').length === 20")
+    assert "filter=" not in page.url and "page=" not in page.url and "q=" in page.url
+    assert page.locator(".tc-group").count() == 0
+    assert page.locator(".tc-list-head > div:first-child > span").inner_text() == f"25 / {total}"
+
+    # 清除搜索：回第 1 页，分组视图恢复。
+    page.locator(".tc-search button").click()
+    page.wait_for_selector('[data-testid="task-group-history"]')
+    assert "q=" not in page.url and "page=" not in page.url
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_archived_filter_counts_stay_in_scope_with_search(task_server, browser):
+    """组合回归：归档 × 搜索 × 计数。
+
+    「已归档」的分母是归档总数（不是主视图总数，避免「5 / 0」）；搜索只改
+    分子；同一搜索词切到「全部」时归档任务不回流；归档视图内搜不到时给
+    「没有匹配」而不是「还没有归档的任务」。
+    """
+    base, repo = task_server
+    root = repo.parent
+    token = "ZZ归档组合"
+    now = time.time()
+    first = _seed_task(root, f"{token} 归档一", status="done",
+                       archived_at=now, created_at=now)
+    _seed_task(root, f"{token} 归档二", status="cancelled",
+               archived_at=now, created_at=now + 0.001)
+    for index in range(3):
+        _seed_task(root, f"{token} 活跃 {index}", status="done")
+
+    tasks = _json_request(f"{base}/api/tasks")
+    archived_total = len([task for task in tasks if task.get("archived_at")])
+    open_total = len([task for task in tasks if not task.get("archived_at")])
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?filter=archived")
+    page.wait_for_selector(f'[data-task-id="{first}"]')
+    head = page.locator(".tc-list-head > div:first-child > span")
+    assert head.inner_text() == f"{archived_total} / {archived_total}"
+
+    page.locator(".tc-search input").fill(token)
+    page.wait_for_function("document.querySelectorAll('[data-testid=\"task-card\"]').length === 2")
+    assert head.inner_text() == f"2 / {archived_total}"
+    assert page.locator(".tc-filters button", has_text="已归档").locator("span").inner_text() == str(
+        archived_total)
+
+    # 同一搜索词切到「全部」：归档任务不回流，只剩 3 条未归档命中。
+    page.locator(".tc-filters button", has_text="全部").click()
+    page.wait_for_function("document.querySelectorAll('[data-testid=\"task-card\"]').length === 3")
+    assert page.locator(f'[data-task-id="{first}"]').count() == 0
+    assert head.inner_text() == f"3 / {open_total}"
+
+    # 归档视图内搜不到：给「没有匹配」而不是「还没有归档的任务」。
+    page.goto(f"{base}/tasks?filter=archived&q=zz-archive-none")
+    page.get_by_text("没有匹配「zz-archive-none」的任务").wait_for()
+    assert page.locator(".tc-pagination").count() == 0
+    page.close()
