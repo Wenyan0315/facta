@@ -877,6 +877,16 @@ body {
 .tc-filters button.is-active { color: #1d2939; background: #fff; box-shadow: 0 1px 3px rgba(16, 24, 40, 0.1); font-weight: 650; }
 .tc-filters button > span { display: grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; color: #b42318; background: #fee4e2; border-radius: 999px; font-size: 11px; }
 .tc-task-list { display: flex; flex-direction: column; gap: 12px; }
+.tc-groups { display: flex; flex-direction: column; gap: 20px; }
+.tc-group { display: flex; flex-direction: column; gap: 10px; }
+.tc-group__title { display: flex; align-items: center; gap: 8px; margin: 0; color: #344054; font-size: 13px; font-weight: 650; }
+.tc-group__title > span {
+  display: grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px;
+  color: #667085; background: #eaecf0; border-radius: 999px; font-size: 11px; font-weight: 600;
+}
+.tc-group--inbox .tc-group__title > span { color: #b42318; background: #fee4e2; }
+.tc-group__more { margin: 0; color: #667085; font-size: 12px; }
+.tc-group__more a { margin-left: 6px; color: #245dcc; }
 .tc-pagination {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px;
   padding: 10px 12px; color: #667085; background: #fff; border: 1px solid #e1e6ec; border-radius: 10px; font-size: 12px;

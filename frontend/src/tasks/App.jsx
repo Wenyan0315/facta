@@ -35,6 +35,18 @@ const FILTERS = [
 const isActive = (task) => ["queued", "running"].includes(task.status);
 const needsAttention = (task) =>
   ["waiting-approval", "waiting-steer", "blocked", "failed"].includes(task.status);
+// 「已结束」= 既不在待办、也不在进行中的终态（done / cancelled / 未来新增终态）。
+// 筛选计数与分组共用这一条口径，避免「已结束」组里有任务却在筛选里找不到。
+const isClosed = (task) => !needsAttention(task) && !isActive(task);
+// PROD-01 待办收件箱：只在「全部」且未搜索时分组；显式筛选/搜索保持单列表 + 分页。
+// 待办口径与「待你处理」计数一致（waiting-approval / waiting-steer / blocked / failed），
+// 组内沿用接口顺序（created_at 降序），只有历史组折叠，见 HISTORY_PREVIEW。
+const INBOX_GROUPS = [
+  ["inbox", "待你处理", needsAttention],
+  ["active", "进行中", isActive],
+  ["history", "已结束", isClosed],
+];
+const HISTORY_PREVIEW = 5;
 
 export default function App() {
   const params = new URLSearchParams(window.location.search);
@@ -213,7 +225,7 @@ export default function App() {
     all: scopeTasks.length,
     active: scopeTasks.filter(isActive).length,
     attention: scopeTasks.filter(needsAttention).length,
-    done: scopeTasks.filter((task) => task.status === "done").length,
+    done: scopeTasks.filter(isClosed).length,
     verified: scopeTasks.filter(isVerifiedDone).length,
     // 只读任务没有交付物，不计入「执行结束」；它们仍在「已结束」筛选里。
     finished: scopeTasks.filter(
@@ -240,7 +252,7 @@ export default function App() {
   const visibleTasks = scopeTasks.filter((task) => {
     if (filter === "active") return isActive(task);
     if (filter === "attention") return needsAttention(task);
-    if (filter === "done") return task.status === "done";
+    if (filter === "done") return isClosed(task);
     return true;
   }).filter(matchesQuery);
   const chooseQuery = (value) => {
@@ -258,6 +270,14 @@ export default function App() {
   const currentPage = Math.min(page, pageCount);
   const pageStart = (currentPage - 1) * PAGE_SIZE;
   const pageTasks = visibleTasks.slice(pageStart, pageStart + PAGE_SIZE);
+  // 分组视图不铺全量历史，因此不分页；显式筛选/搜索仍走单列表 + 分页。
+  const grouped = filter === "all" && !needle;
+  const filterHref = (value) => {
+    const next = new URLSearchParams(window.location.search);
+    next.set("filter", value);
+    next.delete("page");
+    return `${window.location.pathname}?${next.toString()}`;
+  };
   const choosePage = (value) => {
     const nextPage = Math.min(Math.max(1, value), pageCount);
     setPage(nextPage);
@@ -381,6 +401,37 @@ export default function App() {
                 <button onClick={() => chooseFilter("all")}>查看全部任务</button>
               </>
             )}
+          </div>
+        ) : grouped ? (
+          <div class="tc-groups">
+            {INBOX_GROUPS.map(([key, title, matches]) => {
+              const groupTasks = visibleTasks.filter(matches);
+              if (!groupTasks.length) return null;
+              const preview = key === "history"
+                ? groupTasks.slice(0, HISTORY_PREVIEW)
+                : groupTasks;
+              return (
+                <section
+                  key={key}
+                  class={`tc-group tc-group--${key}`}
+                  data-testid={`task-group-${key}`}
+                  aria-labelledby={`task-group-${key}-title`}
+                >
+                  <h3 id={`task-group-${key}-title`} class="tc-group__title">
+                    {title}<span>{groupTasks.length}</span>
+                  </h3>
+                  <div class="tc-task-list">
+                    {preview.map((task) => renderTask(task))}
+                  </div>
+                  {groupTasks.length > preview.length ? (
+                    <p class="tc-group__more">
+                      还有 {groupTasks.length - preview.length} 条较早的任务未显示。
+                      <a href={filterHref("done")}>查看全部已结束任务</a>
+                    </p>
+                  ) : null}
+                </section>
+              );
+            })}
           </div>
         ) : (
           <>
