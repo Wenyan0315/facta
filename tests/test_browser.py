@@ -362,6 +362,8 @@ def test_memory_page_loading_state_announces_progress(server, browser):
     """)
     page.goto(f"{server}/memory")
     page.get_by_text("正在加载记忆…").wait_for()
+    # 加载文案可能先于 /api/learned 请求渲染；等拦截钩子就位再放行，避免竞态。
+    page.wait_for_function("typeof window.__releaseMemory === 'function'")
     page.evaluate("window.__releaseMemory()")
     page.wait_for_selector("h3.memory-group-title")
     page.get_by_text("正在加载记忆…").wait_for(state="detached")
@@ -614,6 +616,8 @@ def test_projects_page_loading_state_announces_progress(server, browser):
     """)
     page.goto(f"{server}/projects")
     page.get_by_text("正在加载项目…").wait_for()
+    # 加载文案可能先于 /api/projects 请求渲染；等拦截钩子就位再放行，避免竞态。
+    page.wait_for_function("typeof window.__releaseProjects === 'function'")
     page.evaluate("window.__releaseProjects()")
     page.get_by_role("heading", name="登记项目").wait_for()
     page.get_by_text("正在加载项目…").wait_for(state="detached")
