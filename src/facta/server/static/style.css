@@ -812,6 +812,16 @@ body {
 .tc-filters button.is-active { color: #1d2939; background: #fff; box-shadow: 0 1px 3px rgba(16, 24, 40, 0.1); font-weight: 650; }
 .tc-filters button > span { display: grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; color: #b42318; background: #fee4e2; border-radius: 999px; font-size: 9px; }
 .tc-task-list { display: flex; flex-direction: column; gap: 12px; }
+.tc-pagination {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px;
+  padding: 10px 12px; color: #667085; background: #fff; border: 1px solid #e1e6ec; border-radius: 10px; font-size: 11px;
+}
+.tc-pagination span { flex: 1; text-align: center; }
+.tc-pagination button {
+  min-height: 34px; padding: 6px 12px; color: #245dcc; background: #fff;
+  border: 1px solid #b2ccff; border-radius: 7px; cursor: pointer; font: inherit;
+}
+.tc-pagination button:disabled { color: #98a2b3; border-color: #e1e6ec; cursor: default; }
 .tc-first-task, .tc-filter-empty { padding: 28px; color: #667085; background: #fff; border: 1px dashed #d0d5dd; border-radius: 12px; text-align: center; }
 .tc-first-task strong, .tc-filter-empty strong { color: #344054; font-size: 14px; }
 .tc-first-task p { margin: 7px 0 0; font-size: 12px; }
@@ -937,6 +947,9 @@ body {
   .tc-list-head { align-items: flex-start; flex-direction: column; gap: 10px; }
   .tc-filters { width: 100%; }
   .tc-filters button { flex: 1; justify-content: center; min-height: 40px; padding: 6px; }
+  .tc-pagination { flex-wrap: wrap; padding: 10px; }
+  .tc-pagination span { order: -1; flex-basis: 100%; font-size: 10px; }
+  .tc-pagination button { flex: 1; min-height: 44px; }
   .task-center .task-item { padding: 13px 14px 12px; border-radius: 11px; }
   .task-center .task-head-button {
     display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 8px;

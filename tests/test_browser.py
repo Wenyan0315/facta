@@ -1373,6 +1373,46 @@ def test_task_list_defaults_to_all_and_keeps_manual_filter(task_server, browser)
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_list_paginates_without_changing_counts(task_server, browser):
+    """P1 分页：每页 20 条、页码写 URL、换筛选回第 1 页，计数仍按全量算。"""
+    base, repo = task_server
+    # task_server 是模块级夹具，前面的用例可能已经留下任务：按当前总数算页。
+    initial = len(_json_request(f"{base}/api/tasks"))
+    for index in range(25):
+        _seed_task(repo.parent, f"分页任务 {index:02d}", status="done")
+    total = initial + 25
+    pages = (total + 19) // 20
+    second_page_count = min(20, total - 20)
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    page.wait_for_selector(".tc-pagination")
+    cards = page.locator('[data-testid="task-card"]')
+    assert cards.count() == 20
+    assert page.locator(".tc-list-head > div:first-child > span").inner_text() == f"{total} / {total}"
+    pagination = page.locator(".tc-pagination").inner_text()
+    assert f"第 1 / {pages} 页" in pagination and f"共 {total} 条" in pagination
+    assert page.get_by_role("button", name="上一页").is_disabled()
+
+    page.get_by_role("button", name="下一页").click()
+    page.wait_for_function(
+        f"document.querySelectorAll('[data-testid=\"task-card\"]').length === {second_page_count}")
+    assert f"第 2 / {pages} 页" in page.locator(".tc-pagination").inner_text()
+    assert "page=2" in page.url
+
+    page.reload()
+    page.wait_for_selector(".tc-pagination")
+    assert cards.count() == second_page_count
+    assert f"第 2 / {pages} 页" in page.locator(".tc-pagination").inner_text()
+
+    page.locator(".tc-filters button", has_text="已结束").click()
+    page.wait_for_function("document.querySelectorAll('[data-testid=\"task-card\"]').length === 20")
+    assert f"第 1 / {pages} 页" in page.locator(".tc-pagination").inner_text()
+    assert "page=" not in page.url
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
 def test_done_task_primary_action_reads_view_result(task_server, browser):
     """完成态列表卡的主按钮说「查看结果」，不再说「查看任务」（复审 §6.4）。"""
     base, repo = task_server

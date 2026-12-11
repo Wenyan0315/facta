@@ -10,6 +10,9 @@ import TaskCard from "./TaskCard.jsx";
 import { isVerifiedDone } from "./status.js";
 
 const FALLBACK_MS = 60000;
+// 任务多时一次性铺满页面既难扫也拖慢首屏；按 20 条分页，筛选与计数仍按全量算，
+// SSE 增量只改数据、不重置用户所在页（页数变少时在渲染时收敛到最后一页）。
+const PAGE_SIZE = 20;
 const SKILL_TITLES = {
   "demo-guide": "演示引导",
   review: "只读方案评审",
@@ -56,6 +59,11 @@ export default function App() {
   // 筛选写进 URL：刷新、前进后退和分享链接都保持用户主动选择（UED 指导 §8）。
   const [filter, setFilter] = useState(() =>
     FILTERS.some(([value]) => value === params.get("filter")) ? params.get("filter") : "all");
+  // 页码也写进 URL：刷新/分享能回到同一页；非法值回落第 1 页，越界在渲染时收敛。
+  const [page, setPage] = useState(() => {
+    const value = Number(params.get("page"));
+    return Number.isInteger(value) && value > 0 ? value : 1;
+  });
 
   const refreshSummaries = async () => {
     try {
@@ -213,9 +221,12 @@ export default function App() {
   // 筛选状态同步到 URL：刷新、前进后退与分享链接都保持用户选择。
   const chooseFilter = (value) => {
     setFilter(value);
+    // 换筛选后回到第 1 页：否则停在第 3 页却只剩 1 页结果，看起来像「没有任务」。
+    setPage(1);
     const next = new URLSearchParams(window.location.search);
     if (value === "all") next.delete("filter");
     else next.set("filter", value);
+    next.delete("page");
     const query = next.toString();
     window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
   };
@@ -225,6 +236,20 @@ export default function App() {
     if (filter === "done") return task.status === "done";
     return true;
   });
+  const pageCount = Math.max(1, Math.ceil(visibleTasks.length / PAGE_SIZE));
+  // SSE 新增/筛选变化都可能让当前页越界：渲染时收敛，不额外写 URL 触发重渲染。
+  const currentPage = Math.min(page, pageCount);
+  const pageStart = (currentPage - 1) * PAGE_SIZE;
+  const pageTasks = visibleTasks.slice(pageStart, pageStart + PAGE_SIZE);
+  const choosePage = (value) => {
+    const nextPage = Math.min(Math.max(1, value), pageCount);
+    setPage(nextPage);
+    const next = new URLSearchParams(window.location.search);
+    if (nextPage === 1) next.delete("page");
+    else next.set("page", String(nextPage));
+    const query = next.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+  };
   // 空状态按运行时可用技能给示例（不再写死可能不存在的模板名）；demo 里
   // 随包的 demo-guide 会排在首位，普通安装回落 review/internal-review。
   // 只建议只读技能：未绑定项目时默认工作区可能是 Facta 自身仓库，不拿
@@ -317,9 +342,33 @@ export default function App() {
             <button onClick={() => chooseFilter("all")}>查看全部任务</button>
           </div>
         ) : (
-          <div class="tc-task-list">
-            {visibleTasks.map((task) => renderTask(task))}
-          </div>
+          <>
+            <div class="tc-task-list">
+              {pageTasks.map((task) => renderTask(task))}
+            </div>
+            {pageCount > 1 ? (
+              <nav class="tc-pagination" aria-label="任务分页">
+                <button
+                  type="button"
+                  disabled={currentPage <= 1}
+                  onClick={() => choosePage(currentPage - 1)}
+                >
+                  上一页
+                </button>
+                <span>
+                  第 {currentPage} / {pageCount} 页 · 本页 {pageStart + 1}–{pageStart + pageTasks.length}
+                  {" "}/ 共 {visibleTasks.length} 条
+                </span>
+                <button
+                  type="button"
+                  disabled={currentPage >= pageCount}
+                  onClick={() => choosePage(currentPage + 1)}
+                >
+                  下一页
+                </button>
+              </nav>
+            ) : null}
+          </>
         )}
       </section>
     </div>
