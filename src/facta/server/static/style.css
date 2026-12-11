@@ -724,6 +724,58 @@ body {
   .agent-return { align-items: flex-start; padding: 12px; }
 }
 
+/* PROD-04：移动端对话/委派页的会话与个人清单各占一大块，把输入区推到后面。
+   窄屏下两者改成单行横滑条，首屏留给消息与输入框。 */
+@media (max-width: 700px) {
+  .sidebar-head { flex-direction: row; align-items: center; gap: 8px; }
+  #sidebar #new-session { flex: none; padding: 8px 10px; font-size: 13px; }
+  /* 环境徽章很长，单行省略，避免撑高侧栏 */
+  #env-badge {
+    flex: 1;
+    min-width: 0;
+    font-size: 11px;
+    line-height: 1.4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  #session-list {
+    display: flex;
+    flex: none;
+    gap: 6px;
+    max-height: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+  #session-list::-webkit-scrollbar { display: none; }
+  #session-list li { flex: none; max-width: 12rem; padding: 5px 8px; }
+
+  #todo-panel {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    max-height: none;
+    padding-top: 7px;
+  }
+  .todo-head { flex: none; font-size: 12px; }
+  #todo-list {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    gap: 6px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+  #todo-list::-webkit-scrollbar { display: none; }
+  .todo-item { flex: none; max-width: 11rem; padding: 3px 4px; }
+  .todo-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #todo-form { flex: none; }
+  #todo-input { width: 8.5rem; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .tasks-page *, .tasks-page *::before, .tasks-page *::after {
     scroll-behavior: auto !important; animation: none !important; transition: none !important;

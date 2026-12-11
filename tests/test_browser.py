@@ -2241,3 +2241,49 @@ def test_review_workbench_project_template_and_human_acceptance(task_server, bro
     page.get_by_role("link", name="返回任务详情").click()
     assert parse_qs(urlsplit(page.url).query)["task"] == [task_id]
     page.close()
+
+def test_mobile_chat_sidebar_leaves_first_screen_to_conversation(server, browser):
+    """PROD-04：390px 下导航/会话/清单压成紧凑两行，首屏留给消息与输入框。
+
+    改造前侧栏占 844px 视口的 415px（近一半），消息区只剩 250px；会话与
+    清单各占一整块纵向空间。这里锁住三件事：侧栏高度受控、会话/清单是
+    单行横条（超出横向滑动）、页面本身不横向溢出。
+    """
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    page.goto(server)
+    page.wait_for_selector("#composer")
+    for text in ["待办一：确认首屏", "待办二：移动端可横滑", "待办三：不挤占输入区"]:
+        page.request.post(f"{server}/api/todos", data={"text": text})
+    page.reload()
+    page.wait_for_selector("#composer")
+    page.wait_for_timeout(300)
+
+    def box(selector):
+        return page.locator(selector).first.evaluate(
+            "el => { const r = el.getBoundingClientRect();"
+            " return {top: Math.round(r.top), height: Math.round(r.height),"
+            " bottom: Math.round(r.bottom), width: Math.round(r.width)}; }")
+
+    assert box("#sidebar")["height"] <= 240
+    assert box("#composer")["bottom"] <= 844
+    assert box("#messages")["height"] >= 420
+    assert box("#session-list")["height"] <= 52   # 单行 chip（标题 + 时间）
+    assert box("#todo-panel")["height"] <= 48
+    todo_list = page.locator("#todo-list")
+    assert todo_list.evaluate("el => el.scrollWidth > el.clientWidth")
+    assert todo_list.evaluate(
+        "el => el.getBoundingClientRect().height <= 30")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+    # 更矮的 390×667 也要保证消息区与输入框都在首屏
+    page.set_viewport_size({"width": 390, "height": 667})
+    page.wait_for_timeout(200)
+    assert box("#composer")["bottom"] <= 667
+    assert box("#messages")["height"] >= 260
+
+    # 桌面端保持原来的纵向侧栏：改造只作用于窄屏
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.wait_for_timeout(200)
+    assert box("#sidebar")["width"] == 260
+    assert box("#sidebar")["height"] >= 700
+    page.close()
