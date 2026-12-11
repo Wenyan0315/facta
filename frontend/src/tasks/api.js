@@ -35,6 +35,7 @@ const put = (url, body) =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body ?? {}),
   }).then(unwrap);
+const del = (url) => fetch(url, { method: "DELETE" }).then(unwrap);
 
 // ---- 读 ----
 export const fetchTasks = () => get("/api/tasks");
@@ -79,6 +80,9 @@ export const settleTaskWorktree = (taskId, action, candidate) =>
   post(`/api/tasks/${taskId}/worktree`, { action, ...(candidate ? { candidate } : {}) });
 export const registerProject = (body) => post("/api/projects", body);
 export const putProject = (name, body) => put(`/api/projects/${encodeURIComponent(name)}`, body);
+// PROD-12：只移除登记（仅当 repo_root 不存在时后端才接受 409 之外的结果），
+// 记忆桶与磁盘数据一概不动；路径恢复后同名重新登记即可继续用原有记忆。
+export const deleteProject = (name) => del(`/api/projects/${encodeURIComponent(name)}`);
 // R5 PR4a：子任务恢复带 expected_attempt（CAS 防误操作）+ operation_id（幂等键）；
 // 409 = 另一操作进行中或状态已变 —— 调用方刷新列表后由人决定是否重试，不自动重发
 export const resumeSubtask = (taskId, subtaskId, expectedAttempt, operationId) =>
