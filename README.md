@@ -150,6 +150,16 @@ The test count changes with the code; read it from the command above instead of 
 浏览器冒烟用例另需 Chromium，可用 `python -m playwright install chromium` 安装。<br>
 The browser smoke tests also need Chromium. Install it with `python -m playwright install chromium`.
 
+覆盖率是门禁，只在 CI 的 Linux/py3.12 那一格跑（同一份代码不重复统计）。口径是**行覆盖率**（未开 `--branch`），阈值写在 `pyproject.toml` 的 `[tool.coverage.report]`：当前 `fail_under = 92`，基线 92.9%。本地复现：
+
+```bash
+python -m coverage run --source=src/facta -m pytest -q
+python -m coverage report
+```
+
+阈值只升不降：基线连续两次合并都高出阈值 ≥1pp，就把 `fail_under` 上调 1（随当次 PR 改一行）；只有分母变了（删成片死代码、缩 `--source` 范围）才允许下调，并在 PR 里写明新旧分母。测试被 skip 导致掉下来不算理由——该补环境依赖，不动阈值。<br>
+Coverage is a gate, measured as **line** coverage (no `--branch`) on the Linux/py3.12 job only, with `fail_under = 92` against a 92.9% baseline. Raise it one point after two consecutive merges clear the threshold by ≥1 point; lower it only when the denominator changes, documented in the PR.
+
 ## 系统架构 / Architecture
 
 ![系统架构图 / System Architecture](docs/assets/architecture.png)
