@@ -150,7 +150,7 @@ The test count changes with the code; read it from the command above instead of 
 浏览器冒烟用例另需 Chromium，可用 `python -m playwright install chromium` 安装。<br>
 The browser smoke tests also need Chromium. Install it with `python -m playwright install chromium`.
 
-覆盖率是门禁，只在 CI 的 Linux/py3.12 那一格跑（同一份代码不重复统计）。口径是**行覆盖率**（未开 `--branch`），阈值写在 `pyproject.toml` 的 `[tool.coverage.report]`：当前 `fail_under = 92`，基线 92.9%。本地复现：
+覆盖率是门禁，只在 CI 的 Linux/py3.12 那一格跑（同一份代码不重复统计）。口径是**行覆盖率**（未开 `--branch`），阈值写在 `pyproject.toml` 的 `[tool.coverage.report]`：当前 `fail_under = 92`，基线 93.1%。本地复现：
 
 ```bash
 python -m coverage run --source=src/facta -m pytest -q
