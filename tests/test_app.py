@@ -1581,3 +1581,131 @@ def test_steer_running_run_returns_queued():
     resp = client.post(f"/api/runs/{run.run_id}/steer", json={"text": "改方向"})
     assert resp.status_code == 202
     assert resp.json() == {"status": "queued"}
+
+
+# ---------- app.py 错误分支：畸形输入 / 不可读状态 / 冲突重放 ----------
+
+
+def test_malformed_authority_headers_fail_closed(monkeypatch):
+    """畸形 Host/Origin 是外部输入：解析失败按「不可信」处理，不是 500。
+
+    ER-05 的守卫此前只测了「解析成功但不在白名单」那条；解析本身失败
+    （`[::1`、`http://[bad]` 这类）落进 except 分支——那条路径没有兜底，
+    守卫会在请求入口抛 ValueError 变成 500，反而是最容易被扫的那条缝。
+    """
+    monkeypatch.setenv("FACTA_ALLOWED_HOSTS", "")
+    client = _make_client()
+
+    bad_host = client.get("/api/status", headers={"host": "[::1"})
+    assert bad_host.status_code == 400
+    assert bad_host.text == "forbidden host"
+
+    bad_origin = client.post(
+        "/api/sessions",
+        headers={"host": "127.0.0.1:8000", "origin": "http://[::1"},
+    )
+    assert bad_origin.status_code == 403
+    assert bad_origin.text == "forbidden origin"
+
+
+def test_learned_panel_returns_503_when_memory_file_unreadable(monkeypatch):
+    """记忆面板不能把「不可读」伪装成「没有记忆」：503 + 指路，而不是空列表。"""
+    import facta.server.app as mod
+
+    def boom(path):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(mod, "ensure_ids", boom)
+    resp = _make_client().get("/api/learned")
+    assert resp.status_code == 503
+    assert "记忆文件不可读" in resp.json()["detail"]
+
+
+def test_create_task_rejects_unknown_session(tmp_path):
+    """会话 id 是请求体来的外部输入：格式非法 400、不存在 404（不是 500）。"""
+    client = _make_client()
+    assert client.post(
+        "/api/tasks", json={"goal": "干活", "session_id": "../../etc/passwd"},
+    ).status_code == 400
+    assert client.post(
+        "/api/tasks", json={"goal": "干活", "session_id": "20990101-000000"},
+    ).status_code == 404
+
+
+def test_create_task_rejects_session_with_in_flight_run():
+    """该会话正被 worker 独占（load→改→save）时不能再委派：409，不排队。"""
+    rs = RunStore()
+    client = TestClient(create_app(_make_ctx(), store=rs))
+    sid = client.post("/api/sessions").json()["id"]
+    assert not isinstance(rs.create_if_idle(sid, "占位"), str)   # 占住该会话
+
+    resp = client.post("/api/tasks", json={"goal": "干活", "session_id": sid})
+    assert resp.status_code == 409
+    assert "任务在运行" in resp.json()["detail"]
+
+
+def test_static_assets_carry_no_cache_header():
+    """静态资源 no-cache（新 HTML 配旧 JS 的错配曾让面板静默失灵）。"""
+    client = _make_client()
+    for path in ("/", "/app.js"):
+        resp = client.get(path)
+        assert resp.status_code == 200
+        assert resp.headers["cache-control"] == "no-cache"
+
+
+def test_skill_sample_zip_is_a_downloadable_zip():
+    """随包样例可直接下载：前端「下载样例」按钮背后就是这行。"""
+    resp = _make_client().get("/api/skills/sample.zip")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/zip"
+    assert resp.content[:2] == b"PK"
+
+
+def _pending_approval(client, tool: str, arguments: dict):
+    """直造一条待审项（端点与 worker 同源 store：app.state.approvals）。"""
+    return client.app.state.approvals.create("t1", "r1", tool, arguments)
+
+
+def test_approval_decision_rejects_superseded_item():
+    """编辑生成新版本后，旧项已 superseded：再裁决 → 409，不借重放执行。"""
+    client = _make_client()
+    item = _pending_approval(client, "write_file", {"path": "a.txt"})
+
+    edited = client.post(
+        f"/api/approvals/{item.id}/decision",
+        json={"approved": True, "arguments": {"path": "b.txt"}},
+    )
+    assert edited.status_code == 200
+    assert edited.json()["approval"]["status"] == "pending"   # 新版本重新走审
+
+    again = client.post(f"/api/approvals/{item.id}/decision", json={"approved": True})
+    assert again.status_code == 409
+    assert again.json()["detail"] == "已被新版本取代"
+
+
+def test_approval_decision_rejects_replay_with_other_args():
+    """已决项带异参重放 = 409，且必须指明与原项的差异（不许「追认」）。"""
+    client = _make_client()
+    item = _pending_approval(client, "write_file", {"path": "a.txt"})
+    assert client.post(
+        f"/api/approvals/{item.id}/decision", json={"approved": True},
+    ).status_code == 200
+
+    replay = client.post(
+        f"/api/approvals/{item.id}/decision",
+        json={"approved": True, "arguments": {"path": "b.txt"}},
+    )
+    assert replay.status_code == 409
+    detail = replay.json()["detail"]
+    assert "不一致" in detail
+    assert "参数：原" in detail and "请求" in detail
+
+
+def test_reply_status_maps_failed_run_to_failed():
+    """失败轮必须落 STATUS_FAILED：终态映射错位会把失败静默显示成完成。"""
+    from facta.orchestrator.loop import RunResult
+    from facta.server.app import _reply_status
+    from facta.server.run_store import STATUS_FAILED
+
+    run = RunStore().create("t", session_id="s")
+    assert _reply_status(run, RunResult.FAILED, None) == STATUS_FAILED
