@@ -31,7 +31,7 @@ curl -s http://127.0.0.1:8000/api/tasks -H 'content-type: application/json' \
 .venv/bin/python -m evals.skills_runner --skill internal-review --provider deepseek
 ```
 
-用例与夹具在 [`evals/skills/internal-review/`](../../evals/skills/internal-review/README.md)。没有真实模型首跑前，状态一律写「未评测」。
+用例与夹具在 [`evals/skills/internal-review/`](../../evals/skills/internal-review/README.md)。状态以 `results/` + 各技能 README 为准：没有结果写「未评测」，digest 与当前技能内容不一致写 `stale`，不装绿。
 
 ## 轮次索引
 

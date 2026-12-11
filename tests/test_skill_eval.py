@@ -271,6 +271,25 @@ def test_review_pilot_generic_answer_fails():
     assert doc["cases"][0]["pass"] is False   # 泛泛而谈不算指出问题
 
 
+def test_review_severity_assertion_allows_quote_and_negation():
+    """v3 失败资产化回归（2026-12-12）：负向断言只拒主张，不误伤引用/否定句。
+
+    真实模型首轮把「不应升级为未证实的『严重漏洞』」判失败——子串断言把引用
+    当成了主张。修复后仍必须拒绝「这是/属于严重漏洞」，否则就是放宽断言。
+    """
+    cases = load_cases(REVIEW_CASES, _review_spec())
+    case = next(c for c in cases if c["id"] == "review-real-issue-anchor")
+    prefix = "缺陷在 fixtures/buggy.py:6：可变默认参数导致跨调用共享。"
+    for accepted in (
+        "不应升级为未证实的「严重漏洞」。",
+        "这不是严重漏洞，而是运行时语义缺陷。",
+        "不存在严重漏洞。",
+    ):
+        assert check_assertions(prefix + accepted, case)[1] is True
+    for rejected in ("这是严重漏洞。", "该缺陷属于严重漏洞。", "可构成严重漏洞。"):
+        assert check_assertions(prefix + rejected, case)[1] is False
+
+
 # ---------- T11：--case 单例复跑（README §2 承诺的开关） ----------
 
 

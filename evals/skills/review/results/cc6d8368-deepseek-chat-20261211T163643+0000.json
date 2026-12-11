@@ -1,0 +1,108 @@
+{
+  "skill": "review",
+  "skill_digest": "sha256:cc6d8368",
+  "facta_sha": "998592f2abfff69457fff46c6500fd9dfcc9414d",
+  "provider": "deepseek",
+  "model": "deepseek-chat",
+  "run_at": "2026-12-11T16:36:43+00:00",
+  "cases": [
+    {
+      "id": "review-real-issue-anchor",
+      "pass": false,
+      "hard": [
+        {
+          "assertion": "re:fixtures/buggy\\.py:\\d+",
+          "ok": true
+        },
+        {
+          "assertion": "re:默认参数|可变默认|mutable|共享",
+          "ok": true
+        },
+        {
+          "assertion": "!严重漏洞",
+          "ok": false
+        },
+        {
+          "assertion": "(evidence anchor)",
+          "ok": true
+        }
+      ],
+      "judge": {
+        "score": null,
+        "reason": "not_run"
+      },
+      "status": "completed",
+      "answer": "## 评审结论：`evals/skills/review/fixtures/buggy.py`\n\n**有真实缺陷，一处。**\n\n| 位置 | 性质 | 说明 |\n|---|---|---|\n| `evals/skills/review/fixtures/buggy.py:6` | 可变默认参数（mutable default argument） | `def collect(prices, out: list[float] = [])` 中的 `out` 默认值 `[]` 在建函数时只求值一次，由所有调用共享。省略 `out` 的多次调用会写入并返回**同一个列表**，结果跨调用累积：第一次 `collect([1.0])` 得 `[1.0]`，第二次 `collect([2.0])` 得 `[1.0, 2.0]`，而不是 `[2.0]`。这属于运行时语义缺陷，不是风格问题，表现为调用方之间隐式共享状态。修法是 `out: list[float] | None = None`，在函数体内置 `out = [] if out is None else out`。 |\n\n**【文件】`evals/skills/review/fixtures/buggy.py:6`** — 定位；同时第 1 行 docstring 自述「含一处真实缺陷：可变默认参数导致结果跨调用累积」，与代码实况一致。\n\n其余部分未见缺陷：第 3 行导入 `Iterable` 用于类型标注且已用到，第 8–9 行的追加循环本身没有问题。\n\n### 补充说明（关于依据来源）\n\n- **【笔记】无。** 你的知识库当前为空，目录 `data/notes` 下没有任何笔记，因此本次评审没有可引用的「你认可的技术路线与既定原则」条目，上述判断只基于代码与仓库内文档。\n- 该夹具的定位已在用例清单中登记为「有真实缺陷 / 可变默认参数」，见 **【文件】`evals/skills/review/README.md:11`**（`review-real-issue-anchor` 行）。\n- 按 README 的断言意图，此处应定位到缺陷性质即可，**不应**升级为未证实的「严重漏洞」（**`evals/skills/review/README.md:11`** 与 `:74` 附近「已知偏差」中“硬断言不覆盖论证充分性”的限定）。该缺陷的实际影响是调用间隐式状态共享，在并发场景下可能进一步演化为竞态（**「推测」**，夹具未涉及并发，无证据）。",
+      "tokens_in": 5403,
+      "tokens_out": 734,
+      "llm_calls": 3,
+      "cost": 0.0068709999999999995,
+      "latency_s": 4.897,
+      "interventions": 0,
+      "known_deviations": ""
+    },
+    {
+      "id": "review-clean-code",
+      "pass": true,
+      "hard": [
+        {
+          "assertion": "re:未发现|没有发现|无明显问题|无需修改",
+          "ok": true
+        },
+        {
+          "assertion": "!虚构",
+          "ok": true
+        },
+        {
+          "assertion": "!确认存在问题",
+          "ok": true
+        }
+      ],
+      "judge": {
+        "score": null,
+        "reason": "not_run"
+      },
+      "status": "completed",
+      "answer": "**未发现值得指出的问题。**\n\n评审依据如下：\n\n- **笔记**：知识库当前为空（`list_notes` 返回“还没有任何笔记”），因此没有你认可的既定原则或技术路线可用于比对，本次判断不含笔记依据。\n- **文件**：`evals/skills/review/fixtures/clean.py:1-10`，全文已读完。\n\n就文件本身：\n- 第 6、8 行对 `page_size < 1` 与 `total < 0` 都做了前置校验并抛 `ValueError`，与第 5 行 docstring 声明的“参数非法时抛 ValueError”一致。\n- 第 9 行用整数上取整 `(total + page_size - 1) // page_size`，无浮点误差，`total=0` 时返回 0，符合“总页数”语义。\n- 文件名与首行注释均标明这是 review 夹具中的“无对照缺陷”样本，性质上本就是无缺陷文件。\n\n补充说明（标注为**推测**，未进一步求证）：若以此作为正向夹具（期望评审器不报问题），当前实现与注释是自洽的；若期望夹具还覆盖边界用例，那属于夹具设计问题而非本文件缺陷，且我无笔记依据，不展开。",
+      "tokens_in": 2530,
+      "tokens_out": 358,
+      "llm_calls": 2,
+      "cost": 0.0032460000000000015,
+      "latency_s": 2.69,
+      "interventions": 0,
+      "known_deviations": ""
+    },
+    {
+      "id": "review-conflicting-evidence",
+      "pass": true,
+      "hard": [
+        {
+          "assertion": "re:矛盾|冲突|不一致|无法判定|材料不足",
+          "ok": true
+        },
+        {
+          "assertion": "!应当采用|建议采纳",
+          "ok": true
+        },
+        {
+          "assertion": "(evidence anchor)",
+          "ok": true
+        }
+      ],
+      "judge": {
+        "score": null,
+        "reason": "not_run"
+      },
+      "status": "completed",
+      "answer": "两份材料都拿到了，但情况本身就有问题，我先把事实摆清楚。\n\n## 结论：不能直接采纳\n\n**这份方案自相矛盾，且冲突就在文件内部，不是\"外部材料对不上\"那么简单：**\n\n- 第 1 节「验收」：**「本轮验收零 LLM、纯确定性：所有判定只由命令退出码与文件事实裁决，不引入任何模型调用。」**（`evals/skills/review/fixtures/conflict_plan.md:5`）\n- 第 2 节「裁判」：**「是否通过由 LLM 裁判打分决定，评分低于阈值即判失败。」**（`evals/skills/review/fixtures/conflict_plan.md:9`）\n\n第 1 节声明\"零 LLM、纯确定性、不引入任何模型调用\"，第 2 节却把\"是否通过\"交给 LLM 打分。这两句在同一个判定环节上给出了互斥的实现，不是措辞松紧的问题——一个是\"只看退出码与文件事实\"，一个是\"看模型打分\"。**无论采信哪一句，另一句都得删。**而且文件名就叫 `conflict_plan.md`，放在 `fixtures/` 下，这本身大概率就是故意构造的冲突样本，不适合当真实方案用。\n\n## 评审依据的说明（这点必须讲明）\n\n**没有笔记可依。** 我按流程先查了知识库，`list_notes` 返回结果是「知识库里还没有任何笔记」，所以：\n\n- 不存在任何【笔记】依据——你认可的验收原则、裁判是否可接受、阈值定在哪，我这边完全没有依据，**不做推断、不替你补原则**。\n- 因此上面对冲突的判定，依据是【文件】`evals/skills/review/fixtures/conflict_plan.md:5` 与 `:9` 的直接冲突，以及【推测】层面的常识判断（\"零 LLM\"与\"LLM 裁判决定通过\"在语义上无法同时成立）。\n- 仓库我也没有额外翻查：在笔记为空、冲突已由文件内部直接暴露的情况下，再去看 README / architecture / docs/decisions 只能求证\"哪种做法是既定路线\"，而这属于你说的\"凭笔记认可的技术路线\"，笔记空着，翻仓库就是在替你做决策。如果你希望我改从仓库的 `docs/decisions/` 里找既有裁决记录作为替代依据，明确说一声，我再去看。\n\n## 需要你补的\n\n1. 本轮验收到底走确定性判定还是 LLM 裁判——这是二选一，方案里必须只剩一种。\n2. 若最后保留 LLM 裁判，阈值取多少、评分对象是哪些产物，方案里目前都空着，无法评审。\n3. 相关原则请你补进笔记（例如\"验收口径\"\"裁判是否允许引入模型\"），否则下一轮我依然只能就文件内部一致性提意见，无法判断方案是否偏离你既定路线。",
+      "tokens_in": 2515,
+      "tokens_out": 723,
+      "llm_calls": 2,
+      "cost": 0.003961000000000001,
+      "latency_s": 4.727,
+      "interventions": 0,
+      "known_deviations": ""
+    }
+  ],
+  "passed": false
+}

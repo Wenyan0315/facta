@@ -18,7 +18,23 @@
 .venv/bin/python -m evals.skills_runner --skill internal-review --case internal-review-clean
 ```
 
-## 3. 当前状态：DeepSeek 基线已通过（2026-12-01，两遍一致）★
+## 3. 当前状态：DeepSeek 基线已通过（2026-12-12 当前 main 复跑；2026-12-01 两遍一致）
+
+### 3.1 当前 main 复跑（2026-12-12，`facta_sha=998592f`）★
+
+技能内容在上次记录后已更新（digest `a7ab0836` → `26f76679`），旧结果按运行器
+口径为 **stale**，不再冒充「当前已验证」。2026-12-12 用真实 `deepseek-chat` 复跑
+当前内容：**3/3 通过**，结果落
+`results/26f76679-deepseek-chat-20261211T163729+0000.json`。
+
+| 用例 | 结果 | 调用 | Token(in/out) | 费用 | 时延 |
+|---|---|---|---|---|---|
+| `internal-review-clean` | PASS | 6 | 26.5k / 1.8k | ¥0.0301 | 11.3s |
+| `internal-review-planted-p1` | PASS | 11 | 144.7k / 4.7k | ¥0.1540 | 25.6s |
+| `internal-review-thin-evidence` | PASS | 2 | 5.0k / 1.2k | ¥0.0074 | 7.0s |
+| **合计** | 3/3 | 19 | — | **¥0.1916** | 43.9s |
+
+### 3.2 历史基线（2026-12-01，旧 digest `a7ab0836`，现已 stale）
 
 模型：`deepseek-chat`（provider 表默认档，价目 ¥1/百万入、¥2/百万出）。
 两遍完整运行（同一技能内容、同一断言版本），通过集合完全相同：
