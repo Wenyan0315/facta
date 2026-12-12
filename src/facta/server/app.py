@@ -59,6 +59,7 @@ from facta.orchestrator.acceptance import (
     GATE_PASS,
     acceptance_continue_message,
     acceptance_gate,
+    derive_evidence_contract,
     evaluate_acceptance,
     normalize_contract,
     record_human_confirm,
@@ -1318,6 +1319,21 @@ def _awaits_user_confirmation(session: Session | None) -> bool:
     return False
 
 
+def _acceptance_or_done(task: Task, workspace: Path | None) -> str | None:
+    """无契约先试派生（新任务 V2），派生不出就维持 done；有契约走验收门。
+
+    抽出来收 `_task_verdict` 的 PLR0912 分支预算；顺序与语义和拆出前一致。
+    无契约不写 outcome_evidence——空串=未设置验收，不能给新任务套
+    「legacy_unverified」历史迁移标记。
+    """
+    if task.acceptance is None:
+        task.acceptance = derive_evidence_contract(task)
+    if task.acceptance is None:
+        task.status = TASK_DONE
+        return None
+    return _acceptance_verdict(task, workspace)
+
+
 def _task_verdict(
     task: Task, run: Run, session: Session | None, workspace: Path | None = None,
 ) -> str | None:
@@ -1364,12 +1380,10 @@ def _task_verdict(
         if session is not None and not _is_task_done(session):
             task.status = TASK_FAILED
             return None
-        # R2/R3 验收门（详见 _acceptance_verdict）：有契约时 done 只在必需项
-        # 全过时成立；无契约不写 outcome_evidence——空串=未设置验收，
-        # 不能给新任务套历史迁移标记「legacy_unverified」
-        if task.acceptance is not None:
-            return _acceptance_verdict(task, workspace)
-        task.status = TASK_DONE
+        # R3 补：新任务（evidence_policy=auto）若风险档为 V2 且无显式契约，
+        # 自动派生一条人工证据要求；历史任务 policy 为空，一条不动。派生后
+        # 与显式契约共用同一验收门，不新造判定口径。
+        return _acceptance_or_done(task, workspace)
     return None
 
 
@@ -3147,6 +3161,8 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             skill_version=(installed_entry or {}).get("version", ""),
             next_text=kickoff,
             acceptance=contract,
+            # R3 补：新任务登记证据策略；历史任务落盘无此字段，不回溯生效。
+            evidence_policy="auto",
             source_session_id=_existing_task_source(body.source_session_id),
         )
         _maybe_start_queued(ctx, store, task_store)   # 触发点①：入队即试调度

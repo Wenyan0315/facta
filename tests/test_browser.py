@@ -1109,6 +1109,12 @@ def test_delegate_task_confirm_approve_done(task_server, browser):
     assert '"path": "hello.txt"' in raw.locator("pre").inner_text()
 
     page.click('[data-testid="approval-approve"]')
+    # R3 补：写任务（V2、无显式契约）不再自动 done——先落待补充，要求人工证据
+    _wait_task_status(page, "waiting-steer")
+    hint = page.get_by_test_id("acceptance-derived-hint")
+    hint.wait_for()
+    assert "这条任务需要带证据才算完成" in hint.inner_text()
+    page.get_by_role("button", name="确认通过").click()
     _wait_task_status(page, "done")
     assert (repo / "hello.txt").exists()
     page.close()
@@ -2033,6 +2039,53 @@ def test_steer_panel_collapsed_until_expanded(task_server, browser):
     # 390px 展开后仍无横向滚动（输入区与按钮纵向堆叠）。
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_derived_evidence_explains_next_step_and_confirms(task_server, browser):
+    """R3 补：V2 新任务自动要求证据时，界面不能只留一个沉默的红点。
+
+    派生契约由服务端落盘（本用例直接造快照）；界面只读 `derived` 标记渲染
+    说明与下一步，确认后走既有人工确认接口转 done。
+    """
+    base, repo = task_server
+    task_id = _seed_task(
+        repo.parent, "V2 无契约自动要求证据",
+        status="waiting-steer",
+        authorization="write",
+        outcome_evidence="unverified:incomplete",
+        blocked_reason="结果已生成，但验收未完成：AUTO-EVIDENCE",
+        acceptance={
+            "version": 1, "derived": True, "derived_reason": "risk_level=V2",
+            "items": [{
+                "id": "AUTO-EVIDENCE",
+                "statement": "本任务涉及写入、命令执行或合入动作，需人工核对结果后确认交付。",
+                "required": True, "evidence": {"kind": "human", "ref": "outcome"},
+            }],
+        },
+        acceptance_results=[{
+            "criterion_id": "AUTO-EVIDENCE", "status": "not_run", "detail": "待人工确认",
+        }],
+    )
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={task_id}")
+    hint = page.get_by_test_id("acceptance-derived-hint")
+    hint.wait_for()
+    assert "这条任务需要带证据才算完成" in hint.inner_text()
+    assert "确认通过" in hint.inner_text() and "标记未通过" in hint.inner_text()
+    assert "自动要求证据" in page.get_by_test_id("acceptance-derived-mark").inner_text()
+    assert "需确认证据" in page.get_by_test_id("acceptance-verdict").inner_text()
+    row = page.locator('[data-testid="acceptance-row"]').first
+    assert row.get_attribute("data-status") == "not_run"
+    assert "待确认" in row.inner_text()
+
+    page.get_by_role("button", name="确认通过").click()
+    page.wait_for_function(
+        "() => (document.querySelector('[data-testid=acceptance-verdict]')?.textContent || '').includes('证据已确认')"
+    )
+    assert page.locator('[data-testid="task-card"]').get_attribute("data-status") == "done"
     page.close()
 
 

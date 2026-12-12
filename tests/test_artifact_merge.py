@@ -32,9 +32,10 @@ from facta.core.telemetry import UsageLedger
 from facta.core.types import Message
 from facta.memory.store import Session, SessionStore
 from facta.memory.todos import TodoStore
+from facta.orchestrator.acceptance import DERIVED_CRITERION_ID
 from facta.orchestrator.agent import Agent
 from facta.orchestrator.assemble import AppContext, ensure_persona
-from facta.orchestrator.task import TASK_DONE, TASK_FAILED, TaskStore
+from facta.orchestrator.task import TASK_DONE, TASK_FAILED, TASK_WAITING_STEER, TaskStore
 from facta.paths import WORKSPACE_ROOT
 from facta.server import app as app_mod
 from facta.server.app import create_app
@@ -386,9 +387,17 @@ def _write_llm(path: str = "feat.py", content: str = "print('feat')\n") -> Scrip
 def _wait_task(client: TestClient, tid: str, timeout: float = 60.0) -> str:
     deadline = time.time() + timeout
     while time.time() < deadline:
-        status = client.get(f"/api/tasks/{tid}").json()["status"]
+        view = client.get(f"/api/tasks/{tid}").json()
+        status = view["status"]
         if status in (TASK_DONE, TASK_FAILED):
             return status
+        # R3 补：V2 新任务先落 waiting-steer 要求人工证据；本文件核对的是
+        # 产物/合入链路，用既有确认接口替用户完成这一步（证据要求另有专项用例）。
+        if status == TASK_WAITING_STEER and (view.get("acceptance") or {}).get("derived"):
+            client.post(
+                f"/api/tasks/{tid}/acceptance/{DERIVED_CRITERION_ID}/confirm",
+                json={"status": "passed", "detail": "测试夹具确认"},
+            )
         time.sleep(0.05)
     return ""
 

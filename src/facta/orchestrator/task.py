@@ -142,6 +142,10 @@ class Task:
     acceptance_history: list[dict] = field(default_factory=list)  # 版本历史（预留，首版不可修改）
     acceptance_results: list[dict] = field(default_factory=list)  # 判定记录（Spec §2 形状）
     outcome_evidence: str = ""       # verified / unverified:* / legacy_unverified（裁决时落）
+    # ---- R3 补：证据策略（只对新任务生效）----
+    # "auto" = 裁决时若风险档为 V2 且无显式契约，自动派生一条人工证据要求；
+    # 空串 = 历史任务/未启用——一条不动，不回溯改 done 语义（PRD r3-auto-evidence）。
+    evidence_policy: str = ""
     # ---- R5 PR3：结构化恢复请求（p1-spec-durable-retry）----
     # {kind: resume|retry, subtask_id, expected_attempt, operation_id}；
     # 机器指令不走 next_text（模型不改写、不重复执行）；消费后清空。
@@ -334,6 +338,7 @@ class TaskStore:
         skill_version: str = "",
         next_text: str = "",
         acceptance: dict | None = None,
+        evidence_policy: str = "",
         source_session_id: str = "",
     ) -> Task:
         now = time.time()
@@ -354,6 +359,7 @@ class TaskStore:
             skill_version=skill_version,
             next_text=next_text,
             acceptance=acceptance,
+            evidence_policy=evidence_policy,
             source_session_id=source_session_id,
         )
         self._tasks[task.task_id] = task

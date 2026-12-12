@@ -320,7 +320,7 @@ export default function TaskCard({
   const primaryLabel = waitingApproval ? "去确认"
     : task.status === "done" ? "查看结果"
       : task.status === "failed" ? "查看问题"
-        : needsAcceptance ? "核对交付"
+        : needsAcceptance ? "核对并确认"
           : resumable ? "继续处理"
           : task.status === "running" ? "查看进展" : "查看任务";
   // IR-20261201-16：「调整方向」折叠成一行后，提示区与主按钮相邻，服务端的
@@ -347,7 +347,7 @@ export default function TaskCard({
         </span>
         <TitleWrap class="task-heading">
           <Title class="task-title">{task.goal}</Title>
-          {detail ? <span class="task-next">{cancelling ? "正在等待执行停止" : NEXT_ACTION[task.status] || "查看当前任务状态"}</span> : null}
+          {detail ? <span class="task-next">{cancelling ? "正在等待执行停止" : needsAcceptance ? "这条任务需要带证据才算完成：核对结果后确认或标记未通过" : NEXT_ACTION[task.status] || "查看当前任务状态"}</span> : null}
         </TitleWrap>
         {!detail ? <span class="task-caret" aria-hidden="true">›</span> : null}
       </Heading>

@@ -25,6 +25,7 @@ from facta.core.telemetry import UsageLedger
 from facta.core.types import Message
 from facta.memory.store import Session, SessionStore
 from facta.memory.todos import TodoStore
+from facta.orchestrator.acceptance import DERIVED_CRITERION_ID
 from facta.orchestrator.agent import Agent
 from facta.orchestrator.assemble import AppContext, ensure_persona
 from facta.orchestrator.task import TASK_DONE
@@ -81,9 +82,17 @@ def _wait_task_status(client, task_id: str, statuses, timeout: float = 5.0) -> s
     deadline = time.time() + timeout
     status = ""
     while time.time() < deadline:
-        status = client.get(f"/api/tasks/{task_id}").json()["status"]
+        view = client.get(f"/api/tasks/{task_id}").json()
+        status = view["status"]
         if status in statuses:
             return status
+        # R3 补：跑过命令的新任务先落 waiting-steer 要求人工证据；本文件核对的是
+        # Run 持久化与任务总线，用既有确认接口替用户完成证据确认。
+        if status == "waiting-steer" and (view.get("acceptance") or {}).get("derived"):
+            client.post(
+                f"/api/tasks/{task_id}/acceptance/{DERIVED_CRITERION_ID}/confirm",
+                json={"status": "passed", "detail": "测试夹具确认"},
+            )
         time.sleep(0.05)
     raise AssertionError(f"任务 {task_id} 未在 {timeout}s 内到达 {statuses}（当前 {status}）")
 
