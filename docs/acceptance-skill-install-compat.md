@@ -2,7 +2,7 @@
 
 - 日期：2026-12-12 ｜ 环境：macOS（本地 py3.14）+ GitHub Actions（ubuntu-22.04 / macos-latest，py3.11–3.12）
 - 关联 PRD：[prd-skill-install-link-and-yaml](prd-skill-install-link-and-yaml.md)
-- 关联 PR：[#225](https://github.com/Wenyan0315/facta/pull/225)
+- 关联 PR：[#226](https://github.com/Wenyan0315/facta/pull/226)
 - 关联外评：[product-review-2026-12-12-复核归档](reviews/product-review-2026-12-12-复核归档.md) N1、N2
 
 ## 1. 浏览器验收
