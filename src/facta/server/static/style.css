@@ -1027,6 +1027,18 @@ body {
 .task-detail-section > summary > span:last-child { color: #667085; font-size: 11px; }
 .task-detail-section__body { padding: 0 15px 15px; }
 .task-detail-section__body > .tp-billing:first-child { margin-top: 0; }
+/* 交付主列（P0-06）：变更 → 检查 → 验收平铺，空态给原文与可执行动作。 */
+.task-delivery { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.task-panel { background: #fff; border: 1px solid #e1e6ec; border-radius: 10px; }
+.task-panel__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 12px 15px 0; }
+.task-panel__head > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.task-panel__head strong { color: #344054; font-size: 12px; }
+.task-panel__head small { color: #667085; font-size: 11px; font-weight: 400; line-height: 1.5; }
+.task-panel__body { padding: 0 15px 15px; }
+.task-panel__empty { margin: 8px 0 0; padding: 10px 12px; color: #667085; background: #f8fafc; border-radius: 7px; font-size: 12px; line-height: 1.6; }
+.task-panel__empty a { margin-left: 6px; color: #245dcc; }
+/* diff 自身滚动：窄屏不把整页撑出横向滚动（P0-06 验收）。 */
+.task-panel .tp-changes { max-width: 100%; overflow-x: auto; white-space: pre; }
 .task-section-empty { margin: 0; padding: 13px; color: #667085; background: #f8fafc; border-radius: 7px; font-size: 12px; }
 .task-run-head { display: flex; align-items: center; width: 100%; gap: 8px; padding: 8px 0; color: inherit; background: transparent; border: 0; cursor: pointer; text-align: left; }
 .task-run-head .task-title { flex: 1; font-size: 12px; }
@@ -1091,6 +1103,8 @@ body {
   .task-detail-section > summary { padding: 11px; }
   .task-detail-section > summary small { max-width: 220px; line-height: 1.4; }
   .task-detail-section__body { padding: 0 11px 11px; }
+  .task-panel__head { padding: 11px 11px 0; }
+  .task-panel__body { padding: 0 11px 11px; }
   .task-technical__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .task-center .task-state-grid { grid-template-columns: minmax(0, 1fr); }
   .task-center .task-head-button .task-title {
