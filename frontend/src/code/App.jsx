@@ -1,8 +1,10 @@
 // Coding 入口页（ADR 121 第一批）：默认落地页，只负责导航与发起任务。
 // 仓库、目标、最近变更三块；创建任务复用既有 POST /api/tasks——执行链路、
 // 审批、验收、worktree 全部仍由服务端既有机制决定，本页不推断「已完成」。
-import { useEffect, useState } from "preact/hooks";
-import { createTask, fetchProjects, fetchTasks } from "../tasks/api.js";
+// 第三批（P0-05）：仓库选定/路径离开输入框时预检（只读 GET /api/repos/inspect），
+// 把分支、失败原因与写权限说明提前到入口页；创建仍走同一个 POST。
+import { useEffect, useRef, useState } from "preact/hooks";
+import { createTask, fetchProjects, fetchTasks, inspectRepo } from "../tasks/api.js";
 import { doneStatusLabel } from "../tasks/status.js";
 
 const RECENT_LIMIT = 5;
@@ -34,6 +36,11 @@ export default function App() {
   const [goal, setGoal] = useState("");
   const [posting, setPosting] = useState(false);
   const [error, setError] = useState("");
+  // 预检四态：null=未检查 / checking / ok / failed。换仓库或改路径时归零，
+  // 迟到的旧结果用递增序号丢弃，避免 A 仓的检查覆盖 B 仓的现场。
+  const [check, setCheck] = useState(null);
+  const [branch, setBranch] = useState("");
+  const checkSeq = useRef(0);
 
   async function load() {
     setLoadError("");
@@ -53,12 +60,37 @@ export default function App() {
   useEffect(() => { load(); }, []);
 
   const chosen = repo === "custom" ? null : projects?.find((entry) => entry.name === repo);
+  const repoRootOf = (value = repo, customPath = repoPath) =>
+    (value === "custom"
+      ? customPath.trim()
+      : (projects || []).find((entry) => entry.name === value)?.repo_root || "");
+
+  // 预检只读：判定路径能不能作为改造目标，拿回 Git 根、缺省分支与本地分支列表。
+  // 失败不挡创建（服务端仍会拒建并给同一套理由），只把问题提前说给用户。
+  async function inspect(target) {
+    if (!target) {
+      setCheck(null);
+      return;
+    }
+    const mark = ++checkSeq.current;
+    setCheck({ status: "checking" });
+    setBranch("");
+    try {
+      const data = await inspectRepo(target);
+      if (mark !== checkSeq.current) return;
+      setCheck({ status: "ok", ...data });
+      setBranch(data.target_branch);
+    } catch (failure) {
+      if (mark !== checkSeq.current) return;
+      setCheck({ status: "failed", error: failure.message });
+    }
+  }
 
   async function start(event) {
     event.preventDefault();
     if (posting) return;
     setError("");
-    const repoRoot = repo === "custom" ? repoPath.trim() : chosen?.repo_root || "";
+    const repoRoot = repoRootOf();
     if (repo === "custom" && !repoRoot) {
       setError("请填写本机仓库的绝对路径，例如 /Users/you/project。");
       return;
@@ -71,11 +103,16 @@ export default function App() {
       setError("说说这次要交付什么，例如「给任务列表加分页」。");
       return;
     }
+    if (check?.status === "failed") {
+      setError(`仓库检查未通过：${check.error}。修正后重试。`);
+      return;
+    }
     setPosting(true);
     try {
       const { task_id: taskId } = await createTask({
         goal: goal.trim(),
         ...(repoRoot ? { repo_root: repoRoot } : {}),
+        ...(check?.status === "ok" && branch ? { target_branch: branch } : {}),
       });
       window.location.assign("/tasks?task=" + encodeURIComponent(taskId));
     } catch (failure) {
@@ -109,8 +146,13 @@ export default function App() {
             value={repo}
             disabled={posting}
             onChange={(event) => {
-              setRepo(event.currentTarget.value);
+              const value = event.currentTarget.value;
+              checkSeq.current += 1;   // 丢弃上一次预检的迟到结果
+              setRepo(value);
+              setCheck(null);
+              setBranch("");
               setError("");
+              if (value !== "custom") inspect(repoRootOf(value));
             }}
           >
             <option value="">选择本次要改的仓库</option>
@@ -131,12 +173,67 @@ export default function App() {
               value={repoPath}
               disabled={posting}
               onInput={(event) => {
+                checkSeq.current += 1;
                 setRepoPath(event.currentTarget.value);
+                setCheck(null);
+                setBranch("");
                 setError("");
               }}
+              onBlur={() => inspect(repoPath.trim())}
             />
           </label>
         ) : null}
+        <div class="code-entry__field">
+          <span>仓库检查</span>
+          {!repo ? (
+            <p class="code-entry__hint" data-testid="repo-check-empty">
+              还没选择仓库。选一个仓库或填写路径后会自动检查。
+            </p>
+          ) : check === null ? (
+            <p class="code-entry__hint" data-testid="repo-check-unchecked">
+              填好仓库路径后会自动检查；也可以直接开始任务，由服务端校验。
+            </p>
+          ) : check.status === "checking" ? (
+            <p class="code-entry__hint" role="status" data-testid="repo-check-loading">
+              正在检查仓库…
+            </p>
+          ) : check.status === "failed" ? (
+            <p class="code-entry__error" role="alert" data-testid="repo-check-failed">
+              仓库检查未通过：{check.error}
+              <button
+                class="tp-btn"
+                type="button"
+                disabled={posting}
+                onClick={() => inspect(repoRootOf())}
+              >
+                重试检查
+              </button>
+            </p>
+          ) : (
+            <div class="code-entry__check" data-testid="repo-check-ok">
+              <label class="code-entry__field">
+                <span>目标分支</span>
+                <select
+                  id="code-branch"
+                  value={branch}
+                  disabled={posting}
+                  onChange={(event) => {
+                    setBranch(event.currentTarget.value);
+                    setError("");
+                  }}
+                >
+                  {(check.branches || []).map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </select>
+              </label>
+              <p class="code-entry__hint" data-testid="repo-check-permission">
+                只读优先：先读取仓库并给出计划；写入前按现有确认规则逐项向你确认，
+                改动先进沙箱，确认后再合入目标分支。
+              </p>
+            </div>
+          )}
+        </div>
         <label class="code-entry__field">
           <span>这次要交付什么</span>
           <textarea
@@ -156,7 +253,7 @@ export default function App() {
             还没有登记仓库。先<a href="/projects">登记一个仓库</a>，或在上方「填写仓库路径…」。
           </p>
         ) : null}
-        {error ? <p class="code-entry__error" role="alert">{error}</p> : null}
+        {error ? <p class="code-entry__error" role="alert" data-testid="code-error">{error}</p> : null}
         <div class="code-entry__actions">
           <button id="code-start" class="tp-btn tp-btn-primary" type="submit" disabled={posting}>
             {posting ? "正在启动…" : "开始任务"}

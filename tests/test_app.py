@@ -6,6 +6,7 @@ S8a 起 ctx 不带 session/agent（多会话并发要求「一段对话一套 ag
 """
 
 import json
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -108,6 +109,40 @@ def test_web_project_registration_uses_task_git_root(tmp_path, wt_git_repo, monk
         "name": "legacy",
         "repo_root": str(outside_git),
     }).status_code == 201
+
+
+def test_repo_inspect_reuses_task_binding_checks(tmp_path, wt_git_repo):
+    """P0-05 第三批：入口页预检复用创建任务的绑定校验，只读返回根/分支列表。
+
+    失败原因必须与 POST /api/tasks 拒建同一套文案——用户在入口页先看到，
+    而不是建出一条跑不起来的任务再失败。预检本身不建分支、不写仓库。
+    """
+    client = _make_client()
+    subdir = wt_git_repo / "docs"
+    subdir.mkdir(exist_ok=True)
+
+    ok = client.get("/api/repos/inspect", params={"path": str(subdir)})
+    assert ok.status_code == 200
+    data = ok.json()
+    assert Path(data["repo_root"]) == wt_git_repo.resolve()
+    current = subprocess.run(
+        ["git", "-C", str(wt_git_repo), "symbolic-ref", "--short", "HEAD"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    assert data["target_branch"] == current
+    assert current in data["branches"]
+
+    subprocess.run(["git", "-C", str(wt_git_repo), "branch", "-f", "feat-inspect"], check=True)
+    again = client.get("/api/repos/inspect", params={"path": str(wt_git_repo)}).json()
+    assert "feat-inspect" in again["branches"]
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    bad = client.get("/api/repos/inspect", params={"path": str(plain)})
+    assert bad.status_code == 400 and "不是 Git 仓库" in bad.json()["detail"]
+    missing = client.get("/api/repos/inspect", params={"path": str(tmp_path / "nope")})
+    assert missing.status_code == 400 and "仓库路径不存在" in missing.json()["detail"]
+    assert client.get("/api/repos/inspect").status_code == 400
 
 
 def test_task_can_link_source_conversation_without_reusing_it():

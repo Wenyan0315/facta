@@ -10,6 +10,9 @@
 .code-entry__field textarea { width: 100%; min-height: 36px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font: inherit; color: #1f2933; }
 .code-entry__field textarea { resize: vertical; line-height: 1.5; }
 .code-entry__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+/* 仓库预检（P0-05 第三批）：分支选择与权限说明同组，失败行的重试紧跟原文。 */
+.code-entry__check { display: grid; gap: 10px; }
+.code-entry__error .tp-btn { margin-left: 8px; }
 .code-entry__hint { margin: 0; color: #667085; font-size: 13px; line-height: 1.6; }
 .code-entry__error { margin: 0; color: #a4232b; font-size: 13px; }
 .code-entry__feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: #a4232b; font-size: 13px; }
