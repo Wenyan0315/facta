@@ -78,6 +78,43 @@ def test_register_rejects_bad_inputs(tmp_path):
         manifest.register("q", str(repo))   # 仓唯一
 
 
+def test_remove_registration_keeps_learned_dir_and_is_reversible(tmp_path):
+    """PROD-12：只在路径不存在时可移除登记；只删条目，不删记忆桶，可重新登记恢复。"""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    manifest = ProjectsManifest()
+    entry = manifest.register("alpha", str(repo))
+    learned = Path(entry["learned_path"])
+    for cat in CATEGORIES:
+        (learned / f"{cat}.md").write_text(f"2026-12-01 [{cat}] 旧记忆\n", encoding="utf-8")
+
+    # 路径还在：拒绝（路径还在时「移除登记」等于误删入口）
+    with pytest.raises(ValueError, match="路径仍存在"):
+        manifest.remove("alpha")
+    with pytest.raises(ValueError, match="未登记"):
+        manifest.remove("nope")
+    assert manifest.get("alpha") is not None
+
+    repo.rmdir()
+    removed = manifest.remove("alpha")
+    assert removed["name"] == "alpha"
+    assert manifest.get("alpha") is None
+    assert ProjectsManifest().list() == []          # 真落盘：新实例读不到条目
+    # 一个字节都不删：记忆桶仍在，内容原样
+    for cat in CATEGORIES:
+        assert (learned / f"{cat}.md").read_text(encoding="utf-8") == f"2026-12-01 [{cat}] 旧记忆\n"
+    # 归属回落到「外部未登记仓」——不新造第三种状态
+    assert resolve_learned_dir(repo) is None
+
+    # 路径恢复后同名同路径重新登记：learned_path 不变，旧记忆继续可读
+    repo.mkdir()
+    again = manifest.register("alpha", str(repo))
+    assert again["learned_path"] == entry["learned_path"]
+    assert resolve_learned_dir(repo) == learned
+    for cat in CATEGORIES:
+        assert (learned / f"{cat}.md").is_file()
+
+
 def test_update_switch_mode_and_migrate_copies_without_deleting(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()

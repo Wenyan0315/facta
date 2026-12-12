@@ -1482,6 +1482,48 @@ def test_project_endpoint_error_branches(tmp_path, monkeypatch):
     assert client.put("/api/projects/p", json={"memory_mode": "bogus"}).status_code == 400
 
 
+def test_project_remove_registration_endpoint(tmp_path, monkeypatch):
+    """PROD-12：DELETE 只删登记不删数据；repo_exists 现算；路径还在 409、未登记 404。"""
+    monkeypatch.setattr("facta.projects.PROJECTS_DIR", tmp_path / "projects")
+    client = _make_client()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    created = client.post("/api/projects", json={"name": "ghost", "repo_root": str(repo)})
+    assert created.status_code == 201
+    project = created.json()["project"]
+    assert project["repo_exists"] is True
+    learned = Path(project["learned_path"])
+    (learned / "preferences.md").write_text("旧记忆\n", encoding="utf-8")
+
+    listed = client.get("/api/projects").json()["projects"]
+    assert [p["name"] for p in listed] == ["ghost"]
+    assert listed[0]["repo_exists"] is True
+
+    # 路径还在：拒绝移除（那种情况该做的是修正/迁移），条目保留
+    refused = client.delete("/api/projects/ghost")
+    assert refused.status_code == 409
+    assert "项目路径仍存在" in refused.json()["detail"]
+    assert client.get("/api/projects").json()["projects"][0]["name"] == "ghost"
+
+    repo.rmdir()
+    assert client.get("/api/projects").json()["projects"][0]["repo_exists"] is False
+    removed = client.delete("/api/projects/ghost")
+    assert removed.status_code == 200
+    assert removed.json()["removed"]["name"] == "ghost"
+    assert client.get("/api/projects").json()["projects"] == []
+    # 只删登记：记忆桶文件仍在
+    assert (learned / "preferences.md").read_text(encoding="utf-8") == "旧记忆\n"
+
+    assert client.delete("/api/projects/ghost").status_code == 404
+
+    # 路径恢复后同名同路径重新登记：learned_path 不变、旧记忆继续可读
+    repo.mkdir()
+    again = client.post("/api/projects", json={"name": "ghost", "repo_root": str(repo)})
+    assert again.status_code == 201
+    assert again.json()["project"]["learned_path"] == project["learned_path"]
+    assert (learned / "preferences.md").read_text(encoding="utf-8") == "旧记忆\n"
+
+
 def test_cancel_blocked_task_terminates_immediately():
     """挂起态取消就地落终态，不悬着等 worker。"""
     from facta.orchestrator.task import TASK_BLOCKED, TaskStore

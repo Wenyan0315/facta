@@ -3937,9 +3937,20 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     manifest = ProjectsManifest()
     project_lock = threading.Lock()
 
+    def _project_view(entry: dict) -> dict:
+        """项目条目视图：原样 + repo_exists（现算，不落盘）。
+
+        PROD-12：「移除登记」只在路径不存在时开放，前端据此决定是否给入口；
+        列表与写接口共用同一视图，避免形状漂移（POST/PUT 回包也带该字段）。
+        """
+        return {
+            **entry,
+            "repo_exists": Path(entry.get("repo_root", "")).expanduser().is_dir(),
+        }
+
     @app.get("/api/projects")
     def list_projects():
-        return {"projects": manifest.list()}
+        return {"projects": [_project_view(entry) for entry in manifest.list()]}
 
     @app.post("/api/projects", status_code=201)
     def create_project(body: CreateProjectRequest):
@@ -3959,7 +3970,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
                 entry = manifest.register(body.name, project_root, body.memory_mode, body.confirm_repo_write)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
-        return {"project": entry}
+        return {"project": _project_view(entry)}
 
     @app.put("/api/projects/{name}")
     def update_project(name: str, body: UpdateProjectRequest):
@@ -3973,7 +3984,23 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
                 )
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
-        return {"project": entry}
+        return {"project": _project_view(entry)}
+
+    @app.delete("/api/projects/{name}")
+    def remove_project(name: str):
+        """移除失效项目的登记（PROD-12）：只删 projects.json 条目，不删数据。
+
+        路径仍存在的项目拒绝（409）——那种情况该做的是修正或迁移，不是移除；
+        未登记 404。记忆桶/任务/对话一概不动，路径恢复后重新登记即可继续用。
+        """
+        with project_lock:
+            if manifest.get(name) is None:
+                raise HTTPException(404, f"项目未登记：{name}")
+            try:
+                entry = manifest.remove(name)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+        return {"removed": _project_view(entry)}
 
     # MCP 配置面板页面（FW 第五入口，106）：与四入口同款伺服
     @app.get("/mcp")
