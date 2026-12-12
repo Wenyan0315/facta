@@ -1,7 +1,7 @@
 # 验收：V2 新任务自动派生证据要求（R3 补齐）
 
-- 日期：2026-12-12 ｜ 环境：macOS + Chromium（Playwright）｜ commit：见 PR
-- 关联 PRD：[prd-r3-auto-evidence.md](prd-r3-auto-evidence.md) ｜ 关联 PR：待回填
+- 日期：2026-12-12 ｜ 环境：macOS + Chromium（Playwright）｜ commit：43fc346（PR #219）
+- 关联 PRD：[prd-r3-auto-evidence.md](prd-r3-auto-evidence.md) ｜ 关联 PR：https://github.com/Wenyan0315/facta/pull/219
 
 ## 1. 浏览器验收
 
@@ -30,14 +30,15 @@
 
 - [x] 单测 / 集成：`pytest -q tests/test_acceptance_verifier.py tests/test_task.py tests/test_authorization.py`
       → 67 passed
-- [x] 非浏览器全量：`pytest -q --ignore=tests/test_browser.py` → 见 CI 读数（本机环境有 2 类
-      与本次改动无关的既有失败：E1 依赖仓库 `.venv` 的 pytest 白名单路径；MCP HTTP 用例
-      需要外网/远端服务，本机 502。两者在 `origin/main` 同环境同样失败）
+- [x] 非浏览器全量：CI test jobs 通过（本机同树 1513 passed；另有 2 类与本次改动无关的
+      既有环境失败：E1 依赖仓库 `.venv` 的 pytest 白名单路径；MCP HTTP 用例需要外网/
+      远端服务，本机 502。两者在 `origin/main` 同环境同样失败）
 - [x] 浏览器全量：79 passed
 - [x] 静态检查：`ruff check src tests` → All checks passed；`mypy src/facta` → Success
-- [x] CI：待回填（PR 创建后跟到终态）
+- [x] CI：**全部通过**（run [48947466717](https://github.com/Wenyan0315/facta/actions/runs/48947466717)）：
+      test ubuntu-22.04 py3.11 / py3.12、macOS py3.12、agent、vscode、PR 描述三件套
 
 ## 4. 结论
 
 - 通过 / 不通过：**功能与自动化验收通过；十分钟首条任务人工验收未验收（无受试者）**
-- 未验收项及原因：真人十分钟首条任务冒烟（需至少 1 名未读过文档的受试者）；CI 终态待回填。
+- 未验收项及原因：真人十分钟首条任务冒烟（需至少 1 名未读过文档的受试者）。
