@@ -2889,6 +2889,98 @@ def test_skills_bad_zip_error_is_actionable(server, browser):
     page.close()
 
 
+def test_skills_sh_link_candidates_and_zero_match_are_actionable(server, browser):
+    """外评 §17.2 L637 的界面四态：候选可选、零匹配给下一步。
+
+    链接解析与固定提交检索属于服务端行为，由 `tests/test_skill_install.py` 的
+    夹具 + `/api/skills/preview` 用例覆盖；这里只验技能页拿到候选/错误后的呈现，
+    因此用路由挡板喂固定响应，不让浏览器测试依赖外网。
+    """
+    candidates = {
+        "candidates": [
+            {"path": "one/skill-a", "name": "skill-a", "description": "一"},
+            {"path": "two/skill-a", "name": "skill-a", "description": "二"},
+        ],
+        "source": {"kind": "github", "repo": "acme/skills", "commit": "f" * 40, "path": ""},
+    }
+    preview = {
+        "preview_id": "sha256:test", "content_digest": "sha256:test", "version": "testtesttest",
+        "name": "skill-a", "description": "检查发布说明。", "files": [], "resources": [],
+        "dependencies": [], "permissions": ["目标项目只读（read_file / search_code / list_dir）"],
+        "requested_tools": [], "compatible": True, "compatibility_reason": "",
+        "skill_md": "---\nname: skill-a\n---\n正文\n",
+        "source": {"kind": "github", "label": "GitHub · acme/skills/one/skill-a"},
+    }
+
+    state = {"zero": False}
+
+    def handler(route):
+        if state["zero"]:
+            route.fulfill(status=400, content_type="application/json", body=json.dumps({
+                "detail": (
+                    "在 acme/skills 的当前提交里没有找到「skill-a」技能目录。"
+                    "请粘贴具体技能目录的 GitHub 链接（…/tree/<分支>/<目录>），"
+                    "或换成包含该目录的仓库链接。"
+                )
+            }, ensure_ascii=False))
+        elif '"path"' in (route.request.post_data or ""):
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(preview, ensure_ascii=False))
+        else:
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps(candidates, ensure_ascii=False))
+
+    page = browser.new_page()
+    page.route("**/api/skills/preview", handler)
+    page.goto(f"{server}/skills")
+    page.fill("#skill-link", "https://skills.sh/acme/skills/skill-a")
+    page.click("#skill-preview-link")
+    group = page.locator(".skill-candidates")
+    group.wait_for()
+    assert group.locator("input[type=radio]").count() == 2
+    page.locator('.skill-candidates input[value="two/skill-a"]').check()
+    page.get_by_role("button", name="预览所选目录").click()
+    modal = page.locator("#skill-preview")
+    modal.wait_for()
+    assert "skill-a" in modal.inner_text()
+
+    # 零匹配：后端 400 的可行动原文必须出现在页面上，且不弹预览。
+    modal.get_by_role("button", name="关闭").click()
+    state["zero"] = True
+    page.click("#skill-preview-link")
+    error = page.locator(".skill-error")
+    error.wait_for()
+    text = error.inner_text()
+    assert "没有找到「skill-a」技能目录" in text and "GitHub 链接" in text
+    assert page.locator("#skill-preview").count() == 0
+    page.close()
+
+
+def test_skills_zip_with_folded_yaml_description_previews(server, browser):
+    """外评 §17.2 L638：合法 YAML 折叠标量 `>` 的 description 要能上传预览。"""
+    payload = (
+        "---\nname: demo-skill\ndescription: >\n  检查发布说明\n  是否与代码一致。\n---\n"
+        "你是演示技能。\n"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("demo-skill/SKILL.md", payload)
+
+    page = browser.new_page()
+    page.goto(f"{server}/skills")
+    page.get_by_text("上传 ZIP").wait_for()
+    page.locator("#skill-upload").set_input_files({
+        "name": "demo-skill.zip",
+        "mimeType": "application/zip",
+        "buffer": buf.getvalue(),
+    })
+    modal = page.locator("#skill-preview")
+    modal.wait_for()
+    assert "检查发布说明 是否与代码一致。" in modal.inner_text()
+    assert page.locator(".skill-error").count() == 0
+    page.close()
+
+
 def test_skills_incompatible_preview_is_blocked_with_way_out(server, browser):
     """阻塞态：不兼容技能要说明原因，并保留「仅安装，先停用」的出路。"""
     payload = (

@@ -60,6 +60,36 @@ def test_frontmatter_lists_and_brackets(tmp_path):
     assert "dep-a" in parsed.compatibility_reason
 
 
+def test_frontmatter_block_scalars(tmp_path):
+    """外评 §17.2 L638：合法的 YAML 块标量不能被判成「行无法解析」。"""
+    folded = _write_skill(
+        tmp_path / "folded",
+        "---\nname: demo-skill\ndescription: >\n  检查发布说明是否与代码一致，\n  # 这一行是正文不是注释\n  并给出可复核的清单。\n---\n\n正文\n",
+    ).parent
+    assert (
+        parse_skill_dir(folded).description
+        == "检查发布说明是否与代码一致， # 这一行是正文不是注释 并给出可复核的清单。"
+    )
+
+    literal = _write_skill(
+        tmp_path / "literal",
+        "---\nname: demo-skill\ndescription: |\n  第一行\n  第二行\n---\n\n正文\n",
+    ).parent
+    assert parse_skill_dir(literal).description == "第一行\n第二行"
+
+    chomped = _write_skill(
+        tmp_path / "chomped",
+        "---\nname: demo-skill\ndescription: >-\n  折叠后不留尾换行\n\n  第二段\n---\n\n正文\n",
+    ).parent
+    assert parse_skill_dir(chomped).description == "折叠后不留尾换行\n第二段"
+
+
+def test_frontmatter_block_scalar_empty_is_missing_description(tmp_path):
+    root = _write_skill(tmp_path / "empty-block", "---\nname: demo-skill\ndescription: >\n---\n正文\n").parent
+    with pytest.raises(InstallError, match="缺少 description"):
+        parse_skill_dir(root)
+
+
 def test_as_list_direct():
     assert si._as_list(None) == []
     assert si._as_list("") == []
@@ -171,7 +201,9 @@ def test_parse_remote_url_errors(url, needle):
 def test_parse_remote_url_shapes():
     assert parse_remote_url("https://github.com/o/r").path == ""
     assert parse_remote_url("https://github.com/o/r/tree/main/skills/foo").path == "skills/foo"
-    assert parse_remote_url("https://skills.sh/o/r/skills/foo").path == "skills/foo"
+    # skills.sh 的第 3 段起是技能在仓库里的位置，不是 tar 前缀：解包后按它检索目录。
+    sh = parse_remote_url("https://skills.sh/o/r/skills/foo")
+    assert (sh.path, sh.search) == ("", "skills/foo")
 
 
 class _FakeResp:

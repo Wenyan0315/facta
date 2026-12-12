@@ -266,44 +266,99 @@ def _unquote(value: str) -> str:
     return value
 
 
+_BLOCK_STYLES = (">", "|", ">-", "|-", ">+", "|+")
+
+
+def _block_scalar(lines: list[str], style: str) -> str:
+    """YAML 块标量：`>` 折叠（单换行变空格、空行变换行），`|` 保留换行。"""
+    indent = min(len(raw) - len(raw.lstrip()) for raw in lines if raw.strip())
+    body = [raw[indent:] if raw.strip() else "" for raw in lines]
+    if style.startswith(">"):
+        folded: list[str] = []
+        for line in body:
+            if line.strip():
+                if folded and folded[-1] not in ("", "\n"):
+                    folded.append(" ")
+                folded.append(line.strip())
+            else:
+                folded.append("\n")
+        text = "".join(folded)
+    else:
+        text = "\n".join(body)
+    return text if style.endswith("+") else text.rstrip("\n")
+
+
+def _frontmatter_end(lines: list[str]) -> int:
+    for index in range(1, len(lines)):
+        if lines[index].strip() == "---":
+            return index
+    raise InstallError("SKILL.md 的 YAML frontmatter 未闭合（缺少结束 ---）")
+
+
+def _append_list_item(meta: dict[str, Any], key: str, raw: str) -> None:
+    item = raw.strip()
+    if item.startswith("-"):
+        item = item[1:].strip()
+    if not item:
+        return
+    existing = meta.get(key)
+    if not isinstance(existing, list):
+        existing = []
+    existing.append(item)
+    meta[key] = existing
+
+
+def _apply_pair(
+    raw: str, meta: dict[str, Any], blocks: dict[str, tuple[str, list[str]]]
+) -> str | None:
+    """`key: value` 行 → 写入 meta/blocks 并返回新的 current_key。"""
+    if ":" not in raw:
+        raise InstallError(f"SKILL.md frontmatter 行无法解析：{raw!r}")
+    key, value = raw.split(":", 1)
+    key, value = key.strip(), value.strip()
+    if not key:
+        raise InstallError(f"SKILL.md frontmatter 键为空：{raw!r}")
+    if value in _BLOCK_STYLES:
+        meta[key] = ""
+        blocks[key] = (value, [])
+        return key
+    if value:
+        meta[key] = _unquote(value)
+        return None
+    meta[key] = []
+    return key
+
+
+def _collect_frontmatter(lines: list[str]) -> tuple[dict[str, Any], dict[str, tuple[str, list[str]]]]:
+    meta: dict[str, Any] = {}
+    blocks: dict[str, tuple[str, list[str]]] = {}
+    current_key: str | None = None
+    for raw in lines:
+        if current_key in blocks and raw[:1] in (" ", "\t"):
+            blocks[current_key][1].append(raw)
+            continue
+        if not raw.strip():
+            if current_key in blocks:
+                blocks[current_key][1].append("")
+            continue
+        if raw.lstrip().startswith("#"):
+            continue
+        if raw.startswith(("  ", "\t")) and current_key is not None:
+            _append_list_item(meta, current_key, raw)
+            continue
+        current_key = _apply_pair(raw, meta, blocks)
+    return meta, blocks
+
+
 def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """最小 YAML frontmatter 解析（只服务 SKILL.md 的已知键，不引新依赖）。"""
     lines = text.splitlines()
     if not lines or lines[0].strip() != "---":
         raise InstallError("SKILL.md 缺少 YAML frontmatter（首行应为 ---）")
-    try:
-        end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
-    except StopIteration:
-        raise InstallError("SKILL.md 的 YAML frontmatter 未闭合（缺少结束 ---）") from None
-
-    meta: dict[str, Any] = {}
-    current_key: str | None = None
-    for raw in lines[1:end]:
-        if not raw.strip() or raw.lstrip().startswith("#"):
-            continue
-        if raw.startswith(("  ", "\t")) and current_key is not None:
-            item = raw.strip()
-            if item.startswith("-"):
-                item = item[1:].strip()
-            if item:
-                existing = meta.get(current_key)
-                if not isinstance(existing, list):
-                    existing = []
-                existing.append(item)
-                meta[current_key] = existing
-            continue
-        if ":" not in raw:
-            raise InstallError(f"SKILL.md frontmatter 行无法解析：{raw!r}")
-        key, value = raw.split(":", 1)
-        key, value = key.strip(), value.strip()
-        if not key:
-            raise InstallError(f"SKILL.md frontmatter 键为空：{raw!r}")
-        if value:
-            meta[key] = _unquote(value)
-            current_key = None
-        else:
-            meta[key] = []
-            current_key = key
+    end = _frontmatter_end(lines)
+    meta, blocks = _collect_frontmatter(lines[1:end])
+    for key, (style, block_lines) in blocks.items():
+        meta[key] = _block_scalar(block_lines, style) if block_lines else ""
     return meta, "\n".join(lines[end + 1:]).strip()
 
 
@@ -517,6 +572,7 @@ class RemoteSkill:
     repo: str
     path: str
     ref: str
+    search: str = ""   # skills.sh 条目：要在固定提交内按目录名检索的技能路径
 
 
 def parse_remote_url(url: str) -> RemoteSkill:
@@ -554,8 +610,37 @@ def parse_remote_url(url: str) -> RemoteSkill:
     if any(part in ("..", ".") for part in parts):
         raise InstallError("skills.sh 链接包含不合法路径")
     owner, repo = parts[0], parts[1]
-    path = "/".join(parts[2:])
-    return RemoteSkill(repo=f"{owner}/{repo}", path=path, ref="HEAD")
+    # 第 3 段起是技能在该仓库里的位置（常见 skills/<name>），不是仓库根目录：
+    # 解包后按它检索目录，不能直接当 tar 前缀。
+    return RemoteSkill(repo=f"{owner}/{repo}", path="", ref="HEAD", search="/".join(parts[2:]))
+
+
+def _match_search(candidates: list[dict[str, str]], wanted: str) -> list[dict[str, str]]:
+    """skills.sh 条目 → 仓库内候选目录：先按完整路径，再按末段目录名匹配。"""
+    wanted = wanted.strip("/")
+    exact = [item for item in candidates if item["path"].strip("/") == wanted]
+    if exact:
+        return exact
+    name = wanted.rsplit("/", maxsplit=1)[-1]
+    return [item for item in candidates if item["path"].rsplit("/", maxsplit=1)[-1] == name]
+
+
+def _missing_skill_error(repo: str, wanted: str) -> InstallError:
+    name = wanted.rsplit("/", maxsplit=1)[-1]
+    return InstallError(
+        f"在 {repo} 的当前提交里没有找到「{name}」技能目录。"
+        "请粘贴具体技能目录的 GitHub 链接（…/tree/<分支>/<目录>），"
+        "或换成包含该目录的仓库链接。"
+    )
+
+
+def _select_search_candidates(
+    candidates: list[dict[str, str]], wanted: str, repo: str
+) -> list[dict[str, str]]:
+    matches = _match_search(candidates, wanted)
+    if not matches:
+        raise _missing_skill_error(repo, wanted)
+    return matches
 
 
 def _http_get(url: str, *, limit: int = MAX_REMOTE_BYTES) -> bytes:
@@ -756,6 +841,8 @@ class SkillInstallStore:
                     {**item, "path": "/".join(p for p in (prefix, item["path"]) if p)}
                     for item in candidates
                 ]
+            if remote.search:
+                candidates = _select_search_candidates(candidates, remote.search, remote.repo)
             if len(candidates) > 1:
                 return {
                     "candidates": candidates,
@@ -767,13 +854,18 @@ class SkillInstallStore:
                         "label": f"GitHub · {remote.repo}",
                     },
                 }
-            parsed = parse_skill_dir(stage)
+            if candidates:
+                resolved = candidates[0]["path"]
+                target = stage / resolved
+            else:
+                resolved, target = remote.path, stage
+            parsed = parse_skill_dir(target)
             source = {
                 "kind": "github",
                 "repo": remote.repo,
                 "commit": commit,
-                "path": remote.path,
-                "label": f"GitHub · {remote.repo}" + (f"/{remote.path}" if remote.path else ""),
+                "path": resolved,
+                "label": f"GitHub · {remote.repo}" + (f"/{resolved}" if resolved else ""),
             }
             return self._register_preview(parsed, source, parsed.root, stage)
         except Exception:
