@@ -1,8 +1,10 @@
 // The legacy chat shell and Preact pages share ordinary same-origin links.
+// ADR 121：Coding 入口是默认场景（第一条），对话壳平移到 /chat，其余入口不动。
 const mainLinks = [
+  ["code", "/", "代码交付"],
   ["tasks", "/tasks", "任务"],
+  ["chat", "/chat", "对话"],
   ["skills", "/skills", "技能"],
-  ["chat", "/", "对话"],
   ["projects", "/projects", "项目"],
 ];
 
@@ -29,7 +31,7 @@ class FactaNavigation extends HTMLElement {
     this.innerHTML = `
       <a class="facta-nav__brand" href="/"><span aria-hidden="true">F</span> Facta</a>
       <nav class="facta-nav__links" aria-label="Facta 主导航">
-        <a class="facta-nav__delegate" data-facta-delegate href="/?compose=task">＋ 委派任务</a>
+        <a class="facta-nav__delegate" data-facta-delegate href="/">＋ 委派任务</a>
         ${mainLinks.map(link).join("")}
         ${group("知识", knowledgeLinks)}
         ${group("设置", [["mcp", "/mcp", "工具连接"]])}

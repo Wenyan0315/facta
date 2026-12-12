@@ -48,6 +48,8 @@ export const fetchProjects = async () => (await get("/api/projects")).projects;
 export const fetchSkillCatalog = () => get("/api/skills/catalog");
 
 // ---- 写 ----
+// ADR 121：Coding 入口页发起任务复用这一个既有端点，不新增执行路径。
+export const createTask = (body) => post("/api/tasks", body);
 export const cancelTask = (taskId) => post(`/api/tasks/${taskId}/cancel`);
 // 归档（PRD prd-task-archive.md）：只对已结束任务开放，幂等；归档不是关闭，
 // 恢复只清 archived_at，任务按原状态回到「已结束」。

@@ -3901,6 +3901,21 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             "stats": ctx.graph.overview(),
         }
 
+    # ADR 121 第一批：默认场景落到 Coding 入口（导航层）。对话壳内容/JS/API 一律
+    # 不动，只把 URL 平移到 /chat；入口页创建任务复用 POST /api/tasks，不新增执行链路。
+    # 演示模式例外：`facta demo` 的演示工作区不是 Git 仓库，默认仍落对话页。
+    @app.get("/")
+    def code_entry_page():
+        demo = os.environ.get("FACTA_DEMO") == "1"
+        page = static_dir / ("index.html" if demo else "fw/code.html")
+        return FileResponse(page, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/chat")
+    def chat_shell():
+        return FileResponse(
+            static_dir / "index.html", headers={"Cache-Control": "no-cache"}
+        )
+
     # 任务视图（S2 双视图的另一半）：FW 站 v2（Preact，021 裁定）——
     # 源码 frontend/，构建产物 static/fw/（进 git）；v1 vanilla 版已删（git 史可查）
     @app.get("/tasks")

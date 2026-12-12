@@ -166,6 +166,8 @@ def test_main_exports_isolated_env(tmp_path: Path, monkeypatch) -> None:
     assert Path(env["FACTA_USER_MEMORY"]) == data_dir / "user.md"
     assert Path(env["MCP_SERVERS"]) == data_dir / "mcp_servers.json"
     assert Path(env["FACTA_AGENT_WORKSPACE"]) == data_dir
+    # ADR 121：演示模式默认入口仍是对话页（演示工作区不是 Git 仓库）
+    assert env["FACTA_DEMO"] == "1"
     assert (data_dir / "mcp_servers.json").is_file()
     # ER-06：搜索/路由凭据先置空，子进程 load_dotenv 不会把它们从仓库 .env 补回来
     for key in demo.ISOLATED_ENV_KEYS:

@@ -81,7 +81,7 @@ export default function ProjectsPanel({ projects, onChanged }) {
           </div>
           <div class="muted tp-project-path">记忆：{p.learned_path}</div>
           <div class="tp-actions">
-            <a class="tp-btn" href={`/?${new URLSearchParams({ compose: "task", project: p.name })}`}>委派任务</a>
+            <a class="tp-btn" href={`/chat?${new URLSearchParams({ compose: "task", project: p.name })}`}>委派任务</a>
             <a class="tp-btn" href={`/tasks?${new URLSearchParams({ project: p.name })}`}>查看任务</a>
           </div>
 

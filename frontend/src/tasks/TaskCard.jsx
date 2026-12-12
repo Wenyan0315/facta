@@ -425,10 +425,10 @@ export default function TaskCard({
       <div class="task-actions-main">
         {!detail ? <a class="tp-btn tp-btn-primary" href={taskHref}>{primaryLabel}</a> : null}
         {detail && task.session_id ? (
-          <a class="tp-btn" href={`/?${new URLSearchParams({ session: task.session_id, task: task.task_id })}`}>查看执行对话</a>
+          <a class="tp-btn" href={`/chat?${new URLSearchParams({ session: task.session_id, task: task.task_id })}`}>查看执行对话</a>
         ) : null}
         {detail && task.source_session_id && task.source_session_id !== task.session_id ? (
-          <a class="tp-btn" href={`/?session=${encodeURIComponent(task.source_session_id)}`}>查看原对话</a>
+          <a class="tp-btn" href={`/chat?session=${encodeURIComponent(task.source_session_id)}`}>查看原对话</a>
         ) : null}
         {TERMINAL.includes(task.status) ? (
           task.archived_at ? (
