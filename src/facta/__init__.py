@@ -9,4 +9,4 @@
 chromadb 等重依赖会让打包与 `/api/status` 变慢甚至因缺可选依赖而失败。
 """
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"

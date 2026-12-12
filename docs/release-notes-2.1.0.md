@@ -1,14 +1,17 @@
-# Facta 2.1.0 发布说明（草案，未发布）
+# Facta 2.1.0 发布说明
 
-- 状态：**发布准备稿**。版本号、git tag、GitHub Release 均**未执行**（本轮明确不发版、不打 tag、不发布）。
-- 日期：2026-12-06
-- 基线：`main @ 46c4b39`（本轮 #152–#158）；上一版 `v2.0.0`。
+- 状态：**正式发布**。版本号 `2.1.0`；附注 tag `v2.1.0` 与 GitHub Release 随本文件一并发布。
+- 日期：2026-12-12
+- 基线：`main @ 3d6f808`（#74–#217；技能安装 P0 集中在 #152–#158）；上一版 `v2.0.0`。
 - 发布载体：按 [ADR 118 §6](decisions/118-m4-host-and-release.md) 的现有流程，Release notes 即变更历史真值源，
-  不新建 `CHANGELOG.md`。本文件是发布时粘贴到 GitHub Release 的正文草案。
+  不新建 `CHANGELOG.md`。本文件即 GitHub Release 正文。
 
 ## 1. 本版变化
 
-### 1.1 用户可见
+本版从 `v2.0.0` 之后累计合入 #74–#217。用户最能感知的是**第三方技能安装与只读运行边界**，
+以及任务中心的归档、搜索、分页与四态补齐；内部同步收紧了可靠性、性能与发布流程。
+
+### 1.1 用户可见：技能安装
 
 | 变化 | 用户看到什么 | 证据 |
 |---|---|---|
@@ -19,16 +22,43 @@
 | demo 首条任务引导 | demo 空状态不再写死可能不存在的模板名，改为从运行时技能目录取只读技能（`demo-guide` 优先）；默认工作区显示实际路径，未绑定项目时按授权档给出写明「可写」或「只读」的警示 | `frontend/src/tasks/App.jsx` 的空状态推荐；`frontend/src/tasks/TaskCard.jsx` 的工作区展示；`tests/test_browser.py::test_task_empty_state_suggestion_uses_runtime_skill`、`::test_default_workspace_note_readonly_has_no_write_warning`、`::test_default_workspace_note_write_task_warns` |
 | 检索降级徽章 | 聊天页侧栏环境徽章消费 `/api/status` 的 `rag_mode`/`rag_reason`：语义检索显示「检索 语义」，真降级显示「检索 词袋（降级）」并用 `title` 给出原因、高亮告警；教学 provider（mock/echo）不冒充异常 | `src/facta/server/static/app.js`、`style.css`；`tests/test_browser.py::test_env_badge_shows_rag_degradation` |
 
-### 1.2 开发者 / 内部质量
+### 1.2 用户可见：任务中心与页面体验
+
+| 变化 | 用户看到什么 | 证据 |
+|---|---|---|
+| 归档与历史整理 | 任务卡可归档/恢复，支持「已归档」筛选；待办优先分组、历史默认折叠 5 条，可原地展开/收起并把状态写进 URL；筛选、搜索、归档、分页可叠加 | PR #194、#196、#200、#202、#212；`tests/test_task.py` 与任务中心浏览器用例 |
+| 搜索与分页 | 任务中心可按标题、目标、仓库路径搜索，并与筛选叠加；列表每页 20 条，筛选计数保持原语义 | PR #186、#188 |
+| 摘要与链接 | 任务摘要按 Markdown 渲染并清洗危险 HTML；摘要外链在新标签页打开，同时保留站内导航 | PR #190、#201 |
+| 页面四态补齐 | 记忆、工具连接、项目/工作区、技能安装页补齐空态、加载态、可行动失败与磁盘阻塞提示；写仓前需确认 | PR #166、#169、#170、#171 |
+| 演示模式标识与脚本化 demo | 导航栏持续展示 mock 标识；demo 提供「介绍项目 / 模拟修改预览 / 自行输入」三种脚本化演示，不调用真实模型 | PR #178、#183 |
+| 移动端与可读性 | 非任务页在移动端压缩侧栏，首屏让给对话与输入；桌面委派页把表单抬为页面主体；辅助文字不小于 11px 并统一为 `#667085` | PR #191、#193、#195、#197、#199 |
+
+### 1.3 可靠性与性能
 
 | 变化 | 说明 | 证据 |
 |---|---|---|
-| PR 描述闸门 | 新增 `pr-gate` workflow：PR 描述必须含「改了什么 / 为什么改 / 怎么验 / 坏了怎么回滚」四问与 PD/UED/架构师/开发/测试/PMO 六行视角自检，并给出 PRD 引用（纯内部/CI 写「不适用（理由）」） | `scripts/check_pr_body.py`、`.github/workflows/pr-gate.yml`、`tests/test_pr_body_gate.py`（11 passed） |
-| 覆盖率 | 报告口径总覆盖率从基线 89% 抬到 **92.96%**（10103 条语句 / 711 未覆盖；`server/app.py` 1913 条 / 162 未覆盖，91.53%）；PR #158 先到 92.43%，PR #161 再补路由/SSE/长任务边界；只加测试，不改生产代码 | PR #158、#161；`coverage run --source=src/facta -m pytest -q` |
+| 任务状态语义 | `done` 不再等同「已完成」，只读任务不计执行结束；无契约任务不再写入 `legacy_unverified`，避免新任务被标成存量 | PR #179、#181 |
+| 审批与恢复 | 审批摘要改为四问先行、原始 JSON 折叠；审批持久化与 `gen:seq` 游标、断线重放语义补齐 | PR #80、#182 |
+| 长任务与子任务 | Run 明细落盘可回放、任务级 SSE；Durable Subtask 持久化、启动 Reconcile、单任务 resume/retry 与子 agent fan-out 聚合 | PR #75、#78、#85–#88 |
+| 预算与工作区 | 逐笔归因、成本三分类、调用前预算熔断；任务工作区绑定、产物保留与安全合入，沙箱默认隔离、显式合并 | PR #77、#79、#81 |
+| 冷启动与 MCP | 冷启动逐段计时，入口重依赖延迟到子命令之后；MCP stdio 启动改用握手探活，去掉固定 100ms 沉降 | PR #172、#175、#177 |
+| 任务徽章一致性 | SSE 游标守卫，慢半拍的列表刷新不再把旧徽章写回 | PR #168 |
+| 可靠性巡检 | 多批次巡检修复原子写、锁与竞态、会话容错、MCP 畸形响应、工具预算/取消、任务收尾与事件归属等问题 | PR #103–#145 |
+
+### 1.4 开发者 / 内部质量
+
+| 变化 | 说明 | 证据 |
+|---|---|---|
+| PR 描述闸门 | `pr-gate` workflow 要求 PR 描述含「改了什么 / 为什么改 / 怎么验 / 坏了怎么回滚」四问与 PD/UED/架构师/开发/测试/PMO 六行视角自检，并给出 PRD 引用 | `scripts/check_pr_body.py`、`.github/workflows/pr-gate.yml`、`tests/test_pr_body_gate.py` |
+| 覆盖率门禁 | 行覆盖率从 89% 基线抬到本版的 **93%**（10227 条语句 / 704 未覆盖；`server/app.py` 1962 / 151 未覆盖，92%），并在 CI 设置 ≥92% 门禁 | PR #158、#161、#187；`coverage run --source=src/facta -m pytest -q` |
+| 浏览器与数据卫生 | 浏览器冒烟 CI 必跑，失败落截图与 trace；隔离运行态落盘，CI 比对 `data/` 与 worktree 基线 | PR #143、#165 |
+| CI 矩阵与触发 | Ubuntu 22.04 py3.11/py3.12 + macOS py3.12 + vscode；push 触发收窄到 main，消除同 commit 双跑 | PR #144、#184 |
+| 分发与发布 | wheel 分发与干净安装、`doctor` 与一键启动；本版新增 `scripts/release.sh`：版本一致性 → 测试与 lint → 构建 wheel 与 vsix → 生成 notes 副本 → 打印 `git tag` / `gh release`，真发版 fail-closed 并要求人工确认 | PR #137、#139、#173；`tests/test_release_check.py` |
+| 文档与贡献 | 上手/配置/排障文档、命令与路径钉子测试、`CONTRIBUTING.md`、最小可安装技能包示例 | PR #137、#163、#174、#192 |
 
 ## 2. 升级与快速开始
 
-从 wheel 安装（发布后）：
+从 wheel 安装：
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
@@ -62,23 +92,22 @@ python -m facta demo
 
 ## 4. 发布前检查单
 
-状态口径：**有证据**＝本轮命令或运行读数；**未验证**＝本轮没有执行，发布前必须补；
-**本轮不做**＝按用户要求不发版。
+状态口径：**有证据**＝本轮命令或运行读数；**未验证**＝本轮没有执行。
 
 | # | 检查项 | 命令 / 来源 | 本轮证据 | 状态 |
 |---|---|---|---|---|
-| 1 | 本地 lint | `ruff check src/ evals/ tests/` | `All checks passed!`（2026-12-06，本 worktree） | 有证据 |
-| 2 | 本地类型检查 | `mypy` | `Success: no issues found in 75 source files` | 有证据 |
-| 3 | 文档契约 | `pytest -q tests/test_docs_adr_index.py` | `6 passed in 0.94s` | 有证据 |
-| 4 | 全量测试 + 覆盖率 | `coverage run --source=src/facta -m pytest -q` | 2026-12-06 PR #161 worktree 复跑：`1508 passed, 7 skipped in 110.82s`；总覆盖率 92.96%（10103 语句 / 711 未覆盖；`server/app.py` 1913 / 162 未覆盖，91.53%）；PR #158 记录为 92.43% / 765 | 有证据 |
-| 5 | CI 三平台 | GitHub Actions `CI`：Ubuntu 22.04 py3.11 / py3.12 + macOS py3.12，另含 `vscode` job | `main @ 46c4b39` run `47643301895` success；本发布文档 PR 的 CI 读数见该 PR | 有证据（发布前以候选提交的新 CI run 为准） |
-| 6 | 测试数据卫生 | CI「测试前快照 / 测试数据卫生闸」比对 `data/`、`git status`、worktree/分支基线 | `main @ 46c4b39` CI 同 run 通过 | 有证据 |
-| 7 | wheel 构建与干净安装 | `python -m build --wheel`；全新 venv `pip install "facta-2.0.0-py3-none-any.whl[web]"` | 构建出 `facta-2.0.0-py3-none-any.whl`；干净 venv 安装成功，`facta` 可执行 | 有证据（版本号仍为 2.0.0，发布时需 bump 到 2.1.0） |
-| 8 | `facta demo` 冒烟 | `facta demo --data-dir <tmp> --port 8123`；请求 `/api/status`、`/skills` | `{"version":"2.0.0",...}` 200；`/skills` 200；演示数据 3 篇笔记 / 2 个技能 | 有证据 |
-| 9 | 示例技能首条任务（机器） | demo 内：下载 `sample.zip` → 上传 → 安装并启用 → `POST /api/tasks`（`skill=release-checklist`）→ 轮询 | 上传 200、安装 200、任务 `running → done`，`authorization=readonly`，`skill_name=release-checklist` | 有证据 |
+| 1 | 本地 lint | `ruff check src/ evals/ tests/` | `All checks passed!`（2026-12-12，发布候选 worktree） | 有证据 |
+| 2 | 本地类型检查 | `mypy` | `Success: no issues found in 76 source files` | 有证据 |
+| 3 | 文档契约 | `pytest -q tests/test_docs_adr_index.py` | `6 passed in 0.36s` | 有证据 |
+| 4 | 全量测试 + 覆盖率 | `coverage run --source=src/facta -m pytest -q` | `1606 passed, 7 skipped in 159.39s`；总覆盖率 93%（10227 语句 / 704 未覆盖；`server/app.py` 1962 / 151 未覆盖，92%） | 有证据 |
+| 5 | CI 三平台 | GitHub Actions `CI`：Ubuntu 22.04 py3.11 / py3.12 + macOS py3.12，另含 `vscode` job | rebase 后 PR #173 全矩阵通过（2026-12-12，run 读数见 PR #173 checks） | 有证据 |
+| 6 | 测试数据卫生 | CI「测试前快照 / 测试数据卫生闸」比对 `data/`、`git status`、worktree/分支基线 | rebase 后 PR #173 CI 同 run 通过 | 有证据 |
+| 7 | wheel 构建与干净安装 | `python -m build --wheel`；全新 venv `pip install "facta-2.1.0-py3-none-any.whl[web]"` | 构建出 `facta-2.1.0-py3-none-any.whl`；安装后 `import facta` 读出 `2.1.0`，`facta` 可执行 | 有证据 |
+| 8 | `facta demo` 冒烟 | `facta demo --data-dir <tmp> --port 8123`；请求 `/api/status`、`/skills`、`/api/skills` | `/api/status` 返回 `{"version":"2.1.0",...}`；`/skills` 200；`/api/skills` 200；`/api/skills/sample.zip` 200 | 有证据 |
+| 9 | 技能安装入口 | demo 内：`sample.zip` 上传 → 预览 → 安装并启用 → 查询 catalog | 上传 200、预览得到 `release-checklist`、安装 200、catalog 中出现 `sk_*` 且 `enabled=true`；`/api/skills/market` 200 | 有证据 |
 | 10 | 真实模型任务验收 | 真实 provider + 真实 key | 未执行；本轮无可用密钥 | **未验证** |
 | 11 | 十分钟首条任务（真人） | 未读过文档的真人受试者，计时到任务 `done` | 未执行；机器计时不能替代 | **未验证** |
-| 12 | 版本号 / tag / GitHub Release | `src/facta/__init__.py`、`git tag v2.1.0`、`gh release create` | 均未执行；源码版本仍为 `2.0.0` | 本轮不做 |
+| 12 | 版本号 / tag / GitHub Release | `scripts/release.sh 2.1.0`、`git tag v2.1.0`、`gh release create` | 版本号、`vscode/package.json`、发布说明与 tag 前缀一致；附注 tag `v2.1.0`；Release 附 wheel 与 `.vsix` | 本版执行 |
 
-发布动作（用户确认后才执行）：版本号 bump 到 `2.1.0` → 附注 tag `v2.1.0` →
-`gh release create v2.1.0`（正文用本文件 §1–§3）→ 上传 wheel 与 `.vsix` 附件。
+发布记录：`src/facta/__init__.py` 与 `vscode/package.json` 均为 `2.1.0` → 附注 tag `v2.1.0` →
+`gh release create v2.1.0`（正文用本文件）→ 附件 `facta-2.1.0-py3-none-any.whl` 与 `facta-2.1.0.vsix`。
