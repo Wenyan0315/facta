@@ -215,7 +215,7 @@ export default function ApprovalPanel({ task, legacyRunId, onDecided }) {
   if (items !== null && list.length === 0 && !err) return legacy;
 
   return (
-    <div class="tp-billing" data-testid="approval-panel">
+    <div class="tp-billing" data-testid="approval-panel" id="task-pending">
       <div class="detail-muted">审批与裁决</div>
       {err ? <div class="tp-err" role="alert">{err} <button class="tp-btn tp-btn-mini" onClick={load}>重试</button></div> : null}
       {msg ? <div class="tp-hint" data-testid="approval-msg">{msg}</div> : null}

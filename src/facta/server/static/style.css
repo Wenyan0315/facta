@@ -855,6 +855,9 @@ body {
 .tc-overview__metrics .is-attention { color: #b42318; }
 .tc-overview__metrics .is-attention i { background: #f04438; }
 .tc-error { margin: 0; padding: 12px 14px; background: #fef3f2; border: 1px solid #fecdca; border-radius: 9px; }
+/* 详情空态（P0-05 第二批）：任务不存在不是输入错误，用虚线空态块而不是红色告警。 */
+.tc-empty { padding: 28px; color: #667085; background: #fff; border: 1px dashed #d0d5dd; border-radius: 12px; text-align: center; }
+.tc-empty p { margin: 0 0 12px; font-size: 13px; }
 /* 归档/恢复回执：动作成功后卡片常立刻离场，回执挂在列表上（role=status/alert） */
 .tc-notice { margin: 0 0 12px; padding: 10px 14px; background: #ecfdf3; border: 1px solid #abefc6; border-radius: 9px; color: #067647; font-size: 13px; }
 .tc-notice--error { background: #fef3f2; border-color: #fecdca; color: #b42318; }
@@ -942,6 +945,10 @@ body {
 .task-context > i { width: 2px; height: 2px; background: #c4cbd4; border-radius: 50%; }
 .task-context__sandbox { margin-left: auto; padding: 2px 7px; color: #027a48; background: #ecfdf3; border-radius: 999px; }
 .task-context__subtasks { color: #475467; }
+/* 详情首屏的权限后果说明（P0-05 第二批）：一行，只读时补「去发起可写任务」出口。 */
+.task-permission { margin: 6px 0 0; color: #667085; font-size: 11px; line-height: 1.6; }
+.task-permission a { margin-left: 6px; color: #245dcc; }
+.task-permission a:hover { text-decoration: underline; }
 .task-outcomes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 10px; color: #475467; font-size: 12px; }
 .task-outcomes .is-failed { color: #b42318; }
 .task-state-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); gap: 1px; margin-top: 12px; background: #eaecf0; border: 1px solid #eaecf0; border-radius: 9px; overflow: hidden; }
