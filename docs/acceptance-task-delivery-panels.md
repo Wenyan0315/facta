@@ -20,8 +20,11 @@
 | 9 | 预览失败可重试 | 首次 GET worktree 返回 503，点「重试」后成功 | 「变更预览读取失败：服务暂时不可用。」+「重试」→ 重试后渲染 diff | 通过 | `tests/test_browser.py::test_task_change_panel_retries_failed_preview_and_stale_candidate` |
 | 10 | 候选失效必须重新核验 | 合入返回 409「候选内容或目标已变化」 | 「产物已变化，请重新核验」；「合并入库」换成禁用态；点「重新核验」重拉预览 | 通过 | 同上 |
 | 11 | 窄屏不挤压 | 390px 打开已加载 diff 的变更面板 | 页面无横向溢出；「合并入库」「丢弃按钮」可见 | 通过 | `test_task_change_panel_loads_segments_and_warns` |
-| 12 | 检查面板五种结果 | 分别打开无记录、全通过、部分失败、未运行、跳过任务 | 汇总与逐条结果如实呈现；后四种不出现「检查已通过」 | 待 PR2 | 计划 `test_check_truth_never_writes_unrun_as_passed` 迁到检查面板 |
-| 13 | 验收面板空与待验收 | 打开无契约任务与待验收任务 | 无契约显示「未设置验收」；待验收不展开 Run 也能「确认通过」 | 待 PR2 | 复用既有 `test_task_acceptance_*` |
+| 12 | 检查面板五种结果 | 分别打开无记录、全通过、部分失败、未运行、跳过任务 | 汇总与逐条结果如实呈现；后四种不出现「检查已通过」 | 通过 | `tests/test_browser.py::test_check_truth_never_writes_unrun_as_passed`（6 组 fixture） |
+| 13 | 检查逐条读数 | 打开有检查记录的任务 | 每条给命令／名称、结果、候选短 SHA、时间；不伪造日志 | 通过 | 同上（断言「检查0」「候选 cccccccccc」「2023-11-15」） |
+| 14 | 失败检查仍醒目 | 打开含 failed 与 passed 的任务 | 汇总为「1 失败 · 1 通过」，徽标保持 failed 色，不写「检查已通过」 | 通过 | `tests/test_browser.py::test_failed_check_stays_visible_in_checks_panel` |
+| 15 | 检查空与验收空分开 | 打开无检查、无契约任务 | 检查面板「未记录检查。…」；验收面板「未设置验收」两条独立显示 | 通过 | `test_task_detail_normal_states_live_in_delivery_panels`、`test_task_detail_delivery_panels_show_honest_empty_facts` |
+| 16 | 验收空与待验收 | 打开无契约任务与待验收任务 | 无契约显示「未设置验收」；待验收不展开 Run 也能「确认通过」 | 通过 | `test_task_detail_delivery_panels_show_honest_empty_facts`、`test_delegate_task_confirm_approve_done`、`test_acceptance_rows_follow_server_order` |
 
 ## 2. 首条任务冒烟
 
@@ -37,13 +40,13 @@
 
 ## 3. 回归
 
-- [ ] 浏览器测试：`python -m pytest -q tests/test_browser.py -k "change_panel or delivery or detail"` → 读数见 PR
+- [ ] 浏览器测试：`python -m pytest -q tests/test_browser.py -k "change_panel or delivery or check_truth or failed_check or detail"` → 读数见 PR
 - [ ] 静态检查：`ruff check src/ evals/ tests/`；`mypy` → 见 PR
 - [ ] 前端构建：`cd frontend && npm run build` → 产物与入库一致（CI `git diff --exit-code src/facta/server/static/fw/`）
 - [ ] CI：见本 PR 的 Actions 终态（文档契约、全量测试、浏览器冒烟、构建一致性）
 
 ## 4. 结论
 
-- 通过 / 不通过：变更面板四态、四段 diff、候选失效与窄屏的自动化验收通过；
-  检查／验收面板行待 P0-06 第二个 PR 收口。十分钟首条任务人工项未验收（原因见 §2）。
+- 通过 / 不通过：变更面板四态、四段 diff、候选失效、检查五种结果、验收空态与窄屏的
+  自动化验收全部通过。十分钟首条任务人工项未验收（原因见 §2）。
 - 未验收项及原因：十分钟首条任务人工验收缺新的首次用户样本；与前几批一致，待后续统一安排。

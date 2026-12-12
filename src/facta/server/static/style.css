@@ -970,7 +970,6 @@ body {
 .task-stop-button:hover:not(:disabled) { color: #b42318; background: #fef3f2; }
 .task-updated { margin-left: auto; color: #667085; font-size: 11px; }
 .task-blocked { padding: 10px 12px; background: #fff7ed; border-radius: 7px; color: #9a3412; }
-.task-checks { margin-top: 8px; }
 
 /* 展开后的分区：用户任务优先，工程排障靠后。 */
 .task-center .task-detail { margin-top: 12px; padding-top: 0; border-top: 1px solid #e4e7ec; }
@@ -1037,6 +1036,8 @@ body {
 .task-panel__body { padding: 0 15px 15px; }
 .task-panel__empty { margin: 8px 0 0; padding: 10px 12px; color: #667085; background: #f8fafc; border-radius: 7px; font-size: 12px; line-height: 1.6; }
 .task-panel__empty a { margin-left: 6px; color: #245dcc; }
+.task-check-row { flex-wrap: wrap; align-items: center; padding: 4px 0; }
+.task-check-row > span:nth-child(2) { overflow-wrap: anywhere; }
 /* diff 自身滚动：窄屏不把整页撑出横向滚动（P0-06 验收）。 */
 .task-panel .tp-changes { max-width: 100%; overflow-x: auto; white-space: pre; }
 .task-section-empty { margin: 0; padding: 13px; color: #667085; background: #f8fafc; border-radius: 7px; font-size: 12px; }
