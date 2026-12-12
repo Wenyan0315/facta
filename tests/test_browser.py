@@ -1327,8 +1327,8 @@ def test_task_list_shows_only_status_and_context(task_server, browser):
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
-def test_task_detail_hides_normal_states_and_fits_mobile(task_server, browser):
-    """正常态收进一行「其他状态」；390px 下无横向滚动。"""
+def test_task_detail_normal_states_live_in_delivery_panels(task_server, browser):
+    """P0-06：检查与验收的事实由交付面板承担；390px 下无横向滚动。"""
     base, _repo = task_server
     goal = "评审 " + "这是一段用于检查窄屏换行的较长任务目标。" * 6
     task = _json_request(f"{base}/api/tasks", {"goal": goal})
@@ -1336,11 +1336,11 @@ def test_task_detail_hides_normal_states_and_fits_mobile(task_server, browser):
 
     page = browser.new_page(viewport={"width": 390, "height": 844})
     page.goto(f"{base}/tasks?task={task['task_id']}")
-    others = page.locator('[data-testid="task-other-states"]')
-    others.wait_for()
+    page.get_by_test_id("task-detail-delivery").wait_for()
     assert page.locator('[data-testid="task-tri"]').count() == 0
-    text = others.inner_text()
-    assert "无检查记录" in text and "未设置验收" in text
+    assert "未记录检查。本任务没有留下检查或测试命令记录。" in page.get_by_test_id(
+        "task-check-empty").inner_text()
+    assert "未设置验收" in page.get_by_test_id("acceptance-panel").inner_text()
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     page.close()
 
@@ -1511,31 +1511,45 @@ def _seed_subtask(root, task_id: str, ordinal: int, status: str, **fields) -> st
         (["not_run"], "检查：1 未运行", "检查已通过"),
         (["skipped"], "检查：1 跳过", "检查已通过"),
         (["passed", "skipped"], "检查：1 通过 · 1 跳过", "检查已通过"),
-        ([], "无检查记录", "检查已通过"),
+        ([], "未记录检查", "检查已通过"),
     ],
 )
 def test_check_truth_never_writes_unrun_as_passed(
     task_server, browser, results, expected, forbidden,
 ):
-    """只有全部 passed 才写「检查已通过」；未运行 / 跳过 / 部分通过回显真实汇总。"""
+    """P0-06 检查面板：只有全部 passed 才写「检查已通过」，其余回显真实汇总。"""
     base, repo = task_server
     task_id = _seed_task(
         repo.parent, "检查状态投影",
-        verifications=[{"name": f"检查{index}", "result": result}
-                       for index, result in enumerate(results)],
+        verifications=[
+            {"name": f"检查{index}", "result": result,
+             "candidate": "c" * 40, "time": 1700000000 + index}
+            for index, result in enumerate(results)
+        ],
     )
     page = browser.new_page()
     page.goto(f"{base}/tasks?task={task_id}")
-    others = page.locator('[data-testid="task-other-states"]')
-    others.wait_for()
-    assert expected in others.inner_text()
-    assert forbidden not in page.locator('[data-testid="task-card"]').inner_text()
+    summary = page.get_by_test_id("task-check-summary")
+    summary.wait_for()
+    assert expected in summary.inner_text()
+    assert page.get_by_test_id("task-check-row").count() == len(results)
+    # 汇总与逐条读数里不得出现被禁说法（面板说明文字不算结论）
+    verdict = summary.inner_text() + "\n" + "\n".join(
+        page.get_by_test_id("task-check-row").all_inner_texts())
+    assert forbidden not in verdict
+    if results:
+        # 逐条给命令、候选短 SHA 与时间，不伪造日志
+        row = page.get_by_test_id("task-check-row").first
+        assert "检查0" in row.inner_text()
+        assert "候选 cccccccccc" in row.inner_text()
+        # 时间按本地时区渲染，CI（UTC）与本地（Asia/Shanghai）日期不同，只钉格式
+        assert re.search(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", row.inner_text())
     page.close()
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
-def test_failed_check_stays_in_attention_chip(task_server, browser):
-    """失败检查保持关注态，并给出真实汇总（不与「通过」混写）。"""
+def test_failed_check_stays_visible_in_checks_panel(task_server, browser):
+    """失败检查保持关注色，并给出真实汇总（不与「通过」混写）。"""
     base, repo = task_server
     task_id = _seed_task(repo.parent, "检查失败仍在关注态", verifications=[
         {"name": "构建", "result": "failed"},
@@ -1543,10 +1557,11 @@ def test_failed_check_stays_in_attention_chip(task_server, browser):
     ])
     page = browser.new_page()
     page.goto(f"{base}/tasks?task={task_id}")
-    chip = page.locator('[data-testid="tri-checks"]')
-    chip.wait_for()
-    text = chip.inner_text()
+    summary = page.get_by_test_id("task-check-summary")
+    summary.wait_for()
+    text = summary.inner_text()
     assert "1 失败" in text and "1 通过" in text
+    assert "failed" in (summary.get_attribute("class") or "")
     assert "检查已通过" not in page.locator('[data-testid="task-card"]').inner_text()
     page.close()
 
@@ -1958,7 +1973,8 @@ def test_task_auxiliary_text_is_readable(task_server, browser):
     assert px(".task-context") >= 11
     assert page.locator(".task-context").first.evaluate(
         "el => getComputedStyle(el).color") == "rgb(102, 112, 133)"
-    assert px(".task-state-others") >= 12
+    # P0-06：交付面板说明与既有折叠区副标题沿用 11px 辅助字号
+    assert px(".task-panel__head small") >= 11
     assert px(".task-detail-section > summary small") >= 11
 
     page.set_viewport_size({"width": 390, "height": 844})
@@ -2000,7 +2016,8 @@ def test_task_detail_delivery_panels_show_honest_empty_facts(task_server, browse
     delivery.wait_for()
     assert page.get_by_test_id("task-changes").count() == 1
     assert "暂时无法判断变更状态。" in page.get_by_test_id("change-undetermined").inner_text()
-    # 验收面板如实说「未设置」，不能因为任务 done 就显示通过
+    # 检查空态与验收空态分开说，不能因为任务 done 就显示通过
+    assert "未记录检查" in page.get_by_test_id("task-check-empty").inner_text()
     assert page.get_by_test_id("acceptance-panel").count() == 1
     assert "未设置验收" in delivery.inner_text()
     assert "检查已通过" not in page.locator('[data-testid="task-card"]').inner_text()

@@ -10,6 +10,7 @@ import {
 import ApprovalPanel from "./ApprovalPanel.jsx";
 import AcceptancePanel, { acceptanceChip, awaitingAcceptance } from "./AcceptancePanel.jsx";
 import ChangePanel from "./ChangePanel.jsx";
+import ChecksPanel from "./ChecksPanel.jsx";
 import Markdown from "./Markdown.jsx";
 import RunDetail from "./RunDetail.jsx";
 import SubtaskPanel from "./SubtaskPanel.jsx";
@@ -43,7 +44,6 @@ const EXEC_ZH = {
 };
 const MERGE_ZH = { none: "未合入", merged: "已合入", conflicted: "冲突", discarded: "已丢弃" };
 const MERGE_CLS = { none: "pending", merged: "done", conflicted: "blocked", discarded: "cancelled" };
-const VERIF_ZH = { passed: "通过", failed: "失败", not_run: "未运行", skipped: "跳过" };
 
 function money(total) {
   const cost = total?.llm_cost;
@@ -69,15 +69,7 @@ function tokens(total) {
     : count >= 1e3 ? `${(count / 1e3).toFixed(1)}k` : String(count);
 }
 
-function stamp(timestamp) {
-  if (!timestamp) return "—";
-  const date = new Date(timestamp * 1000);
-  const pad = (number) => String(number).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
 const shortSha = (sha) => (sha ? String(sha).slice(0, 10) : "");
-const fmtTime = (value) => (typeof value === "number" ? stamp(value) : value || "—");
 const baseName = (path) => {
   if (!path) return "Facta 当前项目";
   const parts = String(path).replace(/\/$/, "").split("/");
@@ -92,7 +84,6 @@ export default function TaskCard({
   const [steerText, setSteerText] = useState("");
   const [billing, setBilling] = useState(null);
   const [openRun, setOpenRun] = useState(null);
-  const [checksOpen, setChecksOpen] = useState(false);
   // 调整方向 / 补充说明默认收起为一行（复审 §6.1）：用户主动展开才渲染输入区，
   // 避免每次打开详情都铺一块输入面板；默认焦点仍留在当前进展上。
   const [steerOpen, setSteerOpen] = useState(false);
@@ -160,15 +151,6 @@ export default function TaskCard({
     });
   };
 
-  const verifs = Array.isArray(task.verifications) ? task.verifications : [];
-  const results = Object.entries(VERIF_ZH).map(([result, label]) =>
-    [label, verifs.filter((item) => item.result === result).length]);
-  const checkSummary = results.filter(([, count]) => count).map(([label, count]) => `${count} ${label}`).join(" · ");
-  const failedChecks = verifs.some((item) => item.result === "failed");
-  // 只有「有记录且全部通过」才能写「检查已通过」；not_run / skipped / 部分通过
-  // 一律回显真实汇总（产品指导 §3：不得把未运行或跳过写成已通过）。
-  const allChecksPassed = verifs.length > 0
-    && verifs.every((item) => item.result === "passed");
   const mergeStatus = task.merge_status || "none";
   const mergeLabel = mergeStatus === "merged"
     ? `已合入${task.merge_commit ? ` ${shortSha(task.merge_commit)}` : ""}`
@@ -179,26 +161,15 @@ export default function TaskCard({
   const acceptance = acceptanceChip(task);
   const needsAcceptance = awaitingAcceptance(task);
   const hasRuns = myRuns.length > 0;
-  // 详情四态只默认展示「需要关注」的事实；完成/未设置/未合入收进一行次要文案，
-  // 避免每次打开任务都铺一块同权重的大网格（简单模式 Spec §4）。
+  // 状态网格只留「需要关注」的信号；检查与验收事实由交付主列的两个面板承担，
+  // 这里不再重复一句话摘要（P0-06）。合入这类执行结果仍留一行摘要。
   const stateChips = [];
   const otherStates = [];
-  if (failedChecks) {
-    stateChips.push({ key: "checks", label: "检查结果", value: checkSummary, cls: "failed" });
-  } else if (verifs.length === 0) {
-    otherStates.push("无检查记录");
-  } else if (allChecksPassed) {
-    otherStates.push("检查已通过");
-  } else {
-    otherStates.push(checkSummary ? `检查：${checkSummary}` : "检查结果未知");
-  }
   if (needsAcceptance || acceptance.cls === "failed") {
     stateChips.push({
       key: "acceptance", label: "验收结果", value: acceptance.label,
       cls: accClass(acceptance.cls),
     });
-  } else {
-    otherStates.push(acceptance.label.startsWith("未设置") ? acceptance.label : `验收${acceptance.label}`);
   }
   if (hasMergeState) {
     if (cleanupFailed || mergeStatus === "conflicted" || mergeStatus === "failed") {
@@ -311,11 +282,6 @@ export default function TaskCard({
                   <span>{chip.label}</span>
                   <strong class={`is-${chip.cls}`}>{chip.value}</strong>
                   {chip.extra ? <small>{chip.extra}</small> : null}
-                  {chip.key === "checks" ? (
-                    <button disabled={busy} aria-expanded={checksOpen} onClick={() => setChecksOpen(!checksOpen)}>
-                      {checksOpen ? "收起" : "明细"}
-                    </button>
-                  ) : null}
                 </div>
               ))}
             </div>
@@ -323,30 +289,11 @@ export default function TaskCard({
           {otherStates.length ? (
             <p class="task-state-others" data-testid="task-other-states">
               其他状态：{otherStates.join(" · ")}
-              {verifs.length && !failedChecks ? (
-                <button disabled={busy} aria-expanded={checksOpen} onClick={() => setChecksOpen(!checksOpen)}>
-                  {checksOpen ? "收起检查" : "检查明细"}
-                </button>
-              ) : null}
             </p>
           ) : null}
         </>
       ) : null}
 
-      {checksOpen ? (
-        <div class="tp-billing task-checks" data-testid="tri-checks-detail">
-          {verifs.map((item, index) => (
-            <div class="tp-billing-row" key={index}>
-              <span class={`task-badge ${item.result === "passed" ? "done" : item.result === "failed" ? "failed" : "pending"}`}>
-                {VERIF_ZH[item.result] || item.result || "未运行"}
-              </span>
-              <span>{item.name || "（未命名检查）"}</span>
-              {item.candidate ? <span class="muted">候选 {shortSha(item.candidate)}</span> : null}
-              <span class="muted">{fmtTime(item.time)}</span>
-            </div>
-          ))}
-        </div>
-      ) : null}
       {detail && redHint ? (
         // 只有本次操作刚失败时才用 role="alert"（读屏即时播报）；
         // 页面加载就存在的 blocked_reason 不当作新告警打断读屏。
@@ -435,6 +382,7 @@ export default function TaskCard({
               readonly={permission === "只读"}
               onChanged={onChanged}
             />
+            <ChecksPanel task={task} hasRuns={hasRuns} />
             <AcceptancePanel task={task} onChanged={onChanged} />
           </div>
 
