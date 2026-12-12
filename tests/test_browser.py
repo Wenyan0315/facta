@@ -1466,7 +1466,7 @@ def test_task_list_defaults_to_all_and_keeps_manual_filter(task_server, browser)
     # SSE 推送一条新任务后，用户的筛选选择仍不被重置。
     total_sel = ".tc-list-head > div:first-child > span"
     before_total = page.locator(total_sel).inner_text()
-    _json_request(f"{base}/api/tasks", {"goal": "SSE 更新不重置筛选"})
+    created = _json_request(f"{base}/api/tasks", {"goal": "SSE 更新不重置筛选"})
     page.wait_for_function(
         "([sel, old]) => document.querySelector(sel)?.textContent !== old",
         arg=[total_sel, before_total],
@@ -1475,6 +1475,13 @@ def test_task_list_defaults_to_all_and_keeps_manual_filter(task_server, browser)
 
     page.locator(".tc-filters button", has_text="全部").click()
     page.wait_for_selector(f'[data-task-id="{running_id}"]')
+    # task_server 是模块级共享 server：这条真任务必须先跑到终态再交棒，
+    # 否则调度器会在下一条分页用例读数期间把它补成「已结束」，
+    # 制造 reload 后 16 != 15 的偶发（main run 48923483745）。
+    _wait_task_state(
+        base, created["task_id"],
+        {"done", "failed", "blocked", "waiting-steer", "cancelled", "interrupted"},
+    )
     page.close()
 
 
