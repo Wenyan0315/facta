@@ -95,7 +95,7 @@
 | V-D5 | 一致性 | 并发提交同一内容一条记录；安装失败可清理重试不留半提交 | §6-5 | tests/test_skill_install.py |
 | V-D6 | 重启与异常包 | 重启后已安装内容可用；单个异常包标不可用不拖垮目录 | §6-5 | tests/test_skill_install.py |
 | V-D7 | 停用/卸载/版本固定 | 停用后新任务候选移除；运行中任务固定启动版本；已排队/恢复启动前校验、原版本不可用明确阻塞；卸载保留历史名称/版本/来源；运行中引用提示先结束任务 | §6-5/6 | tests/test_skill_install.py + tests/test_browser.py |
-| V-D8 | 远程来源限制 | 地址/重定向/响应大小校验；安装入口不成任意网络代理；多技能仓库只取选中目录 | §6-4 | tests/test_skill_install.py |
+| V-D8 | 远程来源限制 | 地址/重定向/响应大小校验；安装入口不成任意网络代理；多技能仓库只取选中目录。skills.sh 条目在固定提交内按目录名检索：唯一匹配直接预览、多项匹配返回候选让用户选、零匹配给出改用 GitHub 目录链接的下一步（不额外请求 skills.sh 接口） | §6-4 | tests/test_skill_install.py |
 | V-D9 | 变更端点安全 | 启用/停用/卸载校验本地页面来源 + 防跨站 | §6-5 | tests/test_skill_install.py |
 | V-D10 | 回归 | 原生 `brief`/`review`/通用任务正常；旧接口可读；运行中不替换第三方原版本；用户能从任务历史看到当时用的版本 | §6-6 | tests/test_skills.py、tests/test_skills_api.py、tests/test_browser.py |
 
