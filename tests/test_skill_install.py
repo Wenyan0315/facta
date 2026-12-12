@@ -526,6 +526,70 @@ def test_remote_preview_candidates_and_selection(tmp_path, monkeypatch):
     assert selected["source"]["path"] == "skills/one"
 
 
+def test_skill_preview_skills_sh_nested_dir_resolves_unique_match(tmp_path, monkeypatch):
+    """外评 §17.2 L637：skills.sh 条目把技能名当根目录 → 在固定提交内检索。
+
+    唯一匹配直接预览；不额外请求 skills.sh，仍只读 GitHub 固定提交。
+    """
+    repo, commit = "acme/skills", "b" * 40
+    tarball = _tarball({
+        ".claude-plugin/marketplace.json": "{}",
+        "skills/skill-a/SKILL.md": SKILL_MD.replace("release-checklist", "skill-a"),
+    }, repo, commit)
+    monkeypatch.setattr("facta.skill_install._resolve_commit", lambda r, ref: commit)
+    monkeypatch.setattr("facta.skill_install._http_get", lambda url, limit=0: tarball)
+
+    preview = _store(tmp_path).preview_remote("https://skills.sh/acme/skills/skill-a")
+    assert preview["name"] == "skill-a"
+    assert preview["source"]["path"] == "skills/skill-a"
+    assert preview["source"]["commit"] == commit
+    assert preview["compatible"] is True
+
+
+def test_skill_preview_skills_sh_ambiguous_name_returns_candidates(tmp_path, monkeypatch):
+    repo, commit = "acme/skills", "c" * 40
+    tarball = _tarball({
+        "one/skill-a/SKILL.md": SKILL_MD.replace("release-checklist", "skill-a"),
+        "two/skill-a/SKILL.md": SKILL_MD.replace("release-checklist", "skill-a"),
+    }, repo, commit)
+    monkeypatch.setattr("facta.skill_install._resolve_commit", lambda r, ref: commit)
+    monkeypatch.setattr("facta.skill_install._http_get", lambda url, limit=0: tarball)
+
+    preview = _store(tmp_path).preview_remote("https://skills.sh/acme/skills/skill-a")
+    assert {item["path"] for item in preview["candidates"]} == {"one/skill-a", "two/skill-a"}
+
+
+def test_skill_preview_skills_sh_zero_match_is_actionable(tmp_path, monkeypatch):
+    repo, commit = "acme/skills", "d" * 40
+    tarball = _tarball({
+        "skills/other/SKILL.md": SKILL_MD.replace("release-checklist", "other"),
+    }, repo, commit)
+    monkeypatch.setattr("facta.skill_install._resolve_commit", lambda r, ref: commit)
+    monkeypatch.setattr("facta.skill_install._http_get", lambda url, limit=0: tarball)
+
+    with pytest.raises(InstallError, match="没有找到「skill-a」技能目录") as excinfo:
+        _store(tmp_path).preview_remote("https://skills.sh/acme/skills/skill-a")
+    assert "GitHub 链接" in str(excinfo.value)
+
+
+def test_http_preview_skills_sh_returns_preview(tmp_path, monkeypatch):
+    repo, commit = "acme/skills", "e" * 40
+    tarball = _tarball({
+        "skills/skill-a/SKILL.md": SKILL_MD.replace("release-checklist", "skill-a"),
+    }, repo, commit)
+    monkeypatch.setattr("facta.server.app._maybe_start_queued", lambda *a, **k: None)
+    monkeypatch.setattr("facta.skill_install._resolve_commit", lambda r, ref: commit)
+    monkeypatch.setattr("facta.skill_install._http_get", lambda url, limit=0: tarball)
+    client = _client(tmp_path, _store(tmp_path))
+
+    resp = client.post(
+        "/api/skills/preview",
+        json={"source": {"kind": "github", "url": "https://skills.sh/acme/skills/skill-a"}},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["source"]["path"] == "skills/skill-a"
+
+
 def test_remote_preview_rejects_non_remote_host():
     store = SkillInstallStore(Path(tempfile.mkdtemp()) / "installed", Path(tempfile.mkdtemp()) / "s.json")
     with pytest.raises(InstallError):
