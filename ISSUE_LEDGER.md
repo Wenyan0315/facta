@@ -151,7 +151,7 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 
 ## 8. 产品评审 2026-12-12 §17 迭代复核（PROD-20261212）
 
-报告：[`docs/product-review-and-coding-agent-restructure-2026-12-10.md`](docs/product-review-and-coding-agent-restructure-2026-12-10.md) §17（评审者 2026-12-12 追加）·
+报告：[`docs/product-review-and-coding-agent-restructure-2026-12-10.md`](docs/product-review-and-coding-agent-restructure-2026-12-10.md) §17（评审者 2026-12-12 追加，原文已原样入库，PR #229）·
 归档：[`docs/reviews/product-review-2026-12-12-复核归档.md`](docs/reviews/product-review-2026-12-12-复核归档.md) ·
 基线 `origin/main@7d8a1cf`。§1–§16 的处置仍以本表 §5 为准，本节只收 §17 新增条目。
 
@@ -160,7 +160,7 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 | N1 | skills.sh 社区链接把技能名当仓库根目录 | §17.2 L637 | **已修复** | PR #226：`parse_remote_url` 对 skills.sh 返回检索关键词而不是 tar 前缀；`_preview_remote` 在固定提交内按完整路径／末段目录名检索，唯一直接预览、多项候选、零匹配给 GitHub 目录链接的下一步；`test_skill_preview_skills_sh_*` 三条 + `/api/skills/preview` 用例 + 浏览器候选/零匹配用例 | 真实社区链接按 `PYTEST_LIVE_NETWORK=1` 可选执行，CI 用夹具 |
 | N2 | 合法 YAML 块标量（`>`／`|`）的 description 被拒 | §17.2 L638 | **已修复** | PR #226：`_parse_frontmatter` 支持 `>`／`|` 与 `-`／`+` 截断标记，块内 `#` 按正文而不是注释；`test_frontmatter_block_scalars`、`test_skills_zip_with_folded_yaml_description_previews` | 锚点/别名/多文档仍按不可解析拒绝（PRD 明确不做） |
 | N3 | 首页「最近的变更」名不符实 | §17.2 L639 | **已修复** | PR #227：`frontend/src/code/App.jsx` 标题改「最近任务」，列表取数/排序/链接不变；`test_coding_entry_creates_task_and_lists_change` 增加 `#code-recent-title` 断言；构建产物重建 | 空状态原文不含「变更」，未改；逐文件变更列表留待有变更事实后另立 |
-| N4 | 任务交付面板 | §17.2 L640 | **进行中（并行会话）** | `feat/p006-checks-panel` 工作树（PRD/设计/实现中） | 本会话不动该分支与未提交改动；仍记在 PROD-P0-05，不另立 PROD-P0-06 |
-| N5 | 十分钟真人首任务、第三方技能真实模型任务缺证据 | §17.1 L631-632、§17.3 L648 | **待办（需资源）** | — | 需要受试者与真实模型预算；未做前如实记「未验收」 |
+| N4 | 任务交付面板 | §17.2 L640 | **进行中（并行会话）** | 并行会话承接 PRD/设计/实现；2026-12-12 定：编号口径保持 `PROD-P0-05`，不另立 `PROD-P0-06`（该编号已用于审批摘要） | 本会话不动该分支与未提交改动；工单写全功能名，避免误标已完成 |
+| N5 | 十分钟真人首任务、第三方技能真实模型任务缺证据 | §17.1 L631、§17.3 L648 | **待办（需资源）** | — | 需要受试者与真实模型预算；未做前如实记「未验收」 |
 | N6 | 第二轮复用（对话「作为任务执行」、资料附件、技能版本） | §17.3 L649 | **需裁定** | — | 产品方向与优先级，待 ADR 121 后续实现 ADR |
 | N7 | 第三轮从 Coding 扩到个人助手 | §17.3 L650 | **需裁定** | — | 与 ADR 121 第 4 节 D01 A/B 裁定联动 |
