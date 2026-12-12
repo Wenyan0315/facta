@@ -9,11 +9,13 @@
 | # | 场景 | 步骤 | 预期 | 结果 | 证据 |
 |---|---|---|---|---|---|
 | 1 | 默认落地 Coding 入口 | 打开 `/` | 页面标题「代码交付」，出现仓库下拉、目标输入、「开始任务」 | 通过 | `tests/test_app.py::test_default_entry_is_coding_and_chat_keeps_its_shell`；`tests/test_browser.py::test_coding_entry_creates_task_and_lists_change` |
-| 2 | 仓库 → 目标 → 变更 | 登记项目 → `/` 选仓库 → 填目标 → 点「开始任务」→ 回 `/` | 跳转 `/tasks?task=<id>`；「最近的变更」出现该任务、仓库名与既有状态口径 | 通过 | 同上浏览器用例 |
+| 2 | 仓库 → 目标 → 变更 | 登记项目 → `/` 选仓库 → 填目标 → 点「开始任务」→ 回 `/` | 跳转 `/tasks?task=<id>`；「最近任务」出现该任务、仓库名与既有状态口径 | 通过 | 同上浏览器用例 |
 | 3 | 失败态文案可行动 | 不选仓库直接提交；选仓库后空目标提交 | 分别出现「先选择本次要改的仓库…」「说说这次要交付什么…」 | 通过 | 同上浏览器用例 |
 | 4 | 对话页内容不变、URL 平移 | 打开 `/chat` | 原对话壳（`#composer`、会话清单、环境徽章）可用；`/?compose=task` 深链改由 `/chat` 承担 | 通过 | `tests/test_app.py::test_default_entry_is_coding_and_chat_keeps_its_shell`；`tests/test_browser.py` 对话/委派/IDE 上下文各用例 |
 | 5 | 演示模式例外 | `facta demo` 启动后打开 `/` | 仍落对话页（演示工作区不是 Git 仓库） | 通过 | `tests/test_app.py::test_demo_mode_keeps_chat_as_default_entry`；`tests/test_demo.py::test_main_exports_isolated_env` |
 | 6 | 窄屏与辅助文字 | 390px 打开 `/`、`/chat`、`/tasks` 等 | 无横向溢出；无小于 11px／过浅的辅助文字 | 通过 | `tests/test_browser.py::test_non_task_pages_auxiliary_text_is_readable` |
+
+| 7 | 列表标题名实一致 | 打开 `/`，有未归档任务时看列表标题 | 标题为「最近任务」（不再承诺逐文件变更）；列表内容、取数前 5 条与链接不变 | 通过 | `tests/test_browser.py::test_coding_entry_creates_task_and_lists_change`（断言 `#code-recent-title`） |
 
 ## 2. 首条任务冒烟
 
