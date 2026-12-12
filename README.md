@@ -211,8 +211,8 @@ Coverage is a gate, measured as **line** coverage (no `--branch`) on the Linux/p
 Facta 无需 Agent 框架。编排、记忆、检索、工具和模型接入分层实现，可以独立替换。<br>
 Facta implements orchestration, memory, retrieval, tools, and model access without an agent framework. Each layer can be replaced independently.
 
-完整设计见[架构文档](docs/architecture.md)与 120 份[决策记录](docs/decisions/)。<br>
-See the [architecture guide](docs/architecture.md) and 120 [decision records](docs/decisions/) for the full design.
+完整设计见[架构文档](docs/architecture.md)与 121 份[决策记录](docs/decisions/)。<br>
+See the [architecture guide](docs/architecture.md) and 121 [decision records](docs/decisions/) for the full design.
 
 ## 特性 / Features
 
@@ -304,7 +304,7 @@ evals/              # 离线评估：冻结题库、注入题库、judge / offli
 servers/            # MCP 演示服务器 / MCP demo servers
 vscode/             # VS Code 壳（单跳 iframe + 任务面板命令 + 状态栏计数 + IDE 上下文桥）/ VS Code shell (single-hop iframe, task-panel command, status-bar counts, IDE context bridge)
 tests/              # pytest 测试 / pytest tests
-docs/               # 架构文档与 ADR（120 份）/ architecture docs and ADRs (120)
+docs/               # 架构文档与 ADR（121 份）/ architecture docs and ADRs (121)
 data/               # 语料与运行时数据（notes/learned.example 入库，其余 gitignore）/ corpus & runtime data (notes + learned.example tracked; the rest gitignored)
 ```
 
@@ -339,9 +339,9 @@ On a fresh clone the dev server root has no index page — open a subpage direct
 
 | 文档 / Doc | 内容 / Contents |
 |---|---|
-| [docs/architecture.md](docs/architecture.md) | 系统架构（分层图、120 份 ADR 索引、在册触发信号）/ System architecture (layered diagram, index of 120 ADRs, registered trigger signals) |
+| [docs/architecture.md](docs/architecture.md) | 系统架构（分层图、121 份 ADR 索引、在册触发信号）/ System architecture (layered diagram, index of 121 ADRs, registered trigger signals) |
 | [统一工作入口](docs/product-unified-delegation.md) · [开发 Spec](docs/spec-unified-delegation.md) | 输入框、委派模板、任务详情与兼容契约 / Shared composer, delegation templates, task details, and compatibility |
-| [docs/decisions/](docs/decisions/) | 架构决策记录（ADR 001–120，含否决档案）/ Architecture decision records (ADR 001–120, incl. rejected alternatives) |
+| [docs/decisions/](docs/decisions/) | 架构决策记录（ADR 001–121，含否决档案）/ Architecture decision records (ADR 001–121, incl. rejected alternatives) |
 | [ISSUE_LEDGER.md](ISSUE_LEDGER.md) | 在册问题台账（级别 / 证据 / 状态 / 再评估条件）/ Issue ledger (severity, evidence, status, re-evaluation triggers) |
 | [docs/reviews/](docs/reviews/) | 评审与规划轮次索引及报告 / Review and planning round index |
 | [m5-acceptance-report.md](m5-acceptance-report.md) | M5 验收报告（自动化证据与未覆盖项）/ M5 acceptance report (automated evidence and gaps) |
