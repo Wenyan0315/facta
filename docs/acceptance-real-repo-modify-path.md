@@ -14,7 +14,7 @@
 | 4 | 分支进入任务 | 选 `alt-branch` → 填目标 → 开始任务 | 任务详情 `target_branch == alt-branch` | 通过 | 同上 |
 | 5 | 检查失败可行动 | 自定义路径填非 Git 目录并离开输入框 | 「仓库检查未通过：不是 Git 仓库…」+「重试检查」 | 通过 | 同上 |
 | 6 | 失败时提交被拦 | 失败态直接点「开始任务」 | 「仓库检查未通过：<理由>。修正后重试。」 | 通过 | 同上 |
-| 7 | 既有入口链路不回归 | 选仓库 → 目标 → 开始 → 回 `/` | 仍然跳任务详情、「最近的变更」出现该任务 | 通过 | `tests/test_browser.py::test_coding_entry_creates_task_and_lists_change` |
+| 7 | 既有入口链路不回归 | 选仓库 → 目标 → 开始 → 回 `/` | 仍然跳任务详情、「最近任务」出现该任务 | 通过 | `tests/test_browser.py::test_coding_entry_creates_task_and_lists_change` |
 
 ## 2. 首条任务冒烟
 

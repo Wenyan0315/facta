@@ -313,7 +313,7 @@ def test_coding_entry_creates_task_and_lists_change(task_server, browser):
     """ADR 121 第一批：默认落地 Coding 入口——仓库 → 目标 → 变更。
 
     入口页只做导航层：创建任务复用 POST /api/tasks；成功后进任务详情，
-    返回 `/` 能在「最近的变更」看到这条任务。状态文案沿用任务页口径，
+    返回 `/` 能在「最近任务」看到这条任务。状态文案沿用任务页口径，
     不把执行结束说成已验收。独占一台 server（param=entry）：真建任务，
     不污染共享 chat server 的脚本队列。
     """
@@ -339,6 +339,7 @@ def test_coding_entry_creates_task_and_lists_change(task_server, browser):
     task_id = parse_qs(urlsplit(page.url).query)["task"][0]
 
     page.goto(base)
+    assert page.locator("#code-recent-title").inner_text() == "最近任务"
     item = page.locator(f'[data-testid="code-recent"] li[data-task-id="{task_id}"]')
     item.wait_for()
     text = item.inner_text()

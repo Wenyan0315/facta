@@ -265,7 +265,7 @@ export default function App() {
       </form>
 
       <section class="code-entry__recent" aria-labelledby="code-recent-title">
-        <h2 id="code-recent-title">最近的变更</h2>
+        <h2 id="code-recent-title">最近任务</h2>
         {tasks === null ? (
           <p role="status">正在读取最近任务…</p>
         ) : recent.length === 0 ? (
