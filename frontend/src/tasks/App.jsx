@@ -187,6 +187,27 @@ export default function App() {
     };
   }, []);
 
+  // 详情加载/失败（P0-05 第二批）：任务链接有自己的原文，不能和列表共用
+  // 「正在整理任务与协作状态…」——否则用户分不清是列表没好还是这条任务读不到。
+  if (detailId && tasks === null) {
+    return (
+      <div class="tp-page task-center">
+        <a class="tc-back" href={listHref}>返回任务列表</a>
+        {error ? (
+          <div class="tc-error" role="alert" data-testid="task-detail-error">
+            读取任务失败：{String(error).replace(/[。.]$/, "")}。
+            <button class="tp-btn" onClick={refreshList}>重试</button>
+          </div>
+        ) : (
+          <div class="tc-loading" role="status" data-testid="task-detail-loading">
+            <span class="tc-loading__mark" aria-hidden="true" />
+            <span>正在读取任务…</span>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   if (tasks === null && error) {
     return (
       <div class="tc-error" role="alert">
@@ -227,12 +248,20 @@ export default function App() {
 
   if (detailId) {
     const task = tasks.find((item) => item.task_id === detailId);
+    if (!task) {
+      return (
+        <div class="tp-page task-center">
+          <div class="tc-empty" data-testid="task-detail-empty">
+            <p>找不到该任务。它可能已被删除，或链接里的任务标识不对。</p>
+            <a class="tp-btn" href={listHref}>返回任务列表</a>
+          </div>
+        </div>
+      );
+    }
     return (
       <div class="tp-page task-center">
         <a class="tc-back" href={listHref}>返回任务列表</a>
-        {task ? renderTask(task, true) : (
-          <div class="tc-error" role="alert">找不到该任务。</div>
-        )}
+        {renderTask(task, true)}
       </div>
     );
   }

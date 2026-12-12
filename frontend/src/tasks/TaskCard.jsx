@@ -317,6 +317,18 @@ export default function TaskCard({
   const bound = task.repo_root || task.target_branch || task.baseline || task.worktree_branch || task.worktree;
   const execMode = task.exec_mode
     || (task.worktree ? "sandbox" : task.repo_root || task.skill ? "direct" : "default");
+  // Coding 外壳（P0-05 第二批）：首屏回答「改哪个仓库、哪条分支、我能写吗」。
+  // 主 Agent 任务不消费技能授权档（服务端恒报 readonly），写操作由逐次确认把关，
+  // 不能把主 Agent 任务标成只读。
+  const permission = !task.skill ? "可写 · 逐次确认"
+    : task.authorization === "write"
+      ? (task.authorized_write ? "可写 · 已授权" : "可写 · 逐次确认")
+      : "只读";
+  const permissionNote = permission === "只读"
+    ? "只读任务不会修改仓库文件，只读取内容并给出方案与检查结果。"
+    : task.authorized_write
+      ? "本任务的写操作已获授权，后续写入不再逐次确认；改动仍可在「验收与产物」里核对、合入或丢弃。"
+      : "写入前会逐个操作向你确认；产生的改动可在「验收与产物」里核对、合入或丢弃。";
   const primaryLabel = waitingApproval ? "去确认"
     : task.status === "done" ? "查看结果"
       : task.status === "failed" ? "查看问题"
@@ -334,6 +346,13 @@ export default function TaskCard({
     if (!failure || blocked.includes(failure) || failure.includes(blocked)) return blocked;
     return `${blocked}（本次操作：${failure}）`;
   })();
+  // 唯一主行动只做页内跳转，落到既有区块；对应区块不存在时不渲染空链接。
+  const primaryHref = waitingApproval ? "#task-pending"
+    : needsAcceptance ? "#task-delivery"
+      : task.status === "done" ? (hasDelivery ? "#task-delivery" : hasRuns ? "#task-runs" : "")
+        : task.status === "failed" ? (redHint ? "#task-red-hint" : hasRuns ? "#task-runs" : "")
+          : resumable ? "#task-steer"
+            : hasRuns ? "#task-runs" : "";
   const Heading = detail ? "div" : "a";
   const Title = detail ? "h1" : "span";
   const TitleWrap = detail ? "div" : "span";
@@ -354,10 +373,18 @@ export default function TaskCard({
 
       <div class="task-context">
         <span title={task.repo_root || "Facta 当前项目"}>{baseName(task.repo_root)}</span>
+        {detail && task.target_branch ? (
+          <>
+            <i aria-hidden="true" />
+            <span data-testid="task-context-branch">目标分支 {task.target_branch}</span>
+          </>
+        ) : null}
         {detail ? (
           <>
             <i aria-hidden="true" />
             <span>{EXEC_ZH[execMode] || execMode}</span>
+            <i aria-hidden="true" />
+            <span data-testid="task-context-permission">权限：{permission}</span>
           </>
         ) : null}
         {task.worktree && detail ? (
@@ -371,6 +398,13 @@ export default function TaskCard({
           </span>
         ) : null}
       </div>
+
+      {detail ? (
+        <p class="task-permission" data-testid="task-permission-note">
+          {permissionNote}
+          {permission === "只读" ? <a href="/">去发起一次可写任务</a> : null}
+        </p>
+      ) : null}
 
       {detail ? (
         <>
@@ -420,10 +454,13 @@ export default function TaskCard({
       {detail && redHint ? (
         // 只有本次操作刚失败时才用 role="alert"（读屏即时播报）；
         // 页面加载就存在的 blocked_reason 不当作新告警打断读屏。
-        <div class="tp-err task-blocked" data-testid="task-red-hint" role={err ? "alert" : undefined}>{redHint}</div>
+        <div class="tp-err task-blocked" id="task-red-hint" data-testid="task-red-hint" role={err ? "alert" : undefined}>{redHint}</div>
       ) : null}
       <div class="task-actions-main">
         {!detail ? <a class="tp-btn tp-btn-primary" href={taskHref}>{primaryLabel}</a> : null}
+        {detail && primaryHref ? (
+          <a class="tp-btn tp-btn-primary" data-testid="task-primary-action" href={primaryHref}>{primaryLabel}</a>
+        ) : null}
         {detail && task.session_id ? (
           <a class="tp-btn" href={`/chat?${new URLSearchParams({ session: task.session_id, task: task.task_id })}`}>查看执行对话</a>
         ) : null}
@@ -444,7 +481,7 @@ export default function TaskCard({
       {detail ? (
         <div class="tp-detail task-detail">
           {steerable || resumable ? (
-            <section class="task-steer" data-testid="task-steer">
+            <section class="task-steer" data-testid="task-steer" id="task-steer">
               <button
                 type="button"
                 class="task-steer__toggle"
@@ -494,7 +531,7 @@ export default function TaskCard({
           ) : null}
 
           {hasDelivery ? (
-          <details class="task-detail-section" data-testid="task-detail-delivery" open={TERMINAL.includes(task.status) || needsAcceptance || acceptance.cls === "failed"}>
+          <details class="task-detail-section" data-testid="task-detail-delivery" id="task-delivery" open={TERMINAL.includes(task.status) || needsAcceptance || acceptance.cls === "failed"}>
             <summary>
               <span><strong>验收与产物</strong><small>检查交付依据、沙箱改动与合入状态</small></span>
               <span class={`task-badge ${acceptance.cls}`}>{acceptance.label}</span>
@@ -547,7 +584,7 @@ export default function TaskCard({
           />
 
           {hasRuns ? (
-          <details class="task-detail-section" data-testid="task-detail-runs">
+          <details class="task-detail-section" data-testid="task-detail-runs" id="task-runs">
             <summary>
               <span><strong>运行记录</strong><small>查看主 Agent 的 Run、计划与过程事件</small></span>
               <span>{myRuns.length} 条</span>
@@ -572,31 +609,26 @@ export default function TaskCard({
 
           <details class="task-detail-section">
             <summary>
-              <span><strong>技术详情与用量</strong><small>工作区、授权、Token、账单和任务标识</small></span>
+              <span><strong>技术详情与用量</strong><small>沙箱、基线、Token、账单和任务标识</small></span>
               <span>展开</span>
             </summary>
             <div class="task-detail-section__body task-technical">
               <div class="task-technical__grid">
                 <div><span>任务 ID</span><code>{task.task_id}</code></div>
-                <div><span>执行方式</span><strong>{EXEC_ZH[execMode] || execMode}</strong></div>
                 <div><span>历时</span><strong>{duration(task)}</strong></div>
                 <div><span>续跑 / Run</span><strong>{task.continuations} 次 / {task.run_ids?.length ?? 0} 条</strong></div>
                 <div><span>Token</span><strong>{tokens(task.billing?.totals)}</strong></div>
                 <div><span>账单</span><strong>{money(task.billing?.totals)}</strong></div>
               </div>
+              {/* 仓库、目标分支、执行方式、权限已在首屏上下文栏说明（P0-05 第二批），
+                  这里只留排障需要的沙箱路径与基线，避免同一事实两处各说一遍。 */}
               <div class="task-binding" data-testid="task-binding">
-                <strong>工作区与授权</strong>
-                {task.skill ? <span>技能：{task.skill} · {task.authorization === "write" ? "write（可写）" : "readonly（只读）"}</span> : <span>主 Agent（全工具池）</span>}
-                {task.authorized_write ? <span>本任务写操作已授权</span> : null}
-                {bound ? (
-                  <>
-                    {task.repo_root ? <span title={task.repo_root}>项目：{task.repo_root}</span> : null}
-                    {task.worktree ? <span title={task.worktree}>沙箱：{task.worktree}</span> : null}
-                    {task.target_branch ? <span>目标分支：{task.target_branch}</span> : null}
-                    {task.baseline ? <span>基线：{shortSha(task.baseline)}</span> : null}
-                    {task.worktree_branch ? <span>工作分支：{task.worktree_branch}</span> : null}
-                  </>
-                ) : <span>未绑定项目（存量任务）</span>}
+                <strong>工作区细节</strong>
+                {task.skill ? <span>技能：{task.skill}</span> : <span>主 Agent（全工具池）</span>}
+                {task.worktree ? <span title={task.worktree}>沙箱：{task.worktree}</span> : null}
+                {task.baseline ? <span>基线：{shortSha(task.baseline)}</span> : null}
+                {task.worktree_branch ? <span>工作分支：{task.worktree_branch}</span> : null}
+                {bound ? null : <span>未绑定项目（存量任务）</span>}
               </div>
               <div class="tp-actions">
                 <button class="tp-btn" disabled={busy} onClick={showBilling}>{billing ? "收起账单明细" : "查看账单明细"}</button>

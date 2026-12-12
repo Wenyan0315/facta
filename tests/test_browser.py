@@ -1948,6 +1948,130 @@ def test_task_detail_hides_sections_without_data(task_server, browser):
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_detail_loading_empty_and_failure_states(task_server, browser):
+    """P0-05 第二批：详情加载/空/失败各用自己的原文，不和列表共用一句话。
+
+    加载态压住 `/api/tasks**`（含 SSE）：请求不响应，页面停在「正在读取任务…」。
+    失败态返回 503 并断开 SSE，避免推送快照把错误态覆盖掉；放开后点「重试」
+    必须能渲染出任务详情——错误提示给的是可执行动作，不是只解释原因。
+    """
+    base, repo = task_server
+
+    page = browser.new_page()
+    page.route("**/api/tasks**", lambda route: None)   # 不响应 = 一直是加载中
+    page.goto(f"{base}/tasks?task={uuid.uuid4().hex}")
+    loading = page.get_by_test_id("task-detail-loading")
+    loading.wait_for()
+    assert "正在读取任务" in loading.inner_text()
+    assert page.get_by_role("link", name="返回任务列表").is_visible()
+    page.close()
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={uuid.uuid4().hex}")
+    empty = page.get_by_test_id("task-detail-empty")
+    empty.wait_for()
+    assert "找不到该任务。它可能已被删除，或链接里的任务标识不对。" in empty.inner_text()
+    assert empty.get_by_role("link", name="返回任务列表").get_attribute("href").startswith("/tasks")
+    # 任务不存在不是输入错误：空态不用红色告警打断读屏
+    assert page.locator('[data-testid="task-detail-empty"][role="alert"]').count() == 0
+    page.close()
+
+    task_id = _seed_task(repo.parent, "详情失败态恢复")
+
+    def broken(route):
+        if urlsplit(route.request.url).path.startswith("/api/tasks"):
+            route.fulfill(
+                status=503, content_type="application/json",
+                body=json.dumps({"detail": "服务暂时不可用"}),
+            )
+        else:
+            route.continue_()
+
+    page = browser.new_page()
+    page.route("**/api/tasks**", broken)
+    page.goto(f"{base}/tasks?task={task_id}")
+    err = page.get_by_test_id("task-detail-error")
+    err.wait_for()
+    text = err.inner_text()
+    assert "读取任务失败" in text and "服务暂时不可用" in text
+    page.unroute("**/api/tasks**")
+    err.get_by_role("button", name="重试").click()
+    page.locator(f'[data-testid="task-card"][data-task-id="{task_id}"]').wait_for()
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_detail_coding_context_and_permission_hint(task_server, browser):
+    """P0-05 第二批：详情首屏回答「改哪个仓库、哪条分支、我能写吗」。
+
+    只读任务给一句后果说明 + 「去发起一次可写任务」出口；可写任务说明逐次确认；
+    主 Agent 任务服务端恒报 readonly，但写入由逐次确认把关，不能标成只读。
+    """
+    base, repo = task_server
+    readonly_id = _seed_task(
+        repo.parent, "只读任务的写入边界", skill="review", authorization="readonly",
+        repo_root=str(repo), target_branch="main",
+    )
+    write_id = _seed_task(
+        repo.parent, "可写任务的逐次确认", skill="demo", authorization="write",
+        repo_root=str(repo), target_branch="main",
+    )
+    main_id = _seed_task(repo.parent, "主 Agent 任务不标只读", repo_root=str(repo))
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={readonly_id}")
+    page.locator(f'[data-testid="task-card"][data-task-id="{readonly_id}"]').wait_for()
+    assert page.get_by_test_id("task-context-branch").inner_text() == "目标分支 main"
+    assert page.get_by_test_id("task-context-permission").inner_text() == "权限：只读"
+    note = page.get_by_test_id("task-permission-note")
+    assert "只读任务不会修改仓库文件" in note.inner_text()
+    assert note.get_by_role("link", name="去发起一次可写任务").get_attribute("href") == "/"
+    # 技术详情不再重复仓库/分支/授权：同一事实只在一处说
+    technical = page.locator(".task-technical").evaluate("el => el.textContent")
+    assert "目标分支" not in technical and "readonly" not in technical
+
+    page.goto(f"{base}/tasks?task={write_id}")
+    page.locator(f'[data-testid="task-card"][data-task-id="{write_id}"]').wait_for()
+    assert page.get_by_test_id("task-context-permission").inner_text() == "权限：可写 · 逐次确认"
+    assert "写入前会逐个操作向你确认" in page.get_by_test_id("task-permission-note").inner_text()
+
+    page.goto(f"{base}/tasks?task={main_id}")
+    page.locator(f'[data-testid="task-card"][data-task-id="{main_id}"]').wait_for()
+    assert page.get_by_test_id("task-context-permission").inner_text() == "权限：可写 · 逐次确认"
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_detail_primary_action_targets_section(task_server, browser):
+    """P0-05 第二批：详情首屏只有一个主行动，href 指向既有区块（不新增写路径）。"""
+    base, repo = task_server
+    contract = {
+        "items": [{"id": "AC1", "statement": "可核对", "required": True, "evidence": {"kind": "human"}}],
+    }
+    cases = [
+        (_seed_task(repo.parent, "待确认的主行动", status="waiting-approval"),
+         "去确认", "#task-pending"),
+        (_seed_task(
+            repo.parent, "待验收的主行动", status="waiting-steer", acceptance=contract,
+            outcome_evidence="unverified:incomplete",
+        ), "核对并确认", "#task-delivery"),
+        (_seed_task(repo.parent, "完成态的主行动", acceptance=contract),
+         "查看结果", "#task-delivery"),
+        (_seed_task(repo.parent, "失败态的主行动", status="failed", blocked_reason="执行中断：无法定位文件"),
+         "查看问题", "#task-red-hint"),
+    ]
+    page = browser.new_page()
+    for task_id, label, target in cases:
+        page.goto(f"{base}/tasks?task={task_id}")
+        primary = page.get_by_test_id("task-primary-action")
+        primary.wait_for()
+        assert primary.inner_text() == label
+        assert primary.get_attribute("href") == target
+        assert page.locator(".task-actions-main a.tp-btn-primary").count() == 1
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
 def test_collaboration_collapsed_by_default_and_expands(task_server, browser):
     """协作区默认一行摘要且不拉明细；展开后出现分工卡（复审 §6.2）。"""
     base, repo = task_server
