@@ -73,14 +73,14 @@
 
 ## 7. 怎么算完成
 
-本 PR 只定口径（PRD + 验收清单骨架），实现分两个 PR 落地：
+本 PR 只定口径（PRD + 验收清单骨架），实现分两个 PR 落地（已合并：#210 接口、#212 UI）：
 
-- [ ] 接口：`DELETE /api/projects/{name}` + `repo_exists`；路径仍存在 409、未登记 404（pytest）
-- [ ] UI：失效条目才出现「移除登记」与确认行；路径存在的项目看不到入口（浏览器断言）
-- [ ] 移除后记忆桶文件仍在、重新登记后 `learned_path` 与内容不变（pytest + 浏览器）
-- [ ] 第 4 节文案逐字出现
-- [ ] 回归：`pytest -q tests/test_projects.py tests/test_app.py`、`pytest -q tests/test_browser.py`
-- [ ] 首条任务冒烟：沿用 `test_delegate_task_confirm_approve_done`（本改动不碰任务链路）
+- [x] 接口：`DELETE /api/projects/{name}` + `repo_exists`；路径仍存在 409、未登记 404（pytest）
+- [x] UI：失效条目才出现「移除登记」与确认行；路径存在的项目看不到入口（浏览器断言）
+- [x] 移除后记忆桶文件仍在、重新登记后 `learned_path` 与内容不变（pytest + 浏览器）
+- [x] 第 4 节文案逐字出现
+- [x] 回归：`pytest -q tests/test_projects.py tests/test_app.py`、`pytest -q tests/test_browser.py`
+- [x] 首条任务冒烟：沿用 `test_delegate_task_confirm_approve_done`（本改动不碰任务链路）
 
 ## 8. 失败时用户看到什么
 
