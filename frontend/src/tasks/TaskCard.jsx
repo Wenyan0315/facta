@@ -3,14 +3,13 @@ import {
   archiveTask,
   cancelTask,
   fetchTaskBilling,
-  fetchTaskWorktree,
   restoreTask,
   resumeTask,
-  settleTaskWorktree,
   steerRun,
 } from "./api.js";
 import ApprovalPanel from "./ApprovalPanel.jsx";
 import AcceptancePanel, { acceptanceChip, awaitingAcceptance } from "./AcceptancePanel.jsx";
+import ChangePanel from "./ChangePanel.jsx";
 import Markdown from "./Markdown.jsx";
 import RunDetail from "./RunDetail.jsx";
 import SubtaskPanel from "./SubtaskPanel.jsx";
@@ -45,12 +44,6 @@ const EXEC_ZH = {
 const MERGE_ZH = { none: "未合入", merged: "已合入", conflicted: "冲突", discarded: "已丢弃" };
 const MERGE_CLS = { none: "pending", merged: "done", conflicted: "blocked", discarded: "cancelled" };
 const VERIF_ZH = { passed: "通过", failed: "失败", not_run: "未运行", skipped: "跳过" };
-const SEGMENTS = [
-  ["committed", "已提交未合入"],
-  ["staged", "已暂存"],
-  ["unstaged", "未暂存"],
-  ["untracked", "未跟踪"],
-];
 
 function money(total) {
   const cost = total?.llm_cost;
@@ -91,47 +84,6 @@ const baseName = (path) => {
   return parts[parts.length - 1] || path;
 };
 
-function fileChunks(text) {
-  const chunks = [];
-  for (const line of text.split("\n")) {
-    if (line.startsWith("diff --git ")) {
-      chunks.push({ name: line.split(" b/").pop(), lines: [line] });
-    } else if (chunks.length) {
-      chunks[chunks.length - 1].lines.push(line);
-    } else {
-      chunks.push({ name: null, lines: [line] });
-    }
-  }
-  return chunks;
-}
-
-function DiffView({ wt }) {
-  if (!wt.segments) return <pre class="tp-changes">{wt.changes || "（无改动）"}</pre>;
-  return (
-    <div data-testid="task-diff">
-      {wt.baseline_inferred ? <div class="tp-warn">基线为推断值</div> : null}
-      {SEGMENTS.map(([key, label]) => {
-        const text = wt.segments[key] || "";
-        if (!text) return <div class="detail-muted muted">{label}：（无）</div>;
-        return (
-          <details key={key} open>
-            <summary class="detail-muted">{label}</summary>
-            {fileChunks(text).map((chunk, index) =>
-              chunk.name ? (
-                <details key={index}>
-                  <summary class="tp-chip">{chunk.name}</summary>
-                  <pre class="tp-changes">{chunk.lines.join("\n")}</pre>
-                </details>
-              ) : (
-                <pre class="tp-changes" key={index}>{chunk.lines.join("\n")}</pre>
-              ))}
-          </details>
-        );
-      })}
-    </div>
-  );
-}
-
 export default function TaskCard({
   task, runs, detail, projectName, subtaskSummary = null, onChanged, onNotice,
 }) {
@@ -140,9 +92,6 @@ export default function TaskCard({
   const [steerText, setSteerText] = useState("");
   const [billing, setBilling] = useState(null);
   const [openRun, setOpenRun] = useState(null);
-  const [wt, setWt] = useState(null);
-  const [settleR, setSettleR] = useState(null);
-  const [stale, setStale] = useState(false);
   const [checksOpen, setChecksOpen] = useState(false);
   // 调整方向 / 补充说明默认收起为一行（复审 §6.1）：用户主动展开才渲染输入区，
   // 避免每次打开详情都铺一块输入面板；默认焦点仍留在当前进展上。
@@ -179,41 +128,6 @@ export default function TaskCard({
   };
   const showBilling = () => act(async () => {
     setBilling(billing ? null : await fetchTaskBilling(task.task_id));
-  });
-  const loadWt = () => act(async () => {
-    if (wt !== null) {
-      setWt(null);
-      return;
-    }
-    setWt(await fetchTaskWorktree(task.task_id));
-  });
-  const recheck = () => act(async () => {
-    setStale(false);
-    setSettleR(null);
-    setWt(await fetchTaskWorktree(task.task_id));
-  });
-  const settleWt = (action) => act(async () => {
-    try {
-      const result = await settleTaskWorktree(task.task_id, action, wt?.candidate || task.candidate);
-      setSettleR(result);
-      setStale(false);
-      setWt(null);
-    } catch (error) {
-      if (/重新核验|重新生成预览|确认版本/.test(error.message) || (error.status === 409 && /失效/.test(error.message))) {
-        setStale(true);
-        setSettleR(null);
-        setWt(await fetchTaskWorktree(task.task_id));
-        return;
-      }
-      throw error;
-    }
-  });
-
-  const rebindWt = () => act(async () => {
-    const result = await settleTaskWorktree(task.task_id, "rebind");
-    setSettleR(result);
-    setWt(null);
-    onChanged?.();
   });
   // 归档/恢复（PRD prd-task-archive.md）：动作成功后卡片通常立刻离场，回执只能
   // 交给列表（onNotice）显示；失败也走同一处，列表视图没有详情区的红字位。
@@ -259,29 +173,11 @@ export default function TaskCard({
   const mergeLabel = mergeStatus === "merged"
     ? `已合入${task.merge_commit ? ` ${shortSha(task.merge_commit)}` : ""}`
     : MERGE_ZH[mergeStatus] || mergeStatus;
-  const cleanupFailed = (settleR?.status === "merged" && settleR?.cleared === false)
-    || /清理失败/.test(`${task.disposition?.status ?? ""}${task.disposition?.detail ?? ""}`);
+  const cleanupFailed = /清理失败/.test(`${task.disposition?.status ?? ""}${task.disposition?.detail ?? ""}`);
   const canSettle = !["queued", "running", "waiting-approval"].includes(task.status) && !cancelling;
-  // IR-02：归属冲突需要「按现场重新绑定」这一条可执行恢复动作；冲突可能
-  // 来自任务记录、预览响应或本次操作的错误信息。
-  const canRebind = Boolean(
-    wt?.recovery?.includes("rebind")
-    || settleR?.status === "conflict"
-    || /归属冲突/.test(`${task.blocked_reason || ""}${err || ""}`),
-  );
   const hasMergeState = mergeStatus !== "none" || cleanupFailed || (task.worktree && canSettle);
   const acceptance = acceptanceChip(task);
   const needsAcceptance = awaitingAcceptance(task);
-  // 动态详情（复审 §6.1）：没有交付数据就不渲染「验收与产物」，没有 Run 就不渲染
-  // 「运行记录」——避免整页都是可折叠区块、点开却是空的。空事实仍由上面的
-  // 「其他状态」一行如实说明（无检查记录 / 未设置验收）。
-  const hasDelivery = Boolean(
-    task.acceptance
-    || (Array.isArray(task.acceptance_results) && task.acceptance_results.length)
-    || task.worktree
-    // 已合入/已丢弃但沙箱已收口的任务同样有交付事实（合入提交号在验收区里）
-    || mergeStatus !== "none",
-  );
   const hasRuns = myRuns.length > 0;
   // 详情四态只默认展示「需要关注」的事实；完成/未设置/未合入收进一行次要文案，
   // 避免每次打开任务都铺一块同权重的大网格（简单模式 Spec §4）。
@@ -327,8 +223,8 @@ export default function TaskCard({
   const permissionNote = permission === "只读"
     ? "只读任务不会修改仓库文件，只读取内容并给出方案与检查结果。"
     : task.authorized_write
-      ? "本任务的写操作已获授权，后续写入不再逐次确认；改动仍可在「验收与产物」里核对、合入或丢弃。"
-      : "写入前会逐个操作向你确认；产生的改动可在「验收与产物」里核对、合入或丢弃。";
+      ? "本任务的写操作已获授权，后续写入不再逐次确认；改动仍可在「文件变更」里核对、合入或丢弃。"
+      : "写入前会逐个操作向你确认；产生的改动可在「文件变更」里核对、合入或丢弃。";
   const primaryLabel = waitingApproval ? "去确认"
     : task.status === "done" ? "查看结果"
       : task.status === "failed" ? "查看问题"
@@ -349,7 +245,7 @@ export default function TaskCard({
   // 唯一主行动只做页内跳转，落到既有区块；对应区块不存在时不渲染空链接。
   const primaryHref = waitingApproval ? "#task-pending"
     : needsAcceptance ? "#task-delivery"
-      : task.status === "done" ? (hasDelivery ? "#task-delivery" : hasRuns ? "#task-runs" : "")
+      : task.status === "done" ? "#task-delivery"
         : task.status === "failed" ? (redHint ? "#task-red-hint" : hasRuns ? "#task-runs" : "")
           : resumable ? "#task-steer"
             : hasRuns ? "#task-runs" : "";
@@ -530,49 +426,17 @@ export default function TaskCard({
             </section>
           ) : null}
 
-          {hasDelivery ? (
-          <details class="task-detail-section" data-testid="task-detail-delivery" id="task-delivery" open={TERMINAL.includes(task.status) || needsAcceptance || acceptance.cls === "failed"}>
-            <summary>
-              <span><strong>验收与产物</strong><small>检查交付依据、沙箱改动与合入状态</small></span>
-              <span class={`task-badge ${acceptance.cls}`}>{acceptance.label}</span>
-            </summary>
-            <div class="task-detail-section__body">
-              <AcceptancePanel task={task} onChanged={onChanged} />
-              {task.worktree ? (
-                <div class="tp-billing" data-testid="task-sandbox">
-                  <div class="detail-muted">
-                    {canSettle ? "沙箱改动尚未进入主工作区，确认预览后再合入。" : "任务停止后可核对和收口沙箱改动。"}
-                  </div>
-                  <div class="tp-actions">
-                    <button class="tp-btn" disabled={busy} onClick={loadWt}>{wt === null ? "查看改动" : "收起改动"}</button>
-                    {canRebind ? (
-                      <button class="tp-btn" disabled={busy} onClick={rebindWt}>按现场重新绑定</button>
-                    ) : null}
-                    {stale ? (
-                      <>
-                        <button class="tp-btn" disabled>产物已变化，请重新核验</button>
-                        <button class="tp-btn" disabled={busy} onClick={recheck}>重新核验</button>
-                      </>
-                    ) : (
-                      <button class="tp-btn" disabled={busy || !canSettle} onClick={() => settleWt("merge")}>
-                        {settleR?.status === "conflict" ? "重试合入" : "合并入库"}
-                      </button>
-                    )}
-                    <button class="tp-btn tp-btn-danger" disabled={busy || !canSettle} onClick={() => settleWt("discard")}>丢弃改动</button>
-                  </div>
-                  {wt !== null ? <DiffView wt={wt} /> : null}
-                </div>
-              ) : null}
-              {settleR || cleanupFailed ? (
-                <div class="detail-muted">
-                  沙箱收口：{settleR?.result || "清理失败"}{settleR?.detail ? `（${settleR.detail}）` : ""}
-                  {settleR?.status === "conflict" ? " · 冲突可重试，候选已保留" : ""}
-                  {cleanupFailed ? <button class="tp-btn" onClick={() => settleWt("merge")}>重试清理</button> : null}
-                </div>
-              ) : null}
-            </div>
-          </details>
-          ) : null}
+          {/* 交付主列（P0-06）：变更 → 检查 → 验收按顺序铺开，不再收进折叠区。
+              每个面板自己承担空／加载／失败／写入受限四态，不拿空面板充数。 */}
+          <div class="task-delivery" id="task-delivery" data-testid="task-detail-delivery">
+            <ChangePanel
+              task={task}
+              canSettle={canSettle}
+              readonly={permission === "只读"}
+              onChanged={onChanged}
+            />
+            <AcceptancePanel task={task} onChanged={onChanged} />
+          </div>
 
           <SubtaskPanel
             taskId={task.task_id}

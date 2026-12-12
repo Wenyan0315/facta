@@ -1,0 +1,49 @@
+# 验收：任务交付面板（P0-06）
+
+- 日期：2026-12-12 ｜ 环境：macOS（本地）+ GitHub Actions（ubuntu-22.04 / macos-latest，py3.11–3.12）
+- 关联 PRD：[prd-task-delivery-panels](prd-task-delivery-panels.md)
+- 关联 ADR：[121-code-delivery-default-scenario](decisions/121-code-delivery-default-scenario.md)
+- 分批：本清单随两个 PR 更新——变更面板（PR1）、检查与验收面板（PR2）。
+
+## 1. 浏览器验收
+
+| # | 场景 | 步骤 | 预期 | 结果 | 证据 |
+|---|---|---|---|---|---|
+| 1 | 变更空态：直接写 | 打开无沙箱的可写任务详情 | 「当前无法提供变更预览。本任务直接写在仓库里，Facta 没有保留它的改动快照。」且全页不出现「无改动」 | 通过 | `tests/test_browser.py::test_task_change_panel_never_fakes_no_changes` |
+| 2 | 变更空态：只读 | 打开只读技能任务详情 | 「只读任务不会修改仓库文件。」+「去发起一次可写任务」→ `/` | 通过 | 同上 |
+| 3 | 变更空态：已收口 | 打开 `merge_status=merged` 且沙箱已清理的任务 | 「已确认无沙箱改动。」+ 合入短 SHA | 通过 | 同上 |
+| 4 | 变更空态：无法判断 | 打开没有沙箱也没有收口记录的旧任务 | 「暂时无法判断变更状态。」 | 通过 | 同上 |
+| 5 | 未加载与合入门槛 | 打开有 worktree 的任务 | 「还没有加载文件变更。」+「查看文件变更」；「合并入库」在预览加载前禁用 | 通过 | `tests/test_browser.py::test_task_change_panel_loads_segments_and_warns` |
+| 6 | 四段与逐文件 diff | 点「查看文件变更」 | 四段标签齐全；两处 `diff --git` 各成可展开文件块 | 通过 | 同上 |
+| 7 | 基线推断警示 | 预览返回 `baseline_inferred=true` | 四段上方出现「基线为推断值」 | 通过 | 同上 |
+| 8 | 合入／丢弃同上下文 | 预览加载后 | 「合并入库」「丢弃改动」与 diff 同处变更面板 | 通过 | 同上 |
+| 9 | 预览失败可重试 | 首次 GET worktree 返回 503，点「重试」后成功 | 「变更预览读取失败：服务暂时不可用。」+「重试」→ 重试后渲染 diff | 通过 | `tests/test_browser.py::test_task_change_panel_retries_failed_preview_and_stale_candidate` |
+| 10 | 候选失效必须重新核验 | 合入返回 409「候选内容或目标已变化」 | 「产物已变化，请重新核验」；「合并入库」换成禁用态；点「重新核验」重拉预览 | 通过 | 同上 |
+| 11 | 窄屏不挤压 | 390px 打开已加载 diff 的变更面板 | 页面无横向溢出；「合并入库」「丢弃按钮」可见 | 通过 | `test_task_change_panel_loads_segments_and_warns` |
+| 12 | 检查面板五种结果 | 分别打开无记录、全通过、部分失败、未运行、跳过任务 | 汇总与逐条结果如实呈现；后四种不出现「检查已通过」 | 待 PR2 | 计划 `test_check_truth_never_writes_unrun_as_passed` 迁到检查面板 |
+| 13 | 验收面板空与待验收 | 打开无契约任务与待验收任务 | 无契约显示「未设置验收」；待验收不展开 Run 也能「确认通过」 | 待 PR2 | 复用既有 `test_task_acceptance_*` |
+
+## 2. 首条任务冒烟
+
+- [ ] 环境：干净树 / 全新数据根 / 命令：`bash scripts/start.sh --mock`
+- [ ] 受试者：未读过 README 与 docs 的 ____（本批未招募）
+- [ ] 起点：仓库地址 +「把第一条任务跑起来」｜终点：任务面板出现 `done` 任务且结果可打开
+- [ ] 计时：____ → ____，总计 ____（上限 10:00）
+- [ ] 终点是任务面板出现 `done` 任务且结果可打开，不是「服务已启动」
+- [ ] 全程未接受口头指路、未打开 README / docs
+- 首个卡点：____ → 问题单：____
+- **未验收原因**：本批只改详情主列的呈现与收口上下文，未安排新的首次用户样本；
+  按 ADR 120 口径如实记「未验收」，不写成「已通过」。已自动化的部分见 §1 与 §3。
+
+## 3. 回归
+
+- [ ] 浏览器测试：`python -m pytest -q tests/test_browser.py -k "change_panel or delivery or detail"` → 读数见 PR
+- [ ] 静态检查：`ruff check src/ evals/ tests/`；`mypy` → 见 PR
+- [ ] 前端构建：`cd frontend && npm run build` → 产物与入库一致（CI `git diff --exit-code src/facta/server/static/fw/`）
+- [ ] CI：见本 PR 的 Actions 终态（文档契约、全量测试、浏览器冒烟、构建一致性）
+
+## 4. 结论
+
+- 通过 / 不通过：变更面板四态、四段 diff、候选失效与窄屏的自动化验收通过；
+  检查／验收面板行待 P0-06 第二个 PR 收口。十分钟首条任务人工项未验收（原因见 §2）。
+- 未验收项及原因：十分钟首条任务人工验收缺新的首次用户样本；与前几批一致，待后续统一安排。

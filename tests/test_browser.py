@@ -1989,17 +1989,23 @@ def test_done_task_primary_action_reads_view_result(task_server, browser):
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
-def test_task_detail_hides_sections_without_data(task_server, browser):
-    """动态详情（复审 §6.1）：无交付数据不渲染验收区，无 Run 不渲染运行记录。"""
+def test_task_detail_delivery_panels_show_honest_empty_facts(task_server, browser):
+    """P0-06：交付主列常驻，没有数据时给缺失原文，不拿空面板或成功色充数。"""
     base, repo = task_server
-    plain_id = _seed_task(repo.parent, "动态详情 · 无交付数据")
+    plain_id = _seed_task(repo.parent, "交付主列 · 无交付数据")
     page = browser.new_page()
     page.goto(f"{base}/tasks?task={plain_id}")
     page.wait_for_selector('[data-testid="task-card"]')
-    assert page.locator('[data-testid="task-detail-delivery"]').count() == 0
+    delivery = page.get_by_test_id("task-detail-delivery")
+    delivery.wait_for()
+    assert page.get_by_test_id("task-changes").count() == 1
+    assert "暂时无法判断变更状态。" in page.get_by_test_id("change-undetermined").inner_text()
+    # 验收面板如实说「未设置」，不能因为任务 done 就显示通过
+    assert page.get_by_test_id("acceptance-panel").count() == 1
+    assert "未设置验收" in delivery.inner_text()
+    assert "检查已通过" not in page.locator('[data-testid="task-card"]').inner_text()
+    # 无 Run 仍不渲染运行记录；技术详情始终存在（只是默认折叠）
     assert page.locator('[data-testid="task-detail-runs"]').count() == 0
-    assert page.locator('[data-testid="acceptance-panel"]').count() == 0
-    # 技术详情始终有数据，保持存在（只是默认折叠）
     assert page.locator(".task-technical").count() == 1
     page.close()
 
@@ -2136,6 +2142,161 @@ def test_task_detail_primary_action_targets_section(task_server, browser):
         assert primary.inner_text() == label
         assert primary.get_attribute("href") == target
         assert page.locator(".task-actions-main a.tp-btn-primary").count() == 1
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_change_panel_never_fakes_no_changes(task_server, browser):
+    """P0-06：没有 worktree 时按事实分四种原文，任何一种都不写成「无改动」。"""
+    base, repo = task_server
+    cases = [
+        (_seed_task(
+            repo.parent, "变更面板 · 只读", skill="review", authorization="readonly",
+            repo_root=str(repo), target_branch="main",
+        ), "change-readonly", "只读任务不会修改仓库文件。"),
+        (_seed_task(
+            repo.parent, "变更面板 · 直接写", skill="demo", authorization="write",
+            repo_root=str(repo),
+        ), "change-no-preview", "当前无法提供变更预览。本任务直接写在仓库里，Facta 没有保留它的改动快照。"),
+        (_seed_task(
+            repo.parent, "变更面板 · 已收口", merge_status="merged",
+            merge_commit="a" * 40, disposition={"status": "merged", "detail": "已合入"},
+        ), "change-settled", "已确认无沙箱改动。"),
+        (_seed_task(repo.parent, "变更面板 · 无法判断"),
+         "change-undetermined", "暂时无法判断变更状态。"),
+    ]
+    page = browser.new_page()
+    for task_id, testid, copy in cases:
+        page.goto(f"{base}/tasks?task={task_id}")
+        panel = page.get_by_test_id(testid)
+        panel.wait_for()
+        assert copy in panel.inner_text()
+        assert "无改动" not in page.get_by_test_id("task-changes").inner_text()
+    # 只读任务给可执行出口，不让用户卡在一条本来就不能写的任务上
+    page.goto(f"{base}/tasks?task={cases[0][0]}")
+    assert page.get_by_test_id("change-readonly").get_by_role(
+        "link", name="去发起一次可写任务").get_attribute("href") == "/"
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_change_panel_loads_segments_and_warns(task_server, browser):
+    """P0-06：点「查看文件变更」拉到四段与逐文件 diff，合入前能看到候选警示。"""
+    base, repo = task_server
+    task_id = _seed_task(
+        repo.parent, "变更面板 · 多文件 diff", status="done",
+        worktree=str(repo.parent / "wt-diff"), target_branch="main", baseline="b" * 40,
+        verifications=[{"name": "pytest -q", "result": "passed", "candidate": "cand-1"}],
+    )
+    payload = {
+        "changes": "M a.py\nM b.py",
+        "segments": {
+            "committed": (
+                "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n+one\n"
+                "diff --git a/b.py b/b.py\n--- a/b.py\n+++ b/b.py\n+two\n"
+            ),
+            "staged": "",
+            "unstaged": "",
+            "untracked": "=== c.txt ===\nnew\n",
+        },
+        "baseline_inferred": True,
+        "candidate": "cand-1",
+        "state": "ok",
+        "verifications": [],
+    }
+    page = browser.new_page()
+    page.route(
+        f"**/api/tasks/{task_id}/worktree",
+        lambda route: route.fulfill(
+            status=200, content_type="application/json",
+            body=json.dumps(payload, ensure_ascii=False),
+        ) if route.request.method == "GET" else route.continue_(),
+    )
+    page.goto(f"{base}/tasks?task={task_id}")
+    page.get_by_test_id("task-changes").wait_for()
+    # 未加载前合入禁用：先看 diff 再决定，避免空候选直接 409
+    assert page.get_by_role("button", name="合并入库").is_disabled()
+    page.get_by_role("button", name="查看文件变更").click()
+    diff = page.get_by_test_id("task-diff")
+    diff.wait_for()
+    text = diff.inner_text()
+    for label in ("已提交未合入", "已暂存", "未暂存", "未跟踪"):
+        assert label in text
+    assert "基线为推断值" in text
+    assert page.get_by_test_id("diff-file").count() == 2
+    assert page.get_by_role("button", name="合并入库").is_enabled()
+    # 合入与丢弃和 diff 同处一块
+    panel = page.get_by_test_id("task-changes")
+    assert panel.get_by_role("button", name="丢弃改动").count() == 1
+    # 窄屏：diff 自身滚动，页面不横向溢出，收口按钮不被遮挡
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert panel.get_by_role("button", name="丢弃改动").is_visible()
+    assert panel.get_by_role("button", name="合并入库").is_visible()
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_change_panel_retries_failed_preview_and_stale_candidate(task_server, browser):
+    """P0-06：预览读取失败可重试；候选一变必须重新核验后才能再合入。"""
+    base, repo = task_server
+    task_id = _seed_task(
+        repo.parent, "变更面板 · 失败重试", status="done",
+        worktree=str(repo.parent / "wt-retry"), target_branch="main",
+    )
+    payload = {
+        "changes": "M a.py",
+        "segments": {
+            "committed": "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n+one\n",
+            "staged": "", "unstaged": "", "untracked": "",
+        },
+        "baseline_inferred": False,
+        "candidate": "cand-1",
+        "state": "ok",
+        "verifications": [],
+    }
+    calls = {"get": 0, "post": 0}
+
+    def handler(route):
+        if route.request.method == "GET":
+            calls["get"] += 1
+            if calls["get"] == 1:
+                route.fulfill(
+                    status=503, content_type="application/json",
+                    body=json.dumps({"detail": "服务暂时不可用"}),
+                )
+                return
+            route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(payload, ensure_ascii=False),
+            )
+            return
+        calls["post"] += 1
+        route.fulfill(
+            status=409, content_type="application/json",
+            body=json.dumps({"detail": "候选内容或目标已变化，请重新生成预览并确认"}),
+        )
+
+    page = browser.new_page()
+    page.route(f"**/api/tasks/{task_id}/worktree", handler)
+    page.goto(f"{base}/tasks?task={task_id}")
+    page.get_by_role("button", name="查看文件变更").click()
+    failure = page.get_by_test_id("change-load-error")
+    failure.wait_for()
+    assert "变更预览读取失败" in failure.inner_text() and "服务暂时不可用" in failure.inner_text()
+    failure.get_by_role("button", name="重试").click()
+    page.get_by_test_id("task-diff").wait_for()
+
+    page.get_by_role("button", name="合并入库").click()
+    stale = page.get_by_test_id("change-stale")
+    stale.wait_for()
+    assert "产物已变化，请重新核验" in stale.inner_text()
+    assert page.get_by_role("button", name="合并入库").count() == 0
+    calls_before = calls["get"]
+    stale.get_by_role("button", name="重新核验").click()
+    page.get_by_test_id("task-diff").wait_for()
+    assert page.get_by_test_id("change-stale").count() == 0
+    assert calls["get"] > calls_before
     page.close()
 
 
