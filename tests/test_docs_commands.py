@@ -43,6 +43,7 @@ def test_minimal_skill_example_is_installable(tmp_path):
     section = README.split("## 最小技能包 / Minimal Skill Package", 1)[1].split("\n## ", 1)[0]
     blocks = re.findall(r"```markdown\n(.*?)```", section, re.DOTALL)
     assert blocks, "README 最小技能包缺少 SKILL.md 示例"
+    assert "name: hello-skill" in blocks[0], "README 最小技能包示例块抽取错位"
     skill_dir = tmp_path / "hello-skill"
     skill_dir.mkdir()
     (skill_dir / "SKILL.md").write_text(blocks[0], encoding="utf-8")
@@ -52,7 +53,9 @@ def test_minimal_skill_example_is_installable(tmp_path):
     assert parsed.description
     assert parsed.body.strip()
     assert parsed.compatible
-    assert "--data-binary @hello-skill.zip" in section
+    # 端点路径才是照抄就会 404 的漂移点；命令细节留给脚本自身。
+    assert "/api/skills/upload" in section
+    assert "/api/skills/install" in section
     assert '"mode":"enable"' in section
 
 
