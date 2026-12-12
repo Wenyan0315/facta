@@ -5,7 +5,7 @@
 // 114 红线：往**工作仓**写目录须显式同意 ⇒ 切到就地式时先出确认行（含
 // 「连旧三桶一起搬过去」勾选），点确认才发 PUT。切回集中式不写工作仓，直接发。
 import { useState } from "preact/hooks";
-import { putProject } from "./api.js";
+import { deleteProject, putProject } from "./api.js";
 
 export const MODE_ZH = {
   centralized: "集中式（data/projects/<名>/learned）",
@@ -20,9 +20,28 @@ function actionableSwitchError(message) {
 export default function ProjectsPanel({ projects, onChanged }) {
   // asking = 正在等显式确认的那条项目名；一次只问一个（写工作仓是重动作）
   const [asking, setAsking] = useState(null);
+  // removing = 正在等「移除登记」确认的项目名（PROD-12：只对失效路径开放）
+  const [removing, setRemoving] = useState(null);
+  const [removed, setRemoved] = useState("");
   const [migrate, setMigrate] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
+
+  const doRemove = async (name, learnedPath) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await deleteProject(name);
+      setRemoving(null);
+      setRemoved(`已移除登记：${name}。记忆仍保留在 ${learnedPath}。`);
+      onChanged?.();
+    } catch (e) {
+      // 409「项目路径仍存在」等原样显示原因，不猜
+      setErr(`移除登记失败。${e.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const doSwitch = async (name, mode, opts = {}) => {
     setBusy(true);
@@ -42,6 +61,9 @@ export default function ProjectsPanel({ projects, onChanged }) {
     <details class="tp-projects" data-testid="projects-panel" open>
       <summary>已登记项目（{(projects || []).length}）</summary>
       {err ? <div class="tp-err" role="alert">{err}</div> : null}
+      {removed ? (
+        <div class="tp-notice" role="status" data-testid="project-remove-notice">{removed}</div>
+      ) : null}
       {(projects || []).length === 0 ? (
         <p class="muted">
           还没有登记项目。在下方填写项目名称和本地 Git 仓库目录；登记后，委派任务时可直接选择，并沿用它的项目记忆。
@@ -53,12 +75,48 @@ export default function ProjectsPanel({ projects, onChanged }) {
             <strong>{p.name}</strong>
             <span class="muted">{p.repo_root}</span>
             <span class="tp-chip">{MODE_ZH[p.memory_mode] || p.memory_mode}</span>
+            {p.repo_exists === false ? (
+              <span class="tp-chip tp-chip--warn" data-testid="project-missing">路径不存在</span>
+            ) : null}
           </div>
           <div class="muted tp-project-path">记忆：{p.learned_path}</div>
           <div class="tp-actions">
             <a class="tp-btn" href={`/?${new URLSearchParams({ compose: "task", project: p.name })}`}>委派任务</a>
             <a class="tp-btn" href={`/tasks?${new URLSearchParams({ project: p.name })}`}>查看任务</a>
           </div>
+
+          {/* PROD-12：只在 repo_root 不存在时给「移除登记」——路径还在时移除登记
+              等于误删入口；后端同样 409 拒绝。只删登记，数据一个字节不动。 */}
+          {p.repo_exists === false ? (
+            removing === p.name ? (
+              <div class="tp-confirm-row" data-testid="project-remove-confirm">
+                <div class="tp-warn">
+                  只移除登记，记忆与磁盘数据均保留；路径恢复后用同名重新登记即可继续使用原有记忆。
+                </div>
+                <div class="tp-actions">
+                  <button class="tp-btn" disabled={busy} onClick={() => setRemoving(null)}>
+                    算了
+                  </button>
+                  <button
+                    class="tp-btn tp-btn-danger"
+                    disabled={busy}
+                    onClick={() => doRemove(p.name, p.learned_path)}
+                  >
+                    {busy ? "移除中…" : "确认移除"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                class="tp-btn"
+                data-testid="project-remove"
+                disabled={busy}
+                onClick={() => setRemoving(p.name)}
+              >
+                移除登记
+              </button>
+            )
+          ) : null}
 
           {p.memory_mode === "centralized" ? (
             asking === p.name ? (

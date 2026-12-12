@@ -510,6 +510,9 @@ body {
 .tp-hint { font-size: 12px; }
 .tp-warn { font-size: 12px; color: #b45309; }
 .tp-err { margin-top: 8px; font-size: 13px; color: var(--danger); white-space: pre-wrap; word-break: break-word; }
+/* 移除登记回执（PROD-12）：动作成功后条目离场，回执留在面板顶部 */
+.tp-notice { margin-top: 8px; padding: 8px 10px; font-size: 13px; color: #067647;
+  background: #ecfdf3; border: 1px solid #abefc6; border-radius: 6px; }
 
 /* 操作行与按钮 */
 .tp-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
@@ -526,6 +529,7 @@ body {
 .tp-meta { display: flex; flex-wrap: wrap; gap: 6px; }
 .tp-chip { font-size: 12px; color: var(--muted); background: var(--panel);
   border: 1px solid var(--border); border-radius: 10px; padding: 1px 8px; }
+.tp-chip--warn { color: #b45309; border-color: #fcd34d; background: #fffbeb; }
 .tp-ok { color: #15803d; border-color: #bbf7d0; background: #f0fdf4; }
 .tp-blocked { margin-top: 4px; font-size: 13px; color: var(--danger); white-space: pre-wrap; }
 .tp-billing { margin-top: 8px; padding: 8px; background: #fff;
