@@ -22,6 +22,7 @@ from facta.core.telemetry import UsageLedger
 from facta.core.types import Message
 from facta.memory.store import Session, SessionStore
 from facta.memory.todos import TodoStore
+from facta.orchestrator.acceptance import DERIVED_CRITERION_ID
 from facta.orchestrator.agent import Agent
 from facta.orchestrator.assemble import AppContext, ensure_persona
 from facta.orchestrator.task import TASK_DONE
@@ -87,9 +88,17 @@ def _wait_task(client: TestClient, tid: str, timeout: float = 90.0) -> str:
     deadline = time.time() + timeout
     status = ""
     while time.time() < deadline:
-        status = client.get(f"/api/tasks/{tid}").json()["status"]
+        view = client.get(f"/api/tasks/{tid}").json()
+        status = view["status"]
         if status in (TASK_DONE, "failed"):
             return status
+        # R3 补：跑过命令的新任务先落 waiting-steer 要求人工证据；本用例只核对
+        # P0-1/2/3 证据链，用既有确认接口替用户完成证据确认。
+        if status == "waiting-steer" and (view.get("acceptance") or {}).get("derived"):
+            client.post(
+                f"/api/tasks/{tid}/acceptance/{DERIVED_CRITERION_ID}/confirm",
+                json={"status": "passed", "detail": "测试夹具确认"},
+            )
         pending = [
             it for it in client.get("/api/approvals", params={"task_id": tid}).json()["approvals"]
             if it["status"] == "pending"

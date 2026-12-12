@@ -45,6 +45,12 @@ export function acceptanceChip(task) {
       : { label: "未设置验收", cls: "pending" };
   }
   const ev = task.outcome_evidence || "";
+  // R3 补：派生契约的结论用「证据」措辞，与用户显式设置的验收区分开
+  if (task.acceptance.derived) {
+    if (ev === "verified") return { label: "证据已确认", cls: "done" };
+    if (ev === "unverified:failed") return { label: "证据未通过", cls: "failed" };
+    return { label: "需确认证据", cls: "pending" };
+  }
   if (ev === "verified") return { label: "通过", cls: "done" };
   if (ev === "unverified:failed") return { label: "未通过", cls: "failed" };
   if (ev === "unverified:incomplete") return { label: "未完成", cls: "pending" };
@@ -64,6 +70,7 @@ export default function AcceptancePanel({ task, onChanged }) {
   const contract = task.acceptance;
   const results = Array.isArray(task.acceptance_results) ? task.acceptance_results : [];
   const items = contract?.items || [];
+  const derived = Boolean(contract?.derived);
   const byId = new Map(results.map((r) => [r.criterion_id, r]));
   const chip = acceptanceChip(task);
   const pending = chip.label === "未完成";
@@ -93,6 +100,9 @@ export default function AcceptancePanel({ task, onChanged }) {
           {chip.label}
         </span>
         <span class="tp-chip">风险 {task.risk_level || "—"}</span>
+        {derived ? (
+          <span class="tp-chip" data-testid="acceptance-derived-mark">自动要求证据</span>
+        ) : null}
         {items.length && !awaiting ? (
           <button
             class="tp-btn tp-btn-mini"
@@ -116,7 +126,14 @@ export default function AcceptancePanel({ task, onChanged }) {
           验收尚未判定（任务仍在运行或未到收尾）。
         </p>
       ) : null}
-      {pending ? (
+      {derived ? (
+        <div class="tp-hint" data-testid="acceptance-derived-hint">
+          <strong>这条任务需要带证据才算完成。</strong>
+          {" "}本任务风险等级为 V2（涉及写入、命令执行或合入），系统已自动要求一次人工确认。
+          请先核对上方检查记录和交付物：结果正确就点下方「确认通过」；
+          结果不对就点「标记未通过」并说明原因，任务会保持待处理。
+        </div>
+      ) : pending ? (
         <div class="tp-hint" data-testid="acceptance-incomplete">
           结果已生成，核对下方判据和已有证据后可完成验收。
         </div>
@@ -136,7 +153,9 @@ export default function AcceptancePanel({ task, onChanged }) {
                 key={item.id}
               >
                 <span class={`task-badge ${STATUS_CLS[status] || "pending"}`}>
-                  {STATUS_ZH[status] || "待判定"}
+                  {item.evidence?.kind === "human" && status === "not_run"
+                    ? "待确认"
+                    : STATUS_ZH[status] || "待判定"}
                 </span>
                 <span>
                   {item.id} · {item.required ? "必需" : "可选"} ·{" "}

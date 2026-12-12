@@ -279,6 +279,22 @@ def test_task_store_archived_at_roundtrip_and_legacy_file(tmp_path):
     assert old is not None and old.archived_at == 0.0 and old.status == TASK_DONE
 
 
+def test_task_store_evidence_policy_roundtrip_and_legacy_file(tmp_path):
+    """R3 补：新任务落 evidence_policy=auto；历史文件缺字段按空串读入。
+
+    空串 = 不派生证据要求、不回溯改 done 语义（PRD r3-auto-evidence §2）。
+    """
+    store = TaskStore(root=tmp_path)
+    fresh = store.create("新任务", evidence_policy="auto")
+    assert fresh.evidence_policy == "auto"
+    assert TaskStore(root=tmp_path).get(fresh.task_id).evidence_policy == "auto"
+
+    legacy = tmp_path / "deadbeef.json"
+    legacy.write_text('{"task_id": "deadbeef", "goal": "老任务", "status": "done"}', encoding="utf-8")
+    old = TaskStore(root=tmp_path).get("deadbeef")
+    assert old is not None and old.evidence_policy == ""
+
+
 def test_task_store_concurrent_saves_do_not_collide(tmp_path):
     """IR-20261202-17：多线程 save 同一任务不得互删临时文件。
 

@@ -235,6 +235,44 @@ def required_ids(task: Any) -> set[str]:
     }
 
 
+# R3 补：V2 无显式契约的新任务自动派生人工证据要求（PRD r3-auto-evidence）。
+# 只认人工确认：artifact 证据面未接线，command 的 ref 在派生时无从确定，
+# 而 human 是唯一已有「下一步」交互的判据（验收面板的确认/未通过按钮）。
+DERIVED_CRITERION_ID = "AUTO-EVIDENCE"
+
+
+def derive_evidence_contract(task: Any) -> dict | None:
+    """V2 无显式契约的新任务 → 派生一条人工证据要求；历史任务返回 None。
+
+    生效条件（三条同时成立，口径全部复用现有实现）：
+    1. `evidence_policy == "auto"`：只由新任务创建路径登记；历史任务落盘里
+       没有该字段（dataclass 默认空串），因此不会被回溯改语义。
+    2. 无显式契约：用户拍板的 acceptance 优先，不覆盖、不合并。
+    3. `risk_level(task) == "V2"`：沿用既有风险分级（写授权/真实检查/合入/
+       命令判据），不新造一套判定。
+
+    派生契约打 `derived` 标记，判定仍走 evaluate_acceptance + acceptance_gate：
+    人工行初始 not_run → 门 pending → 任务落 waiting-steer，不落 done。
+    """
+    if task.acceptance:
+        return None
+    if getattr(task, "evidence_policy", "") != "auto":
+        return None
+    if risk_level(task) != "V2":
+        return None
+    return {
+        "version": CONTRACT_VERSION,
+        "derived": True,
+        "derived_reason": "risk_level=V2",
+        "items": [{
+            "id": DERIVED_CRITERION_ID,
+            "statement": "本任务涉及写入、命令执行或合入动作，需人工核对结果后确认交付。",
+            "required": True,
+            "evidence": {"kind": "human", "ref": "outcome"},
+        }],
+    }
+
+
 def acceptance_continue_message(results: list[dict]) -> str:
     """验收失败续跑消息：列失败判据与详情，让模型修复后重新取得证据。"""
     lines = ["[验收未通过] 必需验收项未达成，请修复问题并重新运行检查取得证据："]
@@ -287,6 +325,10 @@ def risk_level(task: Any) -> str:
         return "V2"
     contract = task.acceptance
     if contract:
+        # 派生契约本身就是 V2 的产物：只有 human 判据也不得降回 V1，
+        # 否则界面会把「因 V2 才要求证据」的任务显示成低风险（口径自相矛盾）。
+        if contract.get("derived"):
+            return "V2"
         if any(i["evidence"]["kind"] == "command" for i in contract.get("items", [])):
             return "V2"
         return "V1"

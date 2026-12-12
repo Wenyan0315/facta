@@ -26,6 +26,7 @@ from facta.core.telemetry import UsageLedger
 from facta.core.types import Message
 from facta.memory.store import Session, SessionStore
 from facta.memory.todos import TodoStore
+from facta.orchestrator.acceptance import DERIVED_CRITERION_ID
 from facta.orchestrator.agent import Agent, ensure_persona
 from facta.orchestrator.assemble import AppContext
 from facta.server.app import create_app
@@ -202,6 +203,15 @@ def _run_write_task(
 
     while time.time() < deadline:
         d = client.get(f"/api/tasks/{tid}").json()
+        # R3 补：write 档新任务先落 waiting-steer 要求人工证据；本文件只核对
+        # 授权置位与确认事件，用既有验收接口替用户完成证据确认。
+        if d["status"] == "waiting-steer" and (d.get("acceptance") or {}).get("derived"):
+            client.post(
+                f"/api/tasks/{tid}/acceptance/{DERIVED_CRITERION_ID}/confirm",
+                json={"status": "passed", "detail": "测试夹具确认"},
+            )
+            time.sleep(0.02)
+            continue
         if d["status"] in ("done", "failed", "cancelled", "blocked", "waiting-steer"):
             return d
         time.sleep(0.02)

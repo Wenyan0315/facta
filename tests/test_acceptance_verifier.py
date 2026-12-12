@@ -9,10 +9,12 @@
 - V2 fail-closed：拒绝/超时的检查 = insufficient_evidence，不写通过。
 """
 
+import json
 import time
 
 from facta.memory.store import Session
 from facta.orchestrator.acceptance import (
+    DERIVED_CRITERION_ID,
     GATE_FAIL,
     GATE_PASS,
     GATE_PENDING,
@@ -21,6 +23,7 @@ from facta.orchestrator.acceptance import (
     STATUS_NOT_RUN,
     STATUS_PASSED,
     acceptance_gate,
+    derive_evidence_contract,
     evaluate_acceptance,
     normalize_contract,
     record_human_confirm,
@@ -357,6 +360,95 @@ def test_no_plan_with_satisfied_contract_is_done():
     assert task.outcome_evidence == "verified"
 
 
+# ---------- T17：新任务 V2 无契约 → 自动派生一条人工证据，不落 done ----------
+
+
+def test_new_v2_task_auto_derives_human_evidence():
+    """R3 补：只对新任务生效；判定复用 risk_level + acceptance_gate。"""
+    task = _task(evidence_policy="auto", authorization="write")
+    contract = derive_evidence_contract(task)
+    assert contract is not None
+    assert contract["derived"] is True and contract["derived_reason"] == "risk_level=V2"
+    assert len(contract["items"]) == 1
+    item = contract["items"][0]
+    assert item["id"] == DERIVED_CRITERION_ID and item["required"] is True
+    assert item["evidence"]["kind"] == "human"
+
+    verdict = _task_verdict(task, _run(), Session())
+    assert verdict is None
+    assert task.status == TASK_WAITING_STEER
+    assert task.outcome_evidence == "unverified:incomplete"
+    row = task.acceptance_results[0]
+    assert row["criterion_id"] == DERIVED_CRITERION_ID
+    assert row["status"] == STATUS_NOT_RUN          # pending，不是 passed/done
+    assert DERIVED_CRITERION_ID in task.blocked_reason
+    # 派生后风险档不得降回 V1：它本来就是 V2 的产物
+    assert risk_level(task) == "V2"
+
+
+def test_derived_evidence_confirmed_by_human_then_done():
+    task = _task(evidence_policy="auto", authorization="write")
+    _task_verdict(task, _run(), Session())
+    assert task.status == TASK_WAITING_STEER
+
+    row, err = record_human_confirm(task, DERIVED_CRITERION_ID, "passed", "已核对结果")
+    assert err == "" and row["source"] == "human"
+    _task_verdict(task, _run(), Session())
+    assert task.status == TASK_DONE
+    assert task.outcome_evidence == "verified"
+
+    # 标记未通过：保持待处理，不落 done
+    failed = _task(evidence_policy="auto", authorization="write")
+    _task_verdict(failed, _run(), Session())
+    record_human_confirm(failed, DERIVED_CRITERION_ID, "failed", "结果不对")
+    _task_verdict(failed, _run(), Session())
+    assert failed.status == TASK_WAITING_STEER
+    assert failed.outcome_evidence == "unverified:failed"
+
+
+def test_legacy_task_without_policy_is_untouched():
+    """历史任务（落盘无 evidence_policy）即使 V2 也不派生、不改 done 语义。"""
+    task = _task(authorization="write")
+    assert derive_evidence_contract(task) is None
+    _task_verdict(task, _run(), Session())
+    assert task.status == TASK_DONE
+    assert task.outcome_evidence == ""
+    assert task.acceptance is None and task.acceptance_results == []
+
+
+def test_explicit_contract_is_not_overridden_or_extended():
+    explicit = _contract(_item("AC1", "human", "用户确认"))
+    task = _task(evidence_policy="auto", acceptance=explicit, authorization="write")
+    assert derive_evidence_contract(task) is None
+    _task_verdict(task, _run(), Session())
+    assert [i["id"] for i in task.acceptance["items"]] == ["AC1"]
+    assert task.acceptance == explicit
+
+
+def test_v0_and_v1_new_tasks_do_not_derive():
+    """低风险新任务保持「未设置验收」，不把只读咨询也变成人工验收。"""
+    v0 = _task(evidence_policy="auto")
+    assert risk_level(v0) == "V0" and derive_evidence_contract(v0) is None
+    _task_verdict(v0, _run(), Session())
+    assert v0.status == TASK_DONE and v0.acceptance is None
+
+    v1 = _task(
+        evidence_policy="auto",
+        acceptance=_contract(_item("AC1", "file", "notes.md")),
+    )
+    assert risk_level(v1) == "V1"
+    assert derive_evidence_contract(v1) is None   # 有显式契约，本就不派生
+
+
+def test_derive_is_idempotent():
+    task = _task(evidence_policy="auto", authorization="write")
+    _task_verdict(task, _run(), Session())
+    first = task.acceptance
+    _task_verdict(task, _run(), Session())
+    assert task.acceptance == first
+    assert len(task.acceptance["items"]) == 1
+
+
 # ---------- 门三分语义（钉子） ----------
 
 
@@ -412,6 +504,9 @@ def test_api_create_with_contract_and_human_confirm(tmp_path):
     })
     assert r.status_code == 202
     tid = r.json()["task_id"]
+    # R3 补：API 创建的新任务登记证据策略；历史快照没有该字段（不回溯生效）
+    snapshot = json.loads((tmp_path / "tasks" / f"{tid}.json").read_text(encoding="utf-8"))
+    assert snapshot["evidence_policy"] == "auto"
 
     deadline = time.time() + 8
     view = {}

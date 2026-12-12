@@ -31,10 +31,11 @@ from facta.core.telemetry import UsageLedger
 from facta.core.types import Message
 from facta.memory.store import Session, SessionStore
 from facta.memory.todos import TodoStore
+from facta.orchestrator.acceptance import DERIVED_CRITERION_ID
 from facta.orchestrator.agent import Agent
 from facta.orchestrator.assemble import AppContext, ensure_persona
 from facta.orchestrator.checkpoint import Ledger, heal
-from facta.orchestrator.task import TASK_DONE, TaskStore
+from facta.orchestrator.task import TASK_DONE, TASK_WAITING_STEER, TaskStore
 from facta.server import app as app_mod
 from facta.server.app import create_app
 from facta.server.run_store import ApprovalStore, RunStore
@@ -518,10 +519,21 @@ def _repo_call(name: str, args: dict) -> dict:
 
 
 def _repo_task(llm: ScriptedLLM, repo: Path, *, goal: str = "修一下") -> tuple[TestClient, str]:
-    """任务跑在真仓库沙箱里（registry 恒裸，沙箱重锚自带五件）。"""
+    """任务跑在真仓库沙箱里（registry 恒裸，沙箱重锚自带五件）。
+
+    R3 补后，跑过命令/写文件的新任务会先落 waiting-steer 要求人工证据；
+    这两条用例只核对 verification 证据链，因此把「人工确认」视为测试夹具的一步。
+    """
     client = TestClient(create_app(_make_ctx(llm, repo.parent / "sessions", ToolRegistry())))
     tid = client.post("/api/tasks", json={"goal": goal, "repo_root": str(repo)}).json()["task_id"]
-    assert _wait_task_status(client, tid, {TASK_DONE}, timeout=60.0) == TASK_DONE
+    status = _wait_task_status(client, tid, {TASK_DONE, TASK_WAITING_STEER}, timeout=60.0)
+    if status == TASK_WAITING_STEER:
+        client.post(
+            f"/api/tasks/{tid}/acceptance/{DERIVED_CRITERION_ID}/confirm",
+            json={"status": "passed", "detail": "测试夹具确认"},
+        )
+        status = _wait_task_status(client, tid, {TASK_DONE}, timeout=60.0)
+    assert status == TASK_DONE
     return client, tid
 
 
