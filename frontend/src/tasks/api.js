@@ -46,6 +46,8 @@ export const fetchSubtasks = (taskId) => get(`/api/tasks/${taskId}/subtasks`);
 export const fetchSubtaskSummaries = () => get("/api/subtask-summaries");
 export const fetchProjects = async () => (await get("/api/projects")).projects;
 export const fetchSkillCatalog = () => get("/api/skills/catalog");
+// P0-05 第三批：Coding 入口页预检仓库路径（只读），失败原因与创建任务同一套。
+export const inspectRepo = (path) => get(`/api/repos/inspect?path=${encodeURIComponent(path)}`);
 
 // ---- 写 ----
 // ADR 121：Coding 入口页发起任务复用这一个既有端点，不新增执行路径。

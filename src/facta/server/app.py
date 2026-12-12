@@ -4033,6 +4033,29 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
                 raise HTTPException(409, str(exc)) from exc
         return {"removed": _project_view(entry)}
 
+    @app.get("/api/repos/inspect")
+    def inspect_repo(path: str = ""):
+        """Coding 入口页预检（P0-05 第三批）：判定本机路径能否作为改造目标。
+
+        复用创建任务同一条 resolve_binding（P0 Spec 2.1）：失败原因与
+        POST /api/tasks 拒建文案一致，入口页先看到失败，不落成一条跑不起来的
+        任务；成功返回归一化 Git 根、缺省目标分支与本地分支列表。只读：不读
+        仓库文件内容、不写任何东西；分支按最近提交倒序，方便直接选。
+        """
+        binding, error = resolve_binding(path, "")
+        if binding is None:
+            raise HTTPException(400, error or "请选择一个 Git 仓库目录")
+        code, out = _git(
+            ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads"],
+            binding.repo_root,
+        )
+        branches = [line.strip() for line in out.splitlines() if line.strip()] if code == 0 else []
+        return {
+            "repo_root": str(binding.repo_root),
+            "target_branch": binding.target_branch,
+            "branches": branches,
+        }
+
     # MCP 配置面板页面（FW 第五入口，106）：与四入口同款伺服
     @app.get("/mcp")
     def mcp_page():
