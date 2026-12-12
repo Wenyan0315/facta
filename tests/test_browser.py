@@ -281,7 +281,7 @@ def _dump_browser_failure(request, browser):
 
 def test_chat_page_shows_env_badge(server, browser):
     page = browser.new_page()
-    page.goto(server)
+    page.goto(f"{server}/chat")
     page.wait_for_function(
         "document.querySelector('#env-badge').textContent.includes('沙箱')"
     )
@@ -308,10 +308,52 @@ def test_navigation_hides_mock_badge_for_real_provider(degraded_server, browser)
     page.close()
 
 
+@pytest.mark.parametrize("task_server", ["entry"], indirect=True)
+def test_coding_entry_creates_task_and_lists_change(task_server, browser):
+    """ADR 121 第一批：默认落地 Coding 入口——仓库 → 目标 → 变更。
+
+    入口页只做导航层：创建任务复用 POST /api/tasks；成功后进任务详情，
+    返回 `/` 能在「最近的变更」看到这条任务。状态文案沿用任务页口径，
+    不把执行结束说成已验收。独占一台 server（param=entry）：真建任务，
+    不污染共享 chat server 的脚本队列。
+    """
+    base, repo = task_server
+    name = f"entry-{uuid.uuid4().hex[:8]}"
+    _json_request(f"{base}/api/projects", {"name": name, "repo_root": str(repo)})
+    page = browser.new_page()
+    page.goto(base)
+    assert page.locator("h1").inner_text() == "代码交付"
+
+    # 失败态文案（空仓库 / 空目标）必须给下一步，而不是只解释原因。
+    page.click("#code-start")
+    assert "先选择本次要改的仓库" in page.locator(".code-entry__error").inner_text()
+    page.select_option("#code-repo", name)
+    page.click("#code-start")
+    assert "说说这次要交付什么" in page.locator(".code-entry__error").inner_text()
+
+    goal = "读一下仓库并说明当前状态"
+    page.fill("#code-goal", goal)
+    with page.expect_navigation():
+        page.click("#code-start")
+    assert "/tasks?task=" in page.url
+    task_id = parse_qs(urlsplit(page.url).query)["task"][0]
+
+    page.goto(base)
+    item = page.locator(f'[data-testid="code-recent"] li[data-task-id="{task_id}"]')
+    item.wait_for()
+    text = item.inner_text()
+    assert goal in text and name in text
+    # 状态只能来自既有口径（含「执行结束」），入口页不推断「已验收」。
+    assert any(label in text for label in (
+        "排队中", "执行中", "等你确认", "等你补充", "受阻", "失败", "已取消", "已中断", "执行结束",
+    ))
+    page.close()
+
+
 def test_env_badge_shows_rag_degradation(degraded_server, browser):
     # ER-13：语义检索降级不能只活在日志/doctor；侧栏徽章要显示降级与原因
     page = browser.new_page()
-    page.goto(degraded_server)
+    page.goto(f"{degraded_server}/chat")
     page.wait_for_function(
         "document.querySelector('#env-badge').textContent.includes('检索 词袋（降级）')"
     )
@@ -327,7 +369,7 @@ def test_env_badge_shows_rag_degradation(degraded_server, browser):
 def test_fork_button_adds_session_copy(server, browser):
     urllib.request.urlopen(urllib.request.Request(f"{server}/api/sessions", method="POST"))
     page = browser.new_page()
-    page.goto(server)
+    page.goto(f"{server}/chat")
     page.wait_for_selector("#session-list li button[title^='fork']", state="attached")
     before = len(page.query_selector_all("#session-list li"))
     page.hover("#session-list li")   # 行内操作按钮 hover 才显示（style.css 有意设计）
@@ -408,7 +450,7 @@ def test_memory_page_empty_state_guides_next_action(server, browser):
     page.goto(f"{server}/memory")
     empty = page.locator(".notes-banner", has_text="还没有记忆")
     empty.wait_for()
-    assert empty.locator('a[href="/"]').count() == 1
+    assert empty.locator('a[href="/chat"]').count() == 1
     assert empty.locator('a[href="/tasks"]').count() == 1
     assert "对话" in empty.inner_text() and "任务" in empty.inner_text()
     page.close()
@@ -832,7 +874,7 @@ def test_ide_context_chip_appears_and_can_be_dropped(server, browser):
         method="POST",
     ))
     page = browser.new_page()
-    page.goto(server)
+    page.goto(f"{server}/chat")
     page.click("#input")
     page.wait_for_function("!document.querySelector('#ide-ctx').classList.contains('hidden')")
     chip = page.inner_text("#ide-ctx")
@@ -2221,7 +2263,7 @@ def test_review_preset_without_project_previews_readonly_scope(task_server, brow
     """
     base, _repo = task_server
     page = browser.new_page()
-    page.goto(f"{base}/?compose=task&preset=review")
+    page.goto(f"{base}/chat?compose=task&preset=review")
     page.wait_for_function("document.getElementById('task-preset').value === 'review'")
     scope = page.locator("#task-scope").inner_text()
     assert "只读" in scope
@@ -2234,7 +2276,7 @@ def test_default_workspace_note_readonly_has_no_write_warning(task_server, brows
     """ER-01：默认工作区必须明示实际落点；只读任务只提示，不升级成写风险警示。"""
     base, _repo = task_server
     page = browser.new_page()
-    page.goto(f"{base}/?compose=task")
+    page.goto(f"{base}/chat?compose=task")
     page.wait_for_function("document.querySelector('#task-preset option[value=\"review\"]')")
     option = page.locator('#task-project option[value="default"]').inner_text()
     assert wt_git_repo.name in option and "自身仓库" not in option
@@ -2253,7 +2295,7 @@ def test_default_workspace_note_write_task_warns(task_server, browser, wt_git_re
     """ER-01：write 档 + 未绑定项目时，界面必须醒目提示会写实际默认工作区。"""
     base, _repo = task_server
     page = browser.new_page()
-    page.goto(f"{base}/?compose=task")
+    page.goto(f"{base}/chat?compose=task")
     page.wait_for_function("document.querySelector('#task-preset option[value=\"demo\"]')")
     page.locator("#task-project").select_option("default")
     page.locator("#task-preset").select_option("demo")
@@ -2472,7 +2514,7 @@ def test_task_form_missing_repo_path_error_is_actionable(task_server, browser):
 
 def test_shared_composer_preserves_draft_and_only_sends_chat(server, browser):
     page = browser.new_page()
-    page.goto(server)
+    page.goto(f"{server}/chat")
     page.fill("#input", "同一个输入框里的草稿")
     page.click("#compose-task")
     assert page.locator("#input").input_value() == "同一个输入框里的草稿"
@@ -2562,7 +2604,7 @@ def test_mobile_chat_sidebar_leaves_first_screen_to_conversation(server, browser
     单行横条（超出横向滑动）、页面本身不横向溢出。
     """
     page = browser.new_page(viewport={"width": 390, "height": 844})
-    page.goto(server)
+    page.goto(f"{server}/chat")
     page.wait_for_selector("#composer")
     for text in ["待办一：确认首屏", "待办二：移动端可横滑", "待办三：不挤占输入区"]:
         page.request.post(f"{server}/api/todos", data={"text": text})
@@ -2637,7 +2679,7 @@ def test_non_task_pages_auxiliary_text_is_readable(server, browser):
     文字小于 11px，也没有 `#8a8a8e`(138,138,142) 这类浅灰；同时窄屏不横向溢出。
     """
     page = browser.new_page(viewport={"width": 1280, "height": 900})
-    pages = ["/", "/skills", "/memory", "/notes", "/graph", "/projects", "/mcp", "/brief"]
+    pages = ["/", "/chat", "/skills", "/memory", "/notes", "/graph", "/projects", "/mcp", "/brief"]
     for path in pages:
         page.goto(f"{server}{path}")
         page.wait_for_timeout(800)
@@ -2646,7 +2688,7 @@ def test_non_task_pages_auxiliary_text_is_readable(server, browser):
 
     # 浅灰不只看两个已知色值：次要文字统一到 #667085（与任务页同口径）。
     # 用常驻元素断言，避免依赖「暂无会话」这类空态文案（前面用例可能已建会话）。
-    page.goto(server)
+    page.goto(f"{server}/chat")
     page.wait_for_selector("#env-badge")
     assert page.locator("#env-badge").evaluate(
         "el => getComputedStyle(el).color") == "rgb(102, 112, 133)"
@@ -2663,7 +2705,7 @@ def test_non_task_pages_auxiliary_text_is_readable(server, browser):
 
     # 窄屏抽查：辅助文字同样达标，且没有横向溢出
     page.set_viewport_size({"width": 390, "height": 844})
-    for path in ["/", "/memory", "/skills", "/tasks"]:
+    for path in ["/", "/chat", "/memory", "/skills", "/tasks"]:
         page.goto(f"{server}{path}")
         page.wait_for_timeout(700)
         assert page.evaluate(_SMALL_TEXT_SCAN) == [], f"{path} 移动端仍有过小/过浅的辅助文字"
@@ -2679,7 +2721,7 @@ def test_desktop_delegation_form_is_the_page_content(server, browser):
     页面无纵向滚动；有消息后自动回到原来的底部输入栏形态。窄屏不受影响。
     """
     page = browser.new_page(viewport={"width": 1440, "height": 900})
-    page.goto(f"{server}/?compose=task")
+    page.goto(f"{server}/chat?compose=task")
     page.wait_for_selector("#composer.is-task")
     page.wait_for_timeout(500)
 
@@ -2700,7 +2742,7 @@ def test_desktop_delegation_form_is_the_page_content(server, browser):
     assert page.evaluate("document.documentElement.scrollHeight <= window.innerHeight + 1")
 
     # 有消息后回到原来的底部输入栏（本改造不改变正常对话形态）
-    page.goto(server)
+    page.goto(f"{server}/chat")
     page.fill("#input", "你好")
     page.locator("#input").press("Enter")
     page.get_by_text("你好！", exact=False).wait_for()
@@ -2713,7 +2755,7 @@ def test_desktop_delegation_form_is_the_page_content(server, browser):
 
     # 窄屏不受影响：输入区仍是通栏贴底
     page.set_viewport_size({"width": 390, "height": 844})
-    page.goto(f"{server}/?compose=task")
+    page.goto(f"{server}/chat?compose=task")
     page.wait_for_selector("#composer.is-task")
     page.wait_for_timeout(300)
     assert box("#composer")["width"] == 390

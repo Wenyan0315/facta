@@ -1,7 +1,7 @@
 # 手动测试用例清单（dogfooding 验收用）
 
 > 用途：日常手动验收的操作清单，与 `tests/`（695+ 自动化）互补——自动化守单元与集成契约，这份清单守**真实使用路径**。
-> 入口：CLI＝`python -m facta`（`quit`/`exit`/`退出` 结束，`/new` 开新会话）；Web＝`python -m facta.server` 后开 `http://127.0.0.1:8000`（四面板：对话 `/`、任务 `/fw/tasks.html`、记忆 `/fw/memory.html`、图谱 `/fw/graph.html`，另有语料 `/fw/notes.html`）。
+> 入口：CLI＝`python -m facta`（`quit`/`exit`/`退出` 结束，`/new` 开新会话）；Web＝`python -m facta.server` 后开 `http://127.0.0.1:8000`（默认落地代码交付 `/`；其余面板：对话 `/chat`、任务 `/tasks`、记忆 `/memory`、图谱 `/graph`，另有语料 `/notes`）。
 > 约定：🔥＝冒烟级（每次改动后必过）；⚠️ 栏位关联「已知问题（活清单）」，遇到时不要当新 bug 报。
 
 ## A. 启动与地基

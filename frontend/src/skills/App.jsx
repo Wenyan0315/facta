@@ -403,7 +403,7 @@ export default function App() {
                 ) : null}
                 {entry.enabled && entry.available ? (
                   <a class="tp-btn tp-btn-primary" data-action="create-task"
-                    href={`/?compose=task&preset=${encodeURIComponent(entry.id)}`}>用此技能创建任务</a>
+                    href={`/chat?compose=task&preset=${encodeURIComponent(entry.id)}`}>用此技能创建任务</a>
                 ) : null}
                 <button class="tp-btn danger" type="button" data-action="uninstall" disabled={busy}
                   onClick={() => handleUninstall(entry)}>卸载</button>

@@ -142,7 +142,7 @@ export default function App() {
       {state.entries.length === 0 && (
         <div class="notes-banner">
           <span>
-            还没有记忆。在<a href="/">「对话」</a>里让 Facta 记住结论，或完成一个
+            还没有记忆。在<a href="/chat">「对话」</a>里让 Facta 记住结论，或完成一个
             <a href="/tasks">「任务」</a>后，固化出的内容会出现在这里。
           </span>
         </div>

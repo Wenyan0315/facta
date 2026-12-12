@@ -163,6 +163,8 @@ def main(argv: list[str] | None = None) -> int:
     env["FACTA_USER_MEMORY"] = str(data_dir / "user.md")
     env["MCP_SERVERS"] = str(data_dir / "mcp_servers.json")
     env["FACTA_AGENT_WORKSPACE"] = str(data_dir)
+    # ADR 121：演示工作区不是 Git 仓库，默认入口仍落对话页（/chat 平移到非演示场景）。
+    env["FACTA_DEMO"] = "1"
     for key in ISOLATED_ENV_KEYS:
         env[key] = ""
     # exec 换进程不 flush Python 缓冲：stdout 非终端时横幅会整段丢失。

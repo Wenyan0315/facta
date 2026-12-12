@@ -15,6 +15,7 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       input: {
+        code: resolve(import.meta.dirname, "code.html"),
         tasks: resolve(import.meta.dirname, "tasks.html"),
         skills: resolve(import.meta.dirname, "skills.html"),
         memory: resolve(import.meta.dirname, "memory.html"),
