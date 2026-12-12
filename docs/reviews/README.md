@@ -40,10 +40,12 @@ curl -s http://127.0.0.1:8000/api/tasks -H 'content-type: application/json' \
 
 | 轮次 | 类型 | 报告 | 计划 / 处置 | 状态 |
 |---|---|---|---|---|
-| 2026-12-10 | 产品评审 | [`../product-review-and-coding-agent-restructure-2026-12-10.md`](../product-review-and-coding-agent-restructure-2026-12-10.md)（12 条实测 + P0 6 项） | 见 [`ISSUE_LEDGER.md`](../../ISSUE_LEDGER.md) §5；报告 §2.2 已加「当前状态」列 | PROD-01～11 已修复；PROD-12 进行中（仅移除登记，#204）；PROD-P0-01～04、06 已修复，P0-05 待产品定位拍板 |
+| 2026-12-12 | AI 内核外评 R4 | [`r4-skill-eval-first-run-2026-12-12.md`](r4-skill-eval-first-run-2026-12-12.md) | 见 [`ISSUE_LEDGER.md`](../../ISSUE_LEDGER.md) §7 | 已修复（试点范围：3 个内置技能有真实模型结果）；judge 未接入、未进 CI 门禁 |
+| 2026-12-12 | AI 内核外评 R3 | [`r3-risk-verifier-benefit-2026-12-12.md`](r3-risk-verifier-benefit-2026-12-12.md) | 见 [`ISSUE_LEDGER.md`](../../ISSUE_LEDGER.md) §6 | 部分（接线缺口：V2 无契约仍按旧语义，关闭需真实契约任务或产品拍板） |
+| 2026-12-10 | 产品评审 | [`../product-review-and-coding-agent-restructure-2026-12-10.md`](../product-review-and-coding-agent-restructure-2026-12-10.md)（12 条实测 + P0 6 项） | 见 [`ISSUE_LEDGER.md`](../../ISSUE_LEDGER.md) §5；报告 §2.2 已加「当前状态」列 | PROD-01～12 已修复；PROD-P0-01～04、06 已修复，P0-05 待产品定位拍板 |
 | 2026-12-05-ac | 内部巡检 | [`internal-review-2026-12-05-ac.md`](internal-review-2026-12-05-ac.md) | [`plan-2026-12-05-ac.md`](plan-2026-12-05-ac.md) | 以报告末节逐条对账为准 |
 | 2026-12-05-ab | 内部巡检 | [`internal-review-2026-12-05-ab.md`](internal-review-2026-12-05-ab.md) | [`plan-2026-12-05-ab.md`](plan-2026-12-05-ab.md) | 以报告末节逐条对账为准 |
-| 2026-12-05 | 外部评审 | [`external-review-2026-12-05.md`](external-review-2026-12-05.md) / [`-issues.md`](external-review-2026-12-05-issues.md)（19 条） | PR #142/#143/#144/#146/#149；见台账 §1 | 15 已修复、3 部分（ER-01/12/18）、1 待发布（ER-11） |
+| 2026-12-05 | 外部评审 | [`external-review-2026-12-05.md`](external-review-2026-12-05.md) / [`-issues.md`](external-review-2026-12-05-issues.md)（19 条） | PR #142/#143/#144/#146/#149；见台账 §1 | 16 已修复、2 部分（ER-01/18）、1 待发布（ER-11） |
 | 2026-12-05 | 上手验收 | [`onboarding-acceptance-2026-12-05.md`](onboarding-acceptance-2026-12-05.md) | [`patrol-closeout-2026-12-05.md`](patrol-closeout-2026-12-05.md) | 已完成（数字与入口口径已随 ER-19 更新） |
 | 2026-11-29 | M5 复审 | [`../m5-follow-up-review-2026-11-29.md`](../m5-follow-up-review-2026-11-29.md) | [`../../m5-acceptance-report.md`](../../m5-acceptance-report.md) | 3 P0 + 1 P1 自动化覆盖；真机试用未执行 |
 | 2026-11-29 | AI 内核外评 | [`../external-review-ai-core-2026-11-29.md`](../external-review-ai-core-2026-11-29.md) | 见 `external-review-2026-12-05.md` §5.2 | 5 项落地/部分落地；R6 未到期 |

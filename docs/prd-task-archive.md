@@ -84,14 +84,19 @@ URL：`filter=archived` 写进 URL，刷新/分享保持；换筛选取第 1 页
 
 ## 7. 怎么算完成
 
-本 PR 只定口径（PRD + 验收清单骨架），实现分两个 PR 落地，下列各项由后续 PR 勾选：
+本 PR 定口径（PRD + 验收清单骨架），实现由 PR #200（接口）与 #202（UI）落地；
+验收读数见 [acceptance-task-archive.md](acceptance-task-archive.md)。下列各项按当前 main 的证据勾选：
 
-- [ ] 第一条成功路径在 macOS + Chromium 走通
-- [ ] 第 4 节文案逐字出现
-- [ ] 后端：`archived_at` 落盘 + 两个接口；未结束任务归档被拒（接口侧 pytest）
-- [ ] 前端：默认收件箱与四个既有筛选排除已归档；「已归档」筛选 + 恢复可用
-- [ ] 浏览器验收：归档 → 消失 → 已归档可见 → 恢复 → 回到已结束
-- [ ] 首条任务冒烟：沿用 `test_delegate_task_confirm_approve_done`（本改动不碰创建/执行链路）
+- [x] 第一条成功路径在 macOS + Chromium 走通（`test_task_archive_leaves_inbox_and_restores`）
+- [x] 第 4 节文案逐字出现（归档回执、已归档空状态、409 拒绝文案；失败提示分支见本节末说明）
+- [x] 后端：`archived_at` 落盘 + 两个接口；未结束任务归档被拒（`test_task_store_archived_at_roundtrip_and_legacy_file`、`test_task_archive_restore_roundtrip_and_rejects_unfinished`）
+- [x] 前端：默认收件箱与四个既有筛选排除已归档；「已归档」筛选 + 恢复可用（`test_task_archive_leaves_inbox_and_restores`）
+- [x] 浏览器验收：归档 → 消失 → 已归档可见 → 恢复 → 回到已结束（同上）
+- [x] 首条任务冒烟：沿用 `test_delegate_task_confirm_approve_done`（本改动不碰创建/执行链路）
+
+说明：`归档失败。` / `恢复失败。` 由 `frontend/src/tasks/TaskCard.jsx` 渲染，
+目前没有浏览器断言；正常路径与 409 文案已由上述用例逐字钉住。
+
 
 ## 8. 失败时用户看到什么
 
