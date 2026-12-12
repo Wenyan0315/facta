@@ -73,6 +73,50 @@ the demo root; personal MCP servers are not loaded. The demo workspace is not a 
 repository, so free-form chat tasks cannot create a sandbox—use skill tasks or
 read-only chat.
 
+## 最小技能包 / Minimal Skill Package
+
+技能就是一个带 `SKILL.md` 的目录（ZIP 根目录或唯一顶层目录均可）。下面这个包可以直接安装：
+
+```text
+hello-skill/
+└── SKILL.md
+```
+
+```markdown
+---
+name: hello-skill
+description: 最小示例：用户打招呼时回一句问候。
+---
+
+你是 hello-skill。用户打招呼时，用一句话回复「你好，我是 hello-skill」；不要调用工具。
+```
+
+打包并安装（先启动服务：`python -m facta demo`，默认 `http://127.0.0.1:8000`）：
+
+```bash
+zip -r hello-skill.zip hello-skill/
+
+# 1) 上传 ZIP（原始字节，不是 multipart）→ 记下响应里的 preview_id
+curl -s http://127.0.0.1:8000/api/skills/upload \
+  -H 'Content-Type: application/zip' \
+  -H 'X-Filename: hello-skill.zip' \
+  --data-binary @hello-skill.zip
+
+# 2) 用上一步的 preview_id 安装并启用
+curl -s -X POST http://127.0.0.1:8000/api/skills/install \
+  -H 'Content-Type: application/json' \
+  -d '{"preview_id":"<上一步返回的 preview_id>","mode":"enable"}'
+```
+
+预期结果：第 1 步返回 `"name": "hello-skill"`、`"compatible": true` 和 `preview_id`；
+第 2 步返回 `"enabled": true` 与 `sk_` 开头的安装 id。打开
+<http://127.0.0.1:8000/skills> 的「已安装」能看到它，任务表单选中后显示
+「第三方技能 · 只读」。也可以不用 curl：`/skills` →「上传 ZIP」→ 预览 →
+「安装并启用」。<br>
+Expected: the upload response reports `"name": "hello-skill"`, `"compatible": true`,
+and a `preview_id`; the install response returns `"enabled": true` and an `sk_…` id.
+The skill then appears under Installed, and task forms show it as read-only.
+
 ## 委派长任务 / Delegate a Long-Running Task
 
 1. 在工作台输入目标，切到「委派」，或从任务页点「委派任务」。两个入口打开同一输入框。<br>
