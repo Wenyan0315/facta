@@ -48,6 +48,12 @@ web = [
     "fastapi>=0.110",  # S2 Web 壳：SSE 走 Starlette 的 StreamingResponse，零新协议库
     "uvicorn>=0.27",   # ASGI server，只绑 127.0.0.1（OpenClaw 调研：安全默认只绑 loopback）
 ]
+otel = [
+    # ADR 123 观测旁路（可选）：默认关闭，不装也能跑。api≈70KB + sdk≈250KB，
+    # 无 protobuf/gRPC；选中 "otlp" 导出器时再自行安装 otlp-proto-http。
+    "opentelemetry-api>=1.25",
+    "opentelemetry-sdk>=1.25",
+]
 
 [tool.setuptools.dynamic]
 version = { attr = "facta.__version__" }   # __init__.py 保持零重导入：attr 静态可读，不拖依赖
@@ -97,6 +103,12 @@ fail_under = 92
 [tool.mypy]
 # 不钉 python_version：跟随运行解释器（numpy 等新 stub 用 3.12+ 语法，钉旧版会误报）
 files = ["src/facta"]
+
+[[tool.mypy.overrides]]
+# ADR 123：OpenTelemetry 是可选 extra（CI 装的是 dev,rag,web，不含 otel）；
+# 缺包时运行期降级 no-op，类型面按 Any 处理，不让可选依赖拖红静态检查。
+module = ["opentelemetry.*"]
+ignore_missing_imports = true
 
 [tool.ruff]
 line-length = 100

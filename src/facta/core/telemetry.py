@@ -17,7 +17,7 @@ LLM 与 embedding 共用一本账（全局一个实例），
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 
@@ -315,6 +315,9 @@ class CallLedger:
         # 在飞未收尾调用的估算暂扣（Spec 4 2.3/分歧三）：token → (估算, task_id)
         self._inflight: dict[str, tuple[float, str]] = {}
         self._hold_seq = 0
+        # ADR 123 观测旁路：逐笔读数回调（assemble 挂 obs.record_llm_entry）。
+        # 只读回调，不改账本语义；抛异常一律吞掉——账本是真值源，观测是旁路。
+        self.on_entry: Callable[[CallEntry], None] | None = None
 
     def begin_inflight(self, estimate: float) -> str:
         """发起付费调用前登记估算暂扣；收尾 end_inflight 回正（判定偏严可接受）。"""
@@ -372,7 +375,7 @@ class CallLedger:
             usage = dict(usage)
             usage.setdefault("reasoning_tokens", None)
             usage.setdefault("source", "provider")
-        self._entries.append(CallEntry(
+        entry = CallEntry(
             call_id, operation, attempts, usage, outcome,
             task_id=ctx_task if task_id is None else task_id,
             run_id=ctx_run if run_id is None else run_id,
@@ -380,7 +383,12 @@ class CallLedger:
             flags=flags, cost_class=cost_class, cost=cost,
             purpose=current_call_purpose() if purpose is None else purpose,
             model=model, timing=timing, context=context,
-        ))
+        )
+        self._entries.append(entry)
+        if self.on_entry is not None:
+            # 观测旁路故障不许影响记账/调用（ADR 123）
+            with suppress(Exception):
+                self.on_entry(entry)
         return call_id
 
     @property

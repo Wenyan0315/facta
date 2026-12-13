@@ -22,6 +22,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from enum import Enum
 
+from facta.core import obs
 from facta.core.llm import LLM, LLMUnavailableError, merge_stream_chunks
 from facta.core.telemetry import reset_call_purpose, set_call_purpose
 from facta.core.types import Message
@@ -370,6 +371,7 @@ def _close_out(
     return RunResult.COMPLETED, final
 
 
+@obs.observed_run   # ADR 123：Run 层 span + 时长/终态指标（关闭时零开销）
 def run_turn(
     session: Session,
     user_text: str | None,

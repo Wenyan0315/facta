@@ -1,6 +1,6 @@
 # Facta 架构图
 
-> 版本：v0.135（2026-11-30）｜随着里程碑推进持续迭代此文档
+> 版本：v0.136（2026-12-13）｜随着里程碑推进持续迭代此文档
 > 更新规则：架构有变更（新增层/模块）时，同步更新本文件并提升版本号；架构决策（v0.37 起）写进 docs/decisions/ 并在本文件索引表加行
 > 产品定位（v0.50 起，见 [021](decisions/021-direction-decisions.md)）：个人执行助手——执行主轴 + 长期记忆 + 通用外延
 > 产品验证（[098](decisions/098-product-prototype-priorities.md)/[110](decisions/110-product-validation-and-engineering-showcase.md)，V01 已实现并真机验证见 [111](decisions/111-v01-review-prototype.md)；2.0 路线图见 [114](decisions/114-facta-2-roadmap.md)）：方案评审 → Brief 与历史决定复用 → 源码联动讲解；外部需求验证与工程作品展示并重，1–2 个自用任务后尽早外部试用，五例自用不再是前置。
@@ -128,7 +128,7 @@
 
 | 层 | 现状 | 建成后 |
 |---|------|--------|
-| core 地基 | ✅ types / llm 接口+实现 / 网关四件套 / 账本 / 向量数学 / **Jev 决策模型接入（M10：JevClient+ScenarioRouter，urllib 零依赖、三态生命周期、选项空间封闭注入免疫）**——最底层不反认上层（S2a 依赖方向拨正） | 更多供应商 + 多模型路由 |
+| core 地基 | ✅ types / llm 接口+实现 / 网关四件套 / 账本 / 向量数学 / **Jev 决策模型接入（M10：JevClient+ScenarioRouter，urllib 零依赖、三态生命周期、选项空间封闭注入免疫）**——最底层不反认上层（S2a 依赖方向拨正）；**观测旁路（[123](decisions/123-observability-otel-sidecar.md)，默认 off：OTel span/指标/本地告警，审计与 CallLedger 仍是真值）** | 更多供应商 + 多模型路由 |
 | orchestrator 主循环 | ✅ ReAct 雏形 + M5.5 Agentic RAG：决策→执行→观察→再决策（5轮保险丝）；检索权已移交模型，主循环不再直连 kb；streaming 流式消费（分片边收边打→merge 拼回复；内部调用照旧非流）；S2a 内核/外设分离：run_turn 零 input/print，I/O 走 on_text/on_event/should_cancel/on_confirm 四条缝（S4b 加确认缝）；S2b 协作式取消两检查点；run_turn 返回 RunResult 三态枚举（COMPLETED/CANCELLED/FAILED，取消/模型全挂不再靠 None 二义反推，S4 评审修复轮）；**S5a Agent 对象**：行为定义与执行引擎分离（agent.py 六字段 frozen；SYSTEM_PROMPT 外置为 DEFAULT_SYSTEM_PROMPT，learned 三桶 AGENTS.md 式快照注入 prompt 尾）；run_turn agent 化（registry 参数退场、空菜单折叠回 None 防「不传≠空」API 坑、幻觉点菜 assert 炸→错误串反馈环）；**S5b plan-then-act 两针**：活跃计划投影注入（`_plan_stamp`，时间戳同款手法，无活跃零开销）+ 计划事件 drain 转发（工具执行后、tool_result 前，因果序，零新缝）；**M10 场景路由轮首一针**：`_route_first_menu`（direct 藏菜单进语义缓存命中区/single_tool 单工具菜单 LLM 只填参数/complex 全量自决；半路由——工具结果回灌后循环尾归还全量菜单，循环决策权归还模型）；**P0-3 崩溃恢复（[040](decisions/040-run-checkpoint-impl.md)）**：`checkpoint.py` 账本只记底片表达不了的 intent/result + `heal` 补洞不重放 + `run_turn(user_text=None)` 续跑；工具事件带 call_id、append 早于 emit（盘上没有的事实等于没发生），副作用不重复由「压根不重放」保证而非去重表 | 并行工具调用 / 更复杂的规划策略 |
 | LLM 接入 | ✅ OpenAI兼容统一类+配置表(deepseek/deepseek-flash/siliconflow，M10 备用链按 prefix 去重——同供应商同故障域不陪葬) + 进程内网关(M7.5：记账/重试超时/精确缓存+语义缓存默认关(029：跨上下文串味，env 开关)/熔断三态/降级链+优雅兜底)；主力默认 deepseek-flash（M10，bench 题86%+ECE 0.042） | 更多供应商 + 多模型路由 |
 | knowledge | ✅ Embedder接口+词袋/BGE双实现 + loader(数据外置) + VectorStore接口+双实现(M7：InMemory教学版/Chroma工业版落盘) + 增量同步(内容指纹差集)；检索命中带溯源（SearchHit=块+相似度+来源面单，query 全链路透出，S4 评审修复轮）；**知识图谱（S7a）**：graph.py 三层结构（值对象/GraphStore 三道校验闸门/查询原语 resolve-neighbors-path-overview）+ extract.py 封闭抽取（关系白名单+实体挂靠+禁推断；出处签名强制）+ sync_graph 指纹差集增量（graph.json 知识资产进 git）+ GRAPH_LOCK 图级并发锁（S7b：跨线程共享资产串行） | 图谱质量迭代轮（触发信号在活清单） |
@@ -323,6 +323,7 @@
 | [120-product-flow-in-dev-loop](decisions/120-product-flow-in-dev-loop.md) | 产品流程并入研发 loop | 七段 loop（问题与用户 → 一页 PRD → 交互与界面设计 → 前后端实现 → 测试（浏览器验收 + 首条任务冒烟）→ 上线 → 真实使用回流）；PRD 分界一句可执行判据（命中用户可见面且无既有 PRD 必须先写）；十分钟首条任务作为可计时验收（终点=done 任务，非服务启动）；`internal-review` 收窄为本轮新增产物与对外声明、每条证据位置 + 否证条件、已关闭不翻、无证据清单取消；六类角色检查点（PD / UED / 架构师 / 开发 / 测试 / PMO）各对一类失败与一份产物；用户可见面 PR 必须同时有 PRD、验收清单、PR 描述，架构/权限再加 ADR；四张一页模板住 `docs/templates/`；ADR 计数与模板路径由 `tests/test_docs_adr_index.py` 钉住 |
 | [121-code-delivery-default-scenario](decisions/121-code-delivery-default-scenario.md) | 产品定位补全（默认场景层） | 代码交付成为默认场景与主路径（仓库 → 目标 → 变更 → 检查 → 交付）；014 通用个人 agent 与 110／D01 开发方案评审保留并行、不降级（D01 为次级入口）；高级能力收进 Agent Lab，但八入口 URL／页面／数据源不变。ADR 本体只裁导航与入口（批次 1：`/` 落 Coding 入口页、对话壳平移到 `/chat`，创建任务复用 `POST /api/tasks`）；批次 2–4（详情外壳、真实仓库路径、交付面板）按 [PRD](prd-task-delivery-panels.md) 落地，编号不变，执行链路与既有个人 agent 流程不动、可回退 |
 | [122-run-auto-resume](decisions/122-run-auto-resume.md) | Run 级自动续跑——轮级安全点 + 宿主恢复器（草案，待评审） | 崩溃后由宿主在启动时自动把被中断的一轮接着做完：不动执行内核，只在 `CheckpointWriter` 挂观察者——工具批全部回填后先 `save()` 底片、再向账本 append `round`（顺序不变量），恢复动作＝同会话起新 Run + 既有 `heal` + `run_turn(None)`，旧 Run 永远保持 `interrupted` 并用 `resumed_from` 指回去；Run 元快照为加法字段 `mode/repo_root/steer_pending/resume`（恢复租约，只回答要不要恢复、用什么参数、试过几次）；任务侧 Run 仍归 `_task_worker`（先恢复被中断的一轮，再按计划续跑），审批真值仍走 `ApprovalStore`（未决项按同会话+同工具+同参+同目标复用原 approval_id，已决项永不重放），steering 信箱两阶段「先落底片、后清租约」保证至少一次送达；灰度开关 `FACTA_RUN_AUTO_RESUME=off/chat/all` 缺省 `off`，默认不改变现有行为；五项产品语义待拍板（默认值/时效分档/手动端点/任务侧首轮/SIGTERM）按保守取值实现并在 PR 描述列出 |
+| [123-observability-otel-sidecar](decisions/123-observability-otel-sidecar.md) | 观测旁路——OTel 指标 / 跨层 trace / 本地告警 | 不换内核：Run/LLM/工具三层 span 分别挂在 `run_turn`、`instrument_llm`、`Agent.execute`，Task/Run 迁移在 app 的 `on_save`/`on_run_event` 缝观察（不动 `run_store.py`/`task.py`/`checkpoint.py`）；审计 jsonl 与 `CallLedger` 仍是安全/成本真值，OTel 只读镜像；默认 `FACTA_OTEL` 未设 = no-op，本地默认落 `data/otel/*.jsonl`、无常驻 collector，`otlp` 按需装包；告警只写 logger + alerts jsonl，不触发控制动作；依赖走可选 extra `[otel]`（api+sdk ≈0.5MB） |
 | [veto-archive](decisions/veto-archive.md) | 否决档案（活清单） | 被否决方案+原因+重新考虑触发信号，持续追加 |
 
 ## 已知问题（活清单）

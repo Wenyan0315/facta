@@ -190,3 +190,16 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 
 **观察（未改）**：评测 CLI 的 `notes_dir` 仍锚 `cwd/notes`（非 `data/notes`），本轮两轮评测无笔记上下文；
 评测工具调用会追加真实 `data/audit`（本轮 13:56–13:58 有记录）。两项均属既有评测卫生缺口，登记待排期。
+## 11. 内部观测升级 2026-12-13（ADR 123）
+
+问题单来源：用户要求补齐指标聚合、跨层 trace 与告警，且不换执行内核、不引入常驻
+collector。按 ADR 120 §2，本轮不碰用户可见面，只登记问题单 + 决策记录（ADR 123）。
+
+| ID | 级别 | 问题（简） | 状态 | 证据 | 剩余项 |
+|---|---|---|---|---|---|
+| OBS-01 | P2 | 只有审计/账本/事件流，缺指标聚合、Run→LLM→工具跨层 trace、审批等待与工具失败率读数 | **已修复** | `src/facta/core/obs.py`（三层 span + 指标 + 本地告警）；`tests/test_obs.py` 覆盖默认 no-op、span 嵌套、失败率、审批等待、迁移指标、alerts jsonl、真实 file 导出；ADR 123 | `otlp` 导出需自行装 `opentelemetry-exporter-otlp-proto-http`；本仓不做采集端/Dashboard |
+| OBS-02 | P2 | 引入 OTel 后可能与审计/`CallLedger` 形成第二份真值，或默认开启拖垮测试与 `facta demo` | **已覆盖** | 默认 `FACTA_OTEL` 未设 = no-op；`CallLedger.on_entry` 只读回调、异常吞掉（`core/telemetry.py`）；`tests/conftest.py` autouse 清空 `FACTA_OTEL*`；`tests/test_obs.py::test_default_is_noop`；既有 `test_run_turn/test_agent/test_call_trace/test_telemetry` 在默认关闭下全绿 | 观测读数与账本口径若有系统性偏差，以账本为准修 `obs`，不改账本 |
+| OBS-03 | P3 | 工具成败按错误字符串前缀（`错误：`）与确认拒绝文案启发式归类，文案改动会让指标偏 | **已覆盖（有测试钉住现行文案）** | `obs._classify_tool_result`；`tests/test_obs.py::test_tool_failure_and_denial_are_classified`；真值仍是工具返回值与审计 | 工具错误文案统一改造时同步复跑该用例并更新 ADR 123 已知边界 |
+
+**再评估触发**：工具错误/拒绝文案改动、或采集端接入 OTLP 时，复跑 `tests/test_obs.py` 并核对
+`docs/configuration.md` §3.6 的开关口径；任何「观测反向影响执行」的迹象按 P1 重开。

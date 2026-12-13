@@ -56,6 +56,22 @@ def _checkpoint_sink(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_observability(monkeypatch):
+    """ADR 123：观测旁路默认关，禁止测试进程被外部 FACTA_OTEL 环境带跑。
+
+    需要验证真实导出的用例自己 `obs.configure(enabled=True, data_dir=tmp_path)`，
+    teardown 统一复位（关掉 provider 的后台导出线程/文件句柄）。
+    """
+    for key in ("FACTA_OTEL", "FACTA_OTEL_EXPORTER", "FACTA_OTEL_DIR"):
+        monkeypatch.delenv(key, raising=False)
+    from facta.core import obs
+
+    obs.reset()
+    yield
+    obs.reset()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_tasks_dir(tmp_path, monkeypatch):
     monkeypatch.setattr("facta.orchestrator.task.TASKS_DIR", tmp_path / "tasks")
     # R5：durable 子任务现场默认落在 TASKS_DIR/subtasks；同一把钥匙隔离，

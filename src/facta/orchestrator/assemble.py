@@ -21,6 +21,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 
+from facta.core import obs
 from facta.core.audit import AuditLog
 from facta.core.gateway import SemanticCacheLLM
 from facta.core.jev import JevClient, ScenarioRouter
@@ -325,6 +326,9 @@ def assemble(provider: str) -> AppContext:
     """
     # 把项目根目录 .env 里的配置（API key 等）加载进环境变量
     load_dotenv()
+    # ADR 123 观测旁路：默认 no-op；FACTA_OTEL=1 才建 OTel provider/文件导出。
+    # 放在 load_dotenv 之后，让 .env 里的开关也生效（与其余配置同优先级）。
+    obs.configure()
 
     # -1) worktree 残留回收（S6a）：上次进程被杀可能留下半截沙箱——启动即清
     #     （「先杀进程再删文件」血案同款防线：不动运行中的，只清启动前的）。
@@ -339,6 +343,8 @@ def assemble(provider: str) -> AppContext:
     #    call_ledger 与 usage 账本同源一本：明细账（逐笔 call_id）供 108 交叉核验
     ledger = UsageLedger()
     call_ledger = CallLedger()
+    # ADR 123：逐笔账目镜像进观测旁路（只读回调；账本仍是成本真值源）
+    call_ledger.on_entry = obs.record_llm_entry
 
     # 1) embedder：语义缓存与知识库共用一个（记账只注入这一处）
     #    练习模式（假模型）走词袋（离线不花一分钱）；真模型走所选 embedding
@@ -363,7 +369,7 @@ def assemble(provider: str) -> AppContext:
     #    用户链（llm）：内部链再包一层语义档，只服务用户聊天流量——
     #        内部调用的（提示词, 回复）进缓存池有串味路径，且内部 prompt
     #        几乎不可能命中 0.92 阈值（白付 embed）
-    internal_llm = get_llm(provider, ledger, call_ledger=call_ledger)
+    internal_llm = obs.instrument_llm(get_llm(provider, ledger, call_ledger=call_ledger))
     # 语义缓存默认关闭（评审修复轮）：它只比最后一条 user 消息，忽略历史/
     # system/计划——「继续」在不同任务里含义完全不同，外部评审探针实证了
     # 跨上下文串味；M10 direct 路由把纯聊天送进 tools=None 命中区后风险
