@@ -24,7 +24,7 @@ from evals.skills_runner import (
 from facta.core.llm import ScriptedLLM
 from facta.core.telemetry import UsageLedger
 from facta.core.types import Message
-from facta.tools.registry import ToolRegistry
+from facta.tools.registry import Tool, ToolRegistry
 
 SKILL_MD = "# tskill\n\n你是测试技能，只输出结论。\n"
 
@@ -70,7 +70,7 @@ def test_judge_cannot_override_hard_failures(tmp_path):
     llm = ScriptedLLM([Message(role="assistant", content="完全跑偏的答案")])
     doc = evaluate(
         skill, cases, provider="fake", model="m1",
-        llm=llm, registry=ToolRegistry(), judge=lambda case, answer: (1, "非常棒"),
+        llm=llm, registry=ToolRegistry(), judge=lambda case, answer, trace: (1, "非常棒"),
     )
     assert doc["cases"][0]["judge"]["score"] == 1
     assert doc["cases"][0]["pass"] is False      # judge 高分翻不了硬断言
@@ -80,7 +80,7 @@ def test_judge_cannot_override_hard_failures(tmp_path):
     llm2 = ScriptedLLM([Message(role="assistant", content="得出关键结论")])
     doc2 = evaluate(
         skill, cases, provider="fake", model="m1",
-        llm=llm2, registry=ToolRegistry(), judge=lambda case, answer: (0, "凑数嫌疑"),
+        llm=llm2, registry=ToolRegistry(), judge=lambda case, answer, trace: (0, "凑数嫌疑"),
     )
     assert doc2["cases"][0]["pass"] is False
 
@@ -98,6 +98,62 @@ def test_missing_judge_is_not_run_and_hard_checks_still_work(tmp_path):
     case = doc["cases"][0]
     assert case["judge"] == {"score": None, "reason": "not_run"}
     assert case["pass"] is True and case["hard"][0]["ok"] is True
+
+
+def test_judge_parse_failure_is_not_run(tmp_path):
+    """T3：裁判解析失败 → judge 记 not_run，不 fail-open 也不假绿。"""
+    skill = _write_skill(tmp_path)
+    cases = _write_cases(tmp_path, [_case()])
+    llm = ScriptedLLM([Message(role="assistant", content="得出关键结论")])
+    doc = evaluate(
+        skill, cases, provider="fake", llm=llm, registry=ToolRegistry(),
+        judge=lambda case, answer, trace: (None, "裁判输出无法解析"),
+    )
+    case = doc["cases"][0]
+    assert case["judge"]["score"] is None
+    assert case["judge"]["reason"].startswith("not_run")
+    assert case["pass"] is True and doc["passed"] is True
+
+
+def test_judge_answer_optional_returns_none_on_bad_json():
+    from evals.frozen_eval import judge_answer_optional
+
+    class BadJudge:
+        def generate(self, messages):
+            return Message(role="assistant", content="这不是 JSON")
+
+    score, reason = judge_answer_optional(BadJudge(), "任务", "回答", "标准")
+    assert score is None and "无法解析" in reason
+
+
+def test_judge_receives_actual_tool_trace(tmp_path):
+    """judge 拿到的是本轮真实工具序列，不是模型自述（R3 同源）。"""
+    skill = _write_skill(tmp_path)
+    cases = _write_cases(tmp_path, [_case()])
+    registry = ToolRegistry()
+    registry.register(Tool(
+        name="noop", description="noop",
+        parameters={"type": "object", "properties": {}},
+        func=lambda: "ok", is_readonly=True,
+    ))
+    llm = ScriptedLLM([
+        Message(role="assistant", content="", tool_calls=[
+            {"id": "c1", "name": "noop", "arguments": "{}"},
+        ]),
+        Message(role="assistant", content="得出关键结论"),
+    ])
+    seen: dict = {}
+
+    def judge(case, answer, trace):
+        seen["trace"] = list(trace)
+        return 1, "ok"
+
+    doc = evaluate(
+        skill, cases, provider="fake", llm=llm, registry=registry, judge=judge,
+    )
+    assert seen["trace"] == ["noop"]
+    assert doc["cases"][0]["trace"] == ["noop"]
+    assert doc["cases"][0]["pass"] is True
 
 
 # ---------- T4：结果绑定齐全 + 落盘 ----------

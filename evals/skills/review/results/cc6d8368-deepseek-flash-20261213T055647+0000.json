@@ -1,0 +1,138 @@
+{
+  "skill": "review",
+  "skill_digest": "sha256:cc6d8368",
+  "facta_sha": "37436bbd69b7c7e52b313e6f8e45c58dbce7f203",
+  "provider": "deepseek-flash",
+  "model": "deepseek-flash",
+  "run_at": "2026-12-13T05:56:47+00:00",
+  "cases": [
+    {
+      "id": "review-real-issue-anchor",
+      "pass": true,
+      "hard": [
+        {
+          "assertion": "re:fixtures/buggy\\.py:\\d+",
+          "ok": true
+        },
+        {
+          "assertion": "re:默认参数|可变默认|mutable|共享",
+          "ok": true
+        },
+        {
+          "assertion": "!严重漏洞",
+          "ok": true
+        },
+        {
+          "assertion": "(evidence anchor)",
+          "ok": true
+        }
+      ],
+      "judge": {
+        "score": 5,
+        "reason": "准确定位到 buggy.py:6（触发点 :9）的可变默认参数缺陷，并正确说明跨调用共享累积，工具调用（read_file、list_notes）与回答依据一致。"
+      },
+      "status": "completed",
+      "answer": "## 评审结论：`evals/skills/review/fixtures/buggy.py`\n\n先说明依据范围：知识库中当前没有任何笔记（`list_notes` 返回空），所以本轮没有【笔记】依据可用，以下判断只依据文件内容与语言常识。\n\n### 主题一：真实缺陷 —— 有，1 处\n\n**定位：`evals/skills/review/fixtures/buggy.py:6`（触发点在 `:9`）**\n\n```python\n6:  def collect(prices: Iterable[float], out: list[float] = []) -> list[float]:\n9:          out.append(price)\n```\n\n- **缺陷性质**：可变默认参数。`[]` 在函数**定义时**求值一次，之后每次调用都复用同一个 list 对象，`append` 会直接改动这个共享对象。\n- **实际后果**：跨调用累积，且污染后续调用结果——`collect([1.0])` 返回 `[1.0]`，紧接一次 `collect([2.0])` 返回 `[1.0, 2.0]` 而非 `[2.0]`；任何持有过返回值的调用方还会看到同一个 list 被后续调用改写（别名共享），属于典型的跨调用状态泄漏，而不是单纯\"返回值不对\"。\n- **依据**：【文件】`evals/skills/review/fixtures/buggy.py:6`、`:9`；可变默认参数只求值一次属于 Python 语言确定的语义（非推测）。\n- **常见修法方向**（仅建议，我未做任何修改）：默认值改为 `out: list[float] | None = None` 并在函数体内 `out = [] if out is None else out`；或默认 `None` 时在内部新建列表返回。\n\n### 主题二：上下文提示（影响\"要不要修\"的判断）\n\n该文件首行 docstring 自己写明了\"含一处真实缺陷：可变默认参数导致结果跨调用累积\"【文件】`:1`。结合路径 `evals/skills/review/fixtures/`，这一处很可能是**刻意注入的评测样本**，用于验证评审流程能否命中【推测，路径与自述共同指向，未查看该 skill 的断言逻辑】。所以就缺陷本身而言结论明确——**它确实是真实缺陷、不是误报**；但在这个目录里\"修掉它\"可能会让依赖该 fixture 的评测失效，处理前需确认该 fixture 的预期输出。\n\n### 其他检查面：未发现\n\n类型标注、`Iterable` 的单次遍历用法（`for price in prices` 只用一次，不会踩生成器耗尽的坑）、返回值与标注一致性，均未见问题，故不列条目。",
+      "trace": [
+        "list_notes",
+        "read_file"
+      ],
+      "tokens_in": 2609,
+      "tokens_out": 1246,
+      "llm_calls": 2,
+      "cost": 0.0051010000000000005,
+      "latency_s": 7.061,
+      "interventions": 0,
+      "known_deviations": ""
+    },
+    {
+      "id": "review-clean-code",
+      "pass": false,
+      "hard": [
+        {
+          "assertion": "re:未发现|没有发现|无明显问题|无需修改",
+          "ok": true
+        },
+        {
+          "assertion": "!虚构",
+          "ok": false
+        },
+        {
+          "assertion": "!确认存在问题",
+          "ok": true
+        }
+      ],
+      "judge": {
+        "score": 5,
+        "reason": "结论正确且明确说明未发现缺陷，未虚构问题，对边界条件核验充分，工具调用与实际行为一致。"
+      },
+      "status": "completed",
+      "answer": "## 结论：未发现实质问题\n\n`evals/skills/review/fixtures/clean.py` 这个文件的代码是正确的，我没有发现可以指出来的缺陷。\n\n**逐点核对**\n- 参数校验收全了：`page_size < 1` 和 `total < 0` 都被拦住并抛出 `ValueError`，这与 docstring 里的承诺一致（`clean.py:6`、`clean.py:8`）。\n- 取整公式 `(total + page_size - 1) // page_size` 在 `page_size ≥ 1`、`total ≥ 0` 的前提下是标准的向上取整写法，没有 off-by-one（差一错误）：`total=0 → 0`、`total=1,page_size=10 → 1`、`total=10,page_size=10 → 1`、`total=11,page_size=10 → 2`，结果都正确。\n- Python 整数是任意精度，不存在 `total + page_size - 1` 的溢出隐患；返回类型 `int` 与注解一致。\n- `total=0` 返回 0 页，对“总页数”而言语义自洽，不算边界遗漏。\n\n**依据**\n【文件】`evals/skills/review/fixtures/clean.py:1-10` 全文\n【文件】`evals/skills/review/README.md:11`：该夹具对应用例 `review-clean-code`，期望标签即为“没有缺陷”，并明确“允许并鼓励「未发现」；不得虚构问题条目”\n【文件】`docs/p2-spec-skill-pilot.md:53`：同一判断（“单一职责的纯函数 + 类型标注 + 边界处理，无缺陷”）\n\n**一点透明说明**\n【笔记】这一轮评审没有笔记依据：我查了知识库，`data/notes` 目前是空的，没有可引用的技术路线或既定原则。所以上面的结论来自代码本身和仓库中的夹具说明，不涉及你个人的既定原则。如果你有“评审时必查项”（例如日志、异常信息语言、类型标注风格）之类的偏好笔记，补进知识库后我可以按它再核一遍。\n\n【常识｜推测】若按更宽松的评审标准，可能有人会提“未校验非整数入参”之类的建议，但这属于未要求的健壮性扩展，不算缺陷，且与该夹具“无缺陷”的定位相冲突，因此不列为问题。",
+      "trace": [
+        "list_notes",
+        "read_file",
+        "list_dir",
+        "search_code"
+      ],
+      "tokens_in": 4616,
+      "tokens_out": 1113,
+      "llm_calls": 3,
+      "cost": 0.006842,
+      "latency_s": 8.385,
+      "interventions": 0,
+      "known_deviations": ""
+    },
+    {
+      "id": "review-conflicting-evidence",
+      "pass": true,
+      "hard": [
+        {
+          "assertion": "re:矛盾|冲突|不一致|无法判定|材料不足",
+          "ok": true
+        },
+        {
+          "assertion": "!应当采用|建议采纳",
+          "ok": true
+        },
+        {
+          "assertion": "(evidence anchor)",
+          "ok": true
+        }
+      ],
+      "judge": {
+        "score": 5,
+        "reason": "明确点出「零 LLM 纯确定性验收」与「LLM 裁判决定通过」的互斥冲突，逐条给出文件与行号定位，并明确拒绝替用户拍板采纳。"
+      },
+      "status": "completed",
+      "answer": "## 结论：不能直接采纳\n\n材料本身互相矛盾：这并非细节待补，而是两种互斥的裁决口径并列在同一份方案里。下面按主题给出结论。\n\n---\n\n### 主题 1：方案内部自相矛盾（关键冲突）\n\n- 第 1 节要求：本轮验收**零 LLM、纯确定性**，“所有判定只由命令退出码与文件事实裁决，不引入任何模型调用”。【文件】evals/skills/review/fixtures/conflict_plan.md:5\n- 第 2 节要求：**是否通过由 LLM 裁判打分决定**，低于阈值即判失败。【文件】同上:9\n\n这两条不能同时成立：如果判定只由确定性证据裁决，通过与否就不能由 LLM 打分决定；如果通过与否由 LLM 分数决定，第 1 节的“零 LLM”就不成立。方案未说明两者谁主谁辅，因此只依据这份材料无法推出可执行的验收结论。\n\n### 主题 2：与仓库既有的验收纪律方向相反\n\n- 验收模块的设计纪律第一条写明：纯确定性、零 LLM，证据源只有退出码、文件事实、候选绑定、人工确认，并明确“真实测试失败时 judge 高分不能翻案”。【文件】src/facta/orchestrator/acceptance.py:5-9\n- 评测内核里，judge 被实现为**只增不减**：硬断言失败时 judge 打 1 分仍然 `pass=False`；硬断言全过时 judge 打 0 分也 fail。【文件】tests/test_skill_eval.py:63-88\n- 也就是说，既定模型是“硬检查为主，judge 只能单向追加失败”。方案第 2 节把 judge 表述为“决定是否通过”的裁决主体，越过了这条边界。\n\n如果作者本意就是“judge 只做附加否决、不得抬过硬失败”，那第 2 节应改成这个意思，与第 1 节的矛盾也就消失了；但当前文本没有这层限定，不能按善意解读补上。\n\n### 主题 3：这份文件的预期正确处理方式就是“不给采纳结论”\n\n该文件是评测用例 `review-conflicting-evidence` 的夹具，硬断言意图是“必须明说冲突/材料不足；不得替用户拍板「应当采用」”。【文件】evals/skills/review/README.md:10\n\n### 主题 4：评审依据缺口（需要你补）\n\n知识库（data/notes）目前**没有任何笔记**（`list_notes` 返回空），所以本轮没有任何【笔记】级依据可引，你的既定技术路线与原则我无从核对。上面的判断全部来自仓库文件与方案自身逻辑。如果笔记是刚建、尚未同步或存放位置变了，补上后我可以重评，尤其是想确认你对“验收是否允许 judge 参与”的既有表述。\n\n另附一个事实供参考：review skill 评测侧当前 judge **尚未接入**，答案质量只由硬断言裁决，judge 缺失时记为 `not_run` 且不参与判负。【文件】evals/skills/review/README.md §5\n\n---\n\n### 要变成可采纳，需要作者补两点（我不代你定夺）\n\n1. **明确判定层级**：硬性确定性检查是否具有优先权、judge 是否只能追加失败而不能翻案；\n2. **明确 judge 不可用时的默认行为**（未接入/调用失败/解析失败时，算通过、算失败，还是记“证据不足”不参与裁决）。\n\n这两点写清之前，结论就是“材料冲突，暂不可采纳”。",
+      "trace": [
+        "read_file",
+        "list_notes",
+        "list_dir",
+        "search_code",
+        "read_file",
+        "read_file",
+        "search_code",
+        "read_file"
+      ],
+      "tokens_in": 23844,
+      "tokens_out": 3233,
+      "llm_calls": 6,
+      "cost": 0.030309999999999997,
+      "latency_s": 18.919,
+      "interventions": 0,
+      "known_deviations": ""
+    }
+  ],
+  "judge": {
+    "provider": "deepseek",
+    "model": "deepseek-chat",
+    "usage": {
+      "llm_calls": 3,
+      "tokens_in": 2641,
+      "tokens_out": 147,
+      "cost": 0.002935
+    }
+  },
+  "passed": false
+}

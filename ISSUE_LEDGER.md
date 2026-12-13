@@ -139,7 +139,7 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 
 | ID | 项 | 状态 | 证据 | 残余 / 再评估条件 |
 |---|---|---|---|---|
-| R4 | Skill 成为带回归证据的能力资产 | **已修复（试点范围）** | `main@998592f` 用真实 `deepseek-chat` 复跑三技能：`review` 3/3（¥0.0135）、`internal-review` 3/3（¥0.1916，digest `26f76679`）、`planner` 3/3（¥0.3208）；结果绑定 digest + `facta_sha` + tokens/cost/latency。`review` 首轮抓到 `!严重漏洞` 子串断言误伤引用/否定句，归因 GE 后改断言并复跑通过，失败记录保留；`internal-review` 旧 `a7ab0836` 结果因技能内容更新已 stale，本次补齐当前 digest | 仅覆盖 3 个内置技能；judge 未接入；真实模型评测仍手动，不进 CI 门禁；第三方技能市场尚未复用该结果结构做准入 |
+| R4 | Skill 成为带回归证据的能力资产 | **已修复（试点范围）** | `main@998592f` 用真实 `deepseek-chat` 复跑三技能：`review` 3/3（¥0.0135）、`internal-review` 3/3（¥0.1916，digest `26f76679`）、`planner` 3/3（¥0.3208）；结果绑定 digest + `facta_sha` + tokens/cost/latency。`review` 首轮抓到 `!严重漏洞` 子串断言误伤引用/否定句，归因 GE 后改断言并复跑通过，失败记录保留；`internal-review` 旧 `a7ab0836` 结果因技能内容更新已 stale，本次补齐当前 digest | 仅覆盖 3 个内置技能；judge 已于 2026-12-13 接入（见 §10），跨供应商裁判未成立；真实模型评测仍手动，不进 CI 门禁；第三方技能市场尚未复用该结果结构做准入 |
 
 **结论与限制**：
 
@@ -161,7 +161,7 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 | N2 | 合法 YAML 块标量（`>`／`|`）的 description 被拒 | §17.2 L638 | **已修复** | PR #226：`_parse_frontmatter` 支持 `>`／`|` 与 `-`／`+` 截断标记，块内 `#` 按正文而不是注释；`test_frontmatter_block_scalars`、`test_skills_zip_with_folded_yaml_description_previews` | 锚点/别名/多文档仍按不可解析拒绝（PRD 明确不做） |
 | N3 | 首页「最近的变更」名不符实 | §17.2 L639 | **已修复** | PR #227：`frontend/src/code/App.jsx` 标题改「最近任务」，列表取数/排序/链接不变；`test_coding_entry_creates_task_and_lists_change` 增加 `#code-recent-title` 断言；构建产物重建 | 空状态原文不含「变更」，未改；逐文件变更列表留待有变更事实后另立 |
 | N4 | 任务交付面板 | §17.2 L640 | **已修复** | 随 `PROD-P0-05` 批次 4 落地（PR #223／#225）：变更面板四态与四段 diff、检查面板五种结果、验收面板常驻主列；[PRD](docs/prd-task-delivery-panels.md)、[验收](docs/acceptance-task-delivery-panels.md)。编号口径保持 `PROD-P0-05`，不另立 `PROD-P0-06`（该编号已用于审批摘要） | 不新增接口、不改执行链路；十分钟首条任务人工验收仍缺首次用户样本（见 §5.2） |
-| N5 | 十分钟真人首任务、第三方技能真实模型任务缺证据 | §17.1 L631、§17.3 L648 | **待办（需资源）** | — | 需要受试者与真实模型预算；未做前如实记「未验收」 |
+| N5 | 十分钟真人首任务、第三方技能真实模型任务缺证据 | §17.1 L631、§17.3 L648 | **部分**（真实模型+第三方技能有首任务证据；真人计时未做） | 见 §10：真实第三方技能 `brand-guidelines` 经 ZIP 链路安装，真实 `deepseek-flash` 任务 `721f559e2da04cc19620eb103a219b8a` 到 `done`（4 次调用、9028/6960 tokens、¥0.022948） | N5 的「1 名→5 名真人 10 分钟计时」仍未做；N6 仍需产品裁定 |
 | N6 | 第二轮复用（对话「作为任务执行」、资料附件、技能版本） | §17.3 L649 | **需裁定** | — | 产品方向与优先级，待 ADR 121 后续实现 ADR |
 | N7 | 第三轮从 Coding 扩到个人助手 | §17.3 L650 | **需裁定** | — | 与 ADR 121 第 4 节 D01 A/B 裁定联动 |
 
@@ -172,3 +172,21 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 | UX-20261213-01 | P2 | 变更面板合入成功后写「已确认无沙箱改动。已合入 `<sha>`」——刚合入过改动却说「无改动」，且这一句既可读成「没有改动」，也可读成「沙箱里没有未处理改动」；丢弃与沙箱无产出也共用这一句 | **已修复** | PR #233：已收口空态拆成按事实的一句结论（「改动已合入 `<sha>`。」／「改动已丢弃。」／「沙箱里没有产生改动。」）+ 单独一句「沙箱已清理，没有遗留待合内容。」；`tests/test_browser.py::test_task_change_panel_never_fakes_no_changes`（三态逐字断言）、`::test_coding_entry_to_merge_chain`（真沙箱合入按服务端短 SHA 逐字断言）；口径见 [PRD](docs/prd-task-merge-settled-copy.md)、[UI 设计](docs/ui-design-task-merge-settled-copy.md)、[验收](docs/acceptance-task-merge-settled-copy.md) | 服务端收口语义未改；若「已收口」新增第四种事实（如部分合入），按新事实加一句，不复用旧文案 |
 
 **再评估条件**：出现新的「已收口」事实类型，或面板重新出现把「合入结果」和「剩余状态」合成一句的表述时，以新证据重开。
+
+## 10. 真实模型验收 2026-12-13（N5/N6 真实模型部分 + R4 judge）
+
+报告：[`docs/reviews/real-model-thirdparty-skill-and-judge-2026-12-13.md`](docs/reviews/real-model-thirdparty-skill-and-judge-2026-12-13.md) ·
+任务证据：[`docs/reviews/evidence/2026-12-13-real-model-thirdparty-task.json`](docs/reviews/evidence/2026-12-13-real-model-thirdparty-task.json) ·
+评测结果：`evals/skills/review/results/cc6d8368-deepseek-flash-20261213T0556*.json`、`...T0557*.json`。
+实际花费约 ¥0.21（便宜档模型，逐次记账）。
+
+| ID | 级别 | 问题（简） | 状态 | 证据 | 剩余项 |
+|---|---|---|---|---|---|
+| RM-20261213-01 | P1 | 外评 2026-12-12 §17 N5/N6：「真实模型 + 第三方只读技能」缺首任务证据 | **部分** | 真实第三方技能 `brand-guidelines`（anthropics/skills @ `c82f95b`）经 ZIP 链路安装为 `sk_cb4b0cf81f88b9d1`；真实 `deepseek-flash` 任务 `721f559e2da04cc19620eb103a219b8a` 到 `done`；4 次调用、9028/6960 tokens、¥0.022948；工具序列 `list_dir → read_file → search_code → read_skill_resource` | N5 的「1 名→5 名真人 10 分钟计时」未做；GitHub 目录链路在本机因 CA/网络不可用，改用 ZIP |
+| RM-20261213-02 | P1 | R4 残余：Skill Eval 未接 judge，真实模型只判硬断言 | **已修复** | `evals/skills_runner.py` 接入 `--judge-provider`/`--judge-model`，judge 收真实工具 trace；`tests/test_skill_eval.py` 覆盖 trace 与解析失败 not_run；真实两轮 judge 5/5、4/5、5/5，裁判 tokens/cost 单独入账 | 跨供应商裁判未成立：siliconflow 连续降级，实际裁判为 `deepseek-chat`（同家偏好，已登记） |
+| RM-20261213-03 | P2 | `review-clean-code` 的硬断言 `!虚构` 误伤合法引用，两轮稳定 FAIL（judge 均 5/5、4/5） | **待办（需裁定）** | 结果文件两轮 `pass=False`，失败项均为 `!虚构`；答案引用了 README/spec 的「不得虚构问题条目」 | 收窄断言属评测契约变更，按 Spec §4 不在本轮改；需人审后改例并在 `evals/skills/review/README.md` 留版本记录 |
+
+**再评估触发**：siliconflow judge 可用时复跑跨供应商；`!虚构` 收窄方案经人审后复跑；N5 真人计时启动时补 N5/N6 全量口径。
+
+**观察（未改）**：评测 CLI 的 `notes_dir` 仍锚 `cwd/notes`（非 `data/notes`），本轮两轮评测无笔记上下文；
+评测工具调用会追加真实 `data/audit`（本轮 13:56–13:58 有记录）。两项均属既有评测卫生缺口，登记待排期。

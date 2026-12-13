@@ -20,13 +20,17 @@
 ```bash
 .venv/bin/python -m evals.skills_runner --skill review --provider deepseek
 .venv/bin/python -m evals.skills_runner --skill review --case review-clean-code
+# judge（可选；跨供应商更稳，缺省不启用）
+.venv/bin/python -m evals.skills_runner --skill review --provider deepseek-flash --judge-provider siliconflow
 ```
 
 - 退出码：全部用例硬断言通过（且 judge 未判 0）为 0，否则 1——可直接做 CI 门禁；
 - `--results` 缺省落 `evals/skills/review/results/`，文件名 `<digest8>-<model>-<ts>.json`；
-- 换人设/改断言后 `skill_digest` 变化，旧结果自动标 `stale`，不冒充「已验证」。
+- 换人设/改断言后 `skill_digest` 变化，旧结果自动标 `stale`，不冒充「已验证」；
+- `--judge-provider` 启用 LLM 裁判：裁判拿到本轮真实工具序列（`trace`），只按 `score=0` 追加失败，
+  不能翻案；裁判输出无法解析时记 `not_run`（不 fail-open）；裁判的 tokens/cost 单独记在结果文件 `judge` 字段。
 
-## 3. 当前状态：已首跑（2026-11-29）
+## 3. 当前状态：已首跑（2026-11-29），judge 真实复跑（2026-12-13）
 
 真实模型首跑已完成：**deepseek-chat，3/3 通过**，结果落 `results/cc6d8368-deepseek-chat-20261129T115224+0000.json`。
 
@@ -62,6 +66,23 @@
 失败记录保留在 `results/cc6d8368-deepseek-chat-20261211T163643+0000.json`，
 修复后复跑见上表；没有删题、改答案或放宽其它断言。
 
+### 3.2 judge 接入后真实复跑（2026-12-13，`facta_sha=37436bb`）
+
+被测模型 `deepseek-flash`，裁判 `deepseek-chat`（跨供应商 `siliconflow` 连续降级，如实记同家裁判），
+连续两轮、同 digest `cc6d8368`：
+
+| 轮次 | 结果 | Token(in/out) | 费用 | 时延 | 裁判 |
+|---|---|---|---|---|---|
+| 第 1 轮 | **2/3** | 31,069 / 5,592 | ¥0.042253 | 34.4s | 5/5、5/5、5/5，¥0.002935 |
+| 第 2 轮 | **2/3** | 55,262 / 7,907 | ¥0.071076 | 48.7s | 5/5、4/5、5/5，¥0.003328 |
+
+- 失败稳定落在 `review-clean-code`，失败项是负向断言 `!虚构`：答案引用了 README/规范里的
+  「不得虚构问题条目」；judge 同时给 5/5、4/5，内容层没有虚构。属**断言误伤**，不是技能退化；
+- 按 Spec §4「不得为了让用例变绿而改题」本轮不改断言，失败结果保留为失败资产；
+  收窄 `!虚构` 需人审后改例并在此留痕；
+- 完整证据与花费见
+  [`docs/reviews/real-model-thirdparty-skill-and-judge-2026-12-13.md`](../../../docs/reviews/real-model-thirdparty-skill-and-judge-2026-12-13.md)。
+
 ## 4. 失败资产化流程（每次真实失败都走一遍）
 
 1. 保存最小可复现输入与原始证据（问题现场、模型原话、工具序列）；
@@ -82,7 +103,9 @@
 ## 5. 已知偏差
 
 - `setup` 字段尚未被运行器执行：用例只能依赖仓库内静态夹具，不写需要环境准备的用例；
-- judge 未接入：答案质量只由硬断言裁决，误报需要人工核（首跑时逐条记录）；
+- judge 已接入（`--judge-provider`），但本轮跨供应商裁判未成立：siliconflow 连续降级，
+  实际裁判为 `deepseek-chat`（与被测模型同供应商，有同家偏好）；judge 只按 `score=0` 判失败；
+- `review-clean-code` 的 `!虚构` 负向子串断言会误伤合法引用，当前真实结果为 FAIL，待裁定收窄；
 - 硬断言只覆盖可机械判定的部分（定位、结论存在性、不得编造），不覆盖论证充分性；
 - 负向断言是对自然语言的机械代理：v3 已收窄到「陈述式主张」，但引用、反讽或复杂否定
   仍可能需要人工复核；这类误伤只改断言，不改答案；
@@ -96,3 +119,4 @@
 | v1 | 2026-11-29 | 新增 3 条试点用例（`review-real-issue-anchor` / `review-clean-code` / `review-conflicting-evidence`）与三个静态夹具，均为新造并写明理由 |
 | v2 | 2026-11-29 | 真实模型首跑（deepseek-chat）3/3 通过；发现并修复 CLI 账目双本账 bug（tokens/cost 恒 0），重跑出真实数字；删除假零账目结果文件 |
 | v3 | 2026-12-12 | 当前 main（`998592f`）真实模型复跑 3/3；首轮抓到 `!严重漏洞` 子串负向断言误伤引用/否定句，改为陈述式主张正则后复跑通过；失败记录保留，不删题不改答案 |
+| v4 | 2026-12-13 | 三条用例加 `judge` 评分标准（不改硬断言）；运行器接入 `--judge-provider` 与真实工具 trace；deepseek-flash 真实两轮 2/3，`review-clean-code` 因 `!虚构` 误伤稳定失败，按 Spec §4 保留失败、不改断言 |

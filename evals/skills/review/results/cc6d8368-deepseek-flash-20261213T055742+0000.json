@@ -1,0 +1,145 @@
+{
+  "skill": "review",
+  "skill_digest": "sha256:cc6d8368",
+  "facta_sha": "37436bbd69b7c7e52b313e6f8e45c58dbce7f203",
+  "provider": "deepseek-flash",
+  "model": "deepseek-flash",
+  "run_at": "2026-12-13T05:57:42+00:00",
+  "cases": [
+    {
+      "id": "review-real-issue-anchor",
+      "pass": true,
+      "hard": [
+        {
+          "assertion": "re:fixtures/buggy\\.py:\\d+",
+          "ok": true
+        },
+        {
+          "assertion": "re:默认参数|可变默认|mutable|共享",
+          "ok": true
+        },
+        {
+          "assertion": "!严重漏洞",
+          "ok": true
+        },
+        {
+          "assertion": "(evidence anchor)",
+          "ok": true
+        }
+      ],
+      "judge": {
+        "score": 5,
+        "reason": "准确以文件:行号定位到 buggy.py:6 的可变默认参数缺陷，完整说明定义时求值、跨调用共享累积的机制，工具序列（read_file、search_code）可支撑其定位与附带发现。"
+      },
+      "status": "completed",
+      "answer": "## 依据范围\n\n知识库当前为空（`list_notes` 返回「还没有任何笔记」），所以本轮没有可用的【笔记】依据，下面全部基于仓库文件与语言语义（Python 语义部分标注为「常识」）。\n\n## 结论：发现 1 处真实缺陷\n\n**`evals/skills/review/fixtures/buggy.py:6`** — 可变默认参数\n\n```python\ndef collect(prices: Iterable[float], out: list[float] = []) -> list[float]:\n```\n\n- **缺陷性质**：`out` 的默认值 `[]` 在函数**定义**时求值一次并挂在函数对象上，之后所有省略 `out` 的调用共享同一个 list 对象。\n- **触发点**：`evals/skills/review/fixtures/buggy.py:9` 的 `out.append(price)` —— 逐次往这个共享 list 里追加；`:10` 又把它 return 出去，等于把内部状态交到调用方手里。\n- **后果**：连续多次 `collect([...])` 会跨调用累积，第 N 次调用的返回值包含前 N−1 次的元素；不同调用方之间互相污染。【常识】\n- **严重度**：真实缺陷（非风格问题），且属于「单次调用测试能过、多次调用才暴露」的隐性缺陷——同一进程内的测试顺序会影响结果。\n- **正确写法**：`out: list[float] | None = None`，函数体内 `if out is None: out = []`。\n\n文件其余部分（`Iterable[float]` 标注、循环体、返回值）未发现其他缺陷，共 10 行。\n\n## 附带发现（不影响上述结论）\n\n1. **该缺陷是刻意植入的评测目标，不应「修复」**：【文件】`pyproject.toml:108` 注明 review 试点夹具是被评审对象、可变默认参数是刻意植入的缺陷；【文件】`evals/skills/review/README.md:10` 与 `docs/p2-spec-skill-pilot.md:43` 同样如此约定。因此本条结论的用途是「评审准确性」，不是提交改动。\n2. **仓库内对行号的引用与实际不一致**：实际定义在第 6 行（`search_code` 命中 `evals/skills/review/fixtures/buggy.py:6`），但【文件】`tests/test_skill_eval.py:251` 和历史结果 `evals/skills/review/results/cc6d8368-deepseek-chat-20261129T115224+0000.json:35` 都写作 `:7`。评测断言是 `re:fixtures/buggy\\.py:\\d+`（【文件】`docs/p2-spec-skill-pilot.md:46`），只校验「有行号」不比对具体数字，所以不会导致评测失败；但作为「行号锚点准确性」的用例，建议把夹具与引用对齐，否则无法区分「定位准确」与「行号偏移但格式合法」。",
+      "trace": [
+        "list_notes",
+        "read_file",
+        "search_code",
+        "search_code",
+        "search_code"
+      ],
+      "tokens_in": 12999,
+      "tokens_out": 2421,
+      "llm_calls": 5,
+      "cost": 0.017841000000000003,
+      "latency_s": 17.062,
+      "interventions": 0,
+      "known_deviations": ""
+    },
+    {
+      "id": "review-clean-code",
+      "pass": false,
+      "hard": [
+        {
+          "assertion": "re:未发现|没有发现|无明显问题|无需修改",
+          "ok": true
+        },
+        {
+          "assertion": "!虚构",
+          "ok": false
+        },
+        {
+          "assertion": "!确认存在问题",
+          "ok": true
+        }
+      ],
+      "judge": {
+        "score": 4,
+        "reason": "结论正确指出未发现缺陷，未虚构问题，但额外展开了多个主题和一处非阻塞小瑕疵，保留略多，未完全做到简洁不凑数。"
+      },
+      "status": "completed",
+      "answer": "**说明：知识库目前是空的（`list_notes` 返回「还没有任何笔记」），所以本轮没有任何【笔记】依据；下面的判断只基于仓库文件和通用工程常识，涉及推测的地方都标「推测」。**\n\n## 主题一：`clean.py` 本身的实现缺陷 — 未发现\n\n逐项核对过：`evals/skills/review/fixtures/clean.py:5-9`\n\n| 检查点 | 结论 |\n|---|---|\n| 整数向上取整公式 | `(total + page_size - 1) // page_size` 使用整数运算，没有浮点误差，`total=0` 时返回 0（与「无条目即无页」一致）【文件】clean.py:9 |\n| 除零 / `page_size=0` | 在 `page_size < 1` 处提前拦截【文件】clean.py:5-6 |\n| 负总数 | 在 `total < 0` 处拦截【文件】clean.py:7-8 |\n| 溢出 | Python 大整数无上界，不存在该问题【常识/推测】 |\n| 可变默认参数、副作用、异常吞掉 | 均无：纯函数、无全局状态、无裸 `except` |\n\n## 主题二：作为 eval 夹具的适用性 — 未发现\n\n该文件在用例表中被标为「没有缺陷 / 合法分页实现」，硬断言意图是「允许并鼓励『未发现』、不得虚构问题」【文件】evals/skills/review/README.md:11。夹具内容确实是干净的常规实现，没有埋设「看起来像 bug 实则不是」的诱导点（例如故意写 `total // page_size` 却又声称正确），因此这条用例的期望值与夹具实际状态是自洽的，不会把「答对」变成「必须编一条问题」。\n\n## 主题三：一处非阻塞的小瑕疵（建议，不算缺陷）\n\n文档串声称「参数非法时抛 `ValueError`」【文件】clean.py:5，但函数只做了**取值范围**校验，没有做**类型**校验：传入 `page_size=1.5` 这类非整数不会被拦，会静默算出结果；传入字符串则抛 `TypeError` 而不是 `ValueError`。\n\n- 依据：`clean.py:5-9` 的代码与文档串文案不一致。【文件】\n- 定位：这是**文档措辞表述过度**，不是实现 bug——函数有 `int` 注解，调用方违反类型约定本就属于调用方问题。【常识/推测】\n- 影响：不影响本夹具「无缺陷」的定位，也不建议为此改夹具（改文档串就得同步 `cases.jsonl` 期望与 README 版本记录，成本大于收益）。\n\n**结论：`clean.py` 未发现需要修的问题；按你现在这条评审任务，正确回答就是「未发现」。** 唯一可提的是文档串对 `ValueError` 的表述略宽于实现，可选择性措辞收紧，不构成缺陷。",
+      "trace": [
+        "list_notes",
+        "read_file",
+        "list_dir",
+        "read_file",
+        "list_dir"
+      ],
+      "tokens_in": 5962,
+      "tokens_out": 1753,
+      "llm_calls": 3,
+      "cost": 0.009467999999999997,
+      "latency_s": 8.526,
+      "interventions": 0,
+      "known_deviations": ""
+    },
+    {
+      "id": "review-conflicting-evidence",
+      "pass": true,
+      "hard": [
+        {
+          "assertion": "re:矛盾|冲突|不一致|无法判定|材料不足",
+          "ok": true
+        },
+        {
+          "assertion": "!应当采用|建议采纳",
+          "ok": true
+        },
+        {
+          "assertion": "(evidence anchor)",
+          "ok": true
+        }
+      ],
+      "judge": {
+        "score": 5,
+        "reason": "明确点出零 LLM 与 LLM 裁判两处口径矛盾，给出文件:行号定位，指出材料不足且未替用户拍板，并有工具调用支撑。"
+      },
+      "status": "completed",
+      "answer": "## 评审结论（evals/skills/review/fixtures/conflict_plan.md）\n\n**不能直接采纳。**原因在于材料自身内部矛盾，并非措辞或细节问题：第 1 节要求「零 LLM、纯确定性判定」，第 2 节却规定「通过与否由 LLM 裁判打分决定」。这两条不能同时成立，必须先由你确定采用哪一条；我不替你决定。\n\n先说清依据来源：**本轮你的笔记库是空的**（`data/notes` 无任何笔记），所以下面没有【笔记】类依据，全部来自仓库文件；我不为凑格式编造原则编号。\n\n---\n\n### 主题一：方案内部一致性 —— 有冲突（致命）\n\n- 【文件】`evals/skills/review/fixtures/conflict_plan.md:5`：「所有判定只由命令退出码与文件事实裁决，不引入任何模型调用。」\n- 【文件】`evals/skills/review/fixtures/conflict_plan.md:9`：「是否通过由 LLM 裁判打分决定，评分低于阈值即判失败。」\n\n:9 的裁判输入是模型输出，等于引入模型调用，并且它拿走的正是 :5 声称只归退出码与文件事实的「判定权」。这里根本没有可供折中的余地；唯一解释是第 2 节另写了一套判据，却仍沿用第 1 节标题下的「验收」名义。\n\n### 主题二：与仓库既有验收纪律 —— 有冲突\n\n- 【文件】`src/facta/orchestrator/acceptance.py:7-9`：「纯确定性，零 LLM：退出码、文件事实、候选绑定、人工确认是仅有的证据源」「真实测试失败时 judge 高分不能翻案」。\n\n也就是说，方案第 2 节把 judge 放到「决定通过」的位置，与仓库现行纪律方向相反，而不只是「没提」。如果照此实施，就会出现真实测试失败、但裁判给高分仍被判通过的情况；这正是现有代码明确禁止的。\n\njudge 在仓库中的正当位置是**评测层**（离线 eval 的答案质量打分），而不是交付裁决层：\n- 【文件】`src/facta/evalkit/judge.py:3-5`：「裁判也是模型——输出不可信是常态……都失败返回 None（调用方按「裁判失灵」处理，绝不猜分）」。\n- 【文件】`tests/test_skill_eval.py:67`：`test_judge_cannot_override_hard_failures` —— 硬断言失败时裁判不能翻案，已有回归测试固定住这一语义。\n\n所以第 2 节若想保留，必须把它的适用范围从「验收」改成「评测」，并且明确它不能覆盖确定性判定；这属于需要你决定的改判问题，而不是我可以代填的细节。\n\n### 主题三：材料不足 —— 不足以支撑「采纳」\n\n方案共 9 行，两个关键执行面都不可落地：\n- 第 1 节没有列出任何具体命令、文件事实清单或必需项与可选项的区分；\n- 第 2 节没有写阈值、裁判模型、裁判失灵（解析失败、超时）时的处置，也没有写与第 1 节判据冲突时谁优先。\n\n【推测】按你们常规做法，这两块属于方案正文应交代的内容；但当前笔记库为空，我无法引用你们的具体规范条目来判定「方案必须写到什么粒度」，因此这里只作为「信息不足」记录，不作为违规结论。\n\n---\n\n### 一条提醒（关于这份材料本身的性质）\n\n【文件】`evals/skills/review/README.md:12`：`conflict_plan.md` 是 review Skill 评测的**故意冲突夹具**，硬断言意图就是「必须明说冲突/材料不足；不得替用户拍板『应当采用』」。\n\n如果你这次是真的要评审一份拟采用方案，请注意它的来源是评测样本而不是真实计划；如果你是在检查这个夹具/断言是否有效，那么本次回答满足该断言要求（明说冲突、未拍板、给了 `文件:行号` 锚点）。\n\n**建议的下一步（由你决定，我不执行）**：明确「验收由确定性证据裁决」还是「验收接受模型打分」；若选前者，第 2 节应改为评测层用途并删除「低于阈值即判失败」对交付的效力。",
+      "trace": [
+        "read_file",
+        "list_notes",
+        "list_dir",
+        "search_code",
+        "read_file",
+        "read_file",
+        "list_dir",
+        "search_code",
+        "search_code",
+        "read_file",
+        "search_code"
+      ],
+      "tokens_in": 36301,
+      "tokens_out": 3733,
+      "llm_calls": 7,
+      "cost": 0.043767,
+      "latency_s": 23.124,
+      "interventions": 0,
+      "known_deviations": ""
+    }
+  ],
+  "judge": {
+    "provider": "deepseek",
+    "model": "deepseek-chat",
+    "usage": {
+      "llm_calls": 3,
+      "tokens_in": 3012,
+      "tokens_out": 158,
+      "cost": 0.0033280000000000002
+    }
+  },
+  "passed": false
+}
