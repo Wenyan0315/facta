@@ -35,7 +35,13 @@ from facta.orchestrator.acceptance import DERIVED_CRITERION_ID
 from facta.orchestrator.agent import Agent
 from facta.orchestrator.assemble import AppContext, ensure_persona
 from facta.orchestrator.checkpoint import Ledger, heal
-from facta.orchestrator.task import TASK_DONE, TASK_WAITING_STEER, TaskStore
+from facta.orchestrator.task import (
+    TASK_CANCELLED,
+    TASK_DONE,
+    TASK_FAILED,
+    TASK_WAITING_STEER,
+    TaskStore,
+)
 from facta.server import app as app_mod
 from facta.server.app import create_app
 from facta.server.run_store import ApprovalStore, RunStore
@@ -623,3 +629,96 @@ def test_unknown_approval_decision_404(tmp_path):
     response = client.post("/api/approvals/nope/decision", json={"approved": True})
     assert response.status_code == 404
     assert "审批项不存在" in response.json()["detail"]
+
+
+# ---------- ADR 124：审批等待持久化计时 ----------
+
+
+def _wait_approval_status(client, task_id: str, approval_id: str, status: str, timeout: float = 10.0) -> dict:
+    deadline = time.time() + timeout
+    current: dict = {}
+    while time.time() < deadline:
+        current = {it["id"]: it for it in _approvals_of(client, task_id)}.get(approval_id, {})
+        if current.get("status") == status:
+            return current
+        time.sleep(0.05)
+    raise AssertionError(f"审批 {approval_id} 未在 {timeout}s 内到达 {status}（当前 {current}）")
+
+
+def test_timeout_switch_off_keeps_no_deadline(tmp_path, monkeypatch):
+    """默认关：审批项没有 deadline，仍等人工裁决（与今天一致）。"""
+    monkeypatch.delenv("FACTA_APPROVAL_TIMEOUT_S", raising=False)
+    calls: list[dict] = []
+    client = TestClient(create_app(
+        _make_ctx(_probe_llm("a"), tmp_path / "sessions", _probe_registry(calls)),
+        store=RunStore(),
+    ))
+    task_id = client.post("/api/tasks", json={"goal": "干活"}).json()["task_id"]
+    item = _wait_pending(client, task_id)
+    assert item["deadline_at"] == 0.0 and item["decided_by"] == ""
+
+    _decide(client, item["id"], True)
+    assert _wait_task_status(client, task_id, {TASK_DONE}) == TASK_DONE
+    assert calls == [{"cmd": "a"}]
+
+
+def test_timeout_rejects_and_run_continues(tmp_path, monkeypatch):
+    """开关开启：到点自动拒绝，工具不执行；Run 按拒绝继续收尾。"""
+    monkeypatch.setenv("FACTA_APPROVAL_TIMEOUT_S", "0.2")
+    calls: list[dict] = []
+    run_store = RunStore()
+    client = TestClient(create_app(
+        _make_ctx(_probe_llm("a"), tmp_path / "sessions", _probe_registry(calls)),
+        store=run_store,
+    ))
+    task_id = client.post("/api/tasks", json={"goal": "干活"}).json()["task_id"]
+    item = _wait_pending(client, task_id)
+    assert item["deadline_at"] > 0
+
+    expired = _wait_approval_status(client, task_id, item["id"], "rejected")
+    assert expired["approved"] is False and expired["decided_by"] == "timeout"
+    assert _wait_task_status(client, task_id, {TASK_DONE}) == TASK_DONE
+    assert calls == []                            # 超时不执行工具本体
+    expired = {it["id"]: it for it in _approvals_of(client, task_id)}[item["id"]]
+    assert "确认闸门拒绝" in expired["result"]   # 回填的是拒绝提示，不是执行结果
+
+    run = run_store.get(item["run_id"])
+    resolved = [e for e in run.events if e.type == "confirm.resolved"][-1]
+    assert resolved.data["approved"] is False and resolved.data["timed_out"] is True
+    request = [e for e in run.events if e.type == "confirm.request"][0]
+    assert request.data["deadline_at"] == item["deadline_at"]
+
+
+def test_expired_pending_reused_after_restart_rejects_without_second_card(tmp_path, monkeypatch):
+    """重启后复用原 pending 项：原 deadline 已过 → 立即拒绝，不新建第二张卡。"""
+    monkeypatch.delenv("FACTA_APPROVAL_TIMEOUT_S", raising=False)
+    calls: list[dict] = []
+    ctx = _make_ctx(_probe_llm("a"), tmp_path / "sessions", _probe_registry(calls))
+    task_id, item = _seed_leftover(ctx, cmd="a")
+    store = ApprovalStore(TaskStore().root.parent / "approvals.json")
+    assert store.ensure_deadline(item.id, time.time() - 1) is not None   # 停机期间已到期
+
+    client = TestClient(create_app(ctx, store=RunStore()))   # 重启
+    rejected = _wait_approval_status(client, task_id, item.id, "rejected")
+    assert rejected["decided_by"] == "timeout"
+    assert [it["id"] for it in _approvals_of(client, task_id)] == [item.id]   # 不造第二张卡
+    assert _wait_task_status(client, task_id, {TASK_DONE}) == TASK_DONE
+    assert calls == []                            # 原 pending 项被复用，工具不执行
+
+
+def test_cancel_wakes_approval_wait_without_waiting_poll_interval(tmp_path):
+    """取消即时唤醒等待者：不再依赖 0.2s 轮询粒度。"""
+    calls: list[dict] = []
+    run_store = RunStore()
+    client = TestClient(create_app(
+        _make_ctx(_probe_llm("a"), tmp_path / "sessions", _probe_registry(calls)),
+        store=run_store,
+    ))
+    task_id = client.post("/api/tasks", json={"goal": "干活"}).json()["task_id"]
+    item = _wait_pending(client, task_id)
+
+    started = time.time()
+    assert client.post(f"/api/runs/{item['run_id']}/cancel").status_code == 200
+    assert _wait_task_status(client, task_id, {TASK_CANCELLED, TASK_FAILED}, timeout=2.0)
+    assert time.time() - started < 2.0           # 上限兜底：事件唤醒不应等满长超时
+    assert calls == []                            # 取消视为拒绝，不执行

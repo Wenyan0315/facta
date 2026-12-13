@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import queue
 import threading
 import time
@@ -117,8 +118,15 @@ class Run:
     usage_approx: bool = False   # 窗口内有并发 Run 在飞 → 归因为近似（显式标注，绝不静默串账）
     _subscribers: list = field(default_factory=list, repr=False)   # 广播模型（评审修复轮）：每连接独立队列——此前单队列，聊天页+任务页同时订阅同一 Run 时事件被随机分食（竞争消费）
     _seq: int = 0
-    _confirm_event: threading.Event = field(default_factory=threading.Event, repr=False)
+    # ADR 124：确认等待改成条件变量谓词——不再 Event.wait(0.2) 轮询。
+    # _confirm_decision 由 resolve_confirm 写入；取消由 request_cancel 置位并
+    # notify_all。等待者只在「有裁决 / 已取消」时醒来。
+    _confirm_cond: threading.Condition = field(default_factory=threading.Condition, repr=False)
     _confirm_decision: bool | None = field(default=None, repr=False)
+    # ADR 124：审批流（_ApprovalFlow）的取消唤醒面——每个等待者一个 Event，
+    # request_cancel 统一 set 后由等待者自行重读审批真值（不携带状态）。
+    _confirm_waiters: set[threading.Event] = field(default_factory=set, repr=False)
+    _confirm_waiters_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     # S6b 并行确认锁：单槽位（confirm_pending/_confirm_decision）在多 spawn
     # 并行时会被踩——两个子 agent 同时触发确认，第二个 clear event 把第一个
     # 的裁决通道冲掉。锁串行化裁决：同一时刻只处理一个确认，其余排队——
@@ -225,10 +233,20 @@ class Run:
                     q.put(None)            # 再 sentinel 结束流（只在首次终态推进时发一次）
 
     def request_cancel(self) -> bool:
-        """请求取消：只在尚未终态时有效，终态后取消是无效操作。"""
+        """请求取消：只在尚未终态时有效，终态后取消是无效操作。
+
+        ADR 124：同时唤醒确认等待者——审批挂起不挡取消通道（旧行为靠
+        0.2s 轮询取消标志；现在事件驱动，取消即时可见）。
+        """
         if self.status in _TERMINAL:
             return False
         self.cancel_requested = True
+        with self._confirm_cond:
+            self._confirm_cond.notify_all()
+        with self._confirm_waiters_lock:
+            waiters = list(self._confirm_waiters)
+        for wake in waiters:
+            wake.set()
         return True
 
     def request_steer(self, text: str) -> bool:
@@ -291,28 +309,38 @@ class Run:
         # 通道冲掉）。wait 循环在锁内，第二个确认等第一个裁决完才进入。
         with self._confirm_lock:
             prev, self.status = self.status, STATUS_WAITING
-            self.confirm_pending = True
-            self._confirm_event.clear()
-            self._confirm_decision = None
+            with self._confirm_cond:
+                self.confirm_pending = True
+                self._confirm_decision = None
             self.emit("confirm.request", {"tool": tool, "arguments": arguments, "kind": kind})
-            while True:
-                if self._confirm_event.wait(timeout=0.2):
-                    approved = bool(self._confirm_decision)
-                    break
-                if self.cancel_requested:
-                    approved = False
-                    break
+            # ADR 124：条件变量谓词等待（不再 0.2s 轮询）。resolve_confirm /
+            # request_cancel 都会 notify；裁决若发生在 wait 之前，谓词直接为真。
+            with self._confirm_cond:
+                self._confirm_cond.wait_for(
+                    lambda: self._confirm_decision is not None or self.cancel_requested
+                )
+                approved = bool(self._confirm_decision)
             self.confirm_pending = False
             self.status = prev
             self.emit("confirm.resolved", {"tool": tool, "approved": approved})
             return approved
 
+    def add_confirm_waiter(self, wake: threading.Event) -> None:
+        """登记审批流等待者（ADR 124）：取消时统一唤醒，等待者自行重读真值。"""
+        with self._confirm_waiters_lock:
+            self._confirm_waiters.add(wake)
+
+    def remove_confirm_waiter(self, wake: threading.Event) -> None:
+        with self._confirm_waiters_lock:
+            self._confirm_waiters.discard(wake)
+
     def resolve_confirm(self, approved: bool) -> bool:
         """用户裁决落子（confirm 端点调用）；无 pending 确认时返回 False。"""
-        if not self.confirm_pending:
-            return False
-        self._confirm_decision = approved
-        self._confirm_event.set()
+        with self._confirm_cond:
+            if not self.confirm_pending:
+                return False
+            self._confirm_decision = approved
+            self._confirm_cond.notify_all()
         return True
 
 
@@ -610,7 +638,7 @@ class TaskBus:
 
 
 # ---- P1：审批持久化原语（ApprovalStore）----
-# 存在意义：Run 的确认单槽位（request_confirm/_confirm_event）是内存态，服务
+# 存在意义：Run 的确认单槽位（request_confirm/_confirm_cond）是内存态，服务
 # 重启全丢、重复裁决可能落到该 Run 的下一项审批。审批项落成可寻址的持久记录
 # 后：重启可恢复（pending 清单照常弹窗）、裁决按审批项 id 幂等、编辑走版本链
 # 重新审。Run.request_confirm 现有行为不动——端点接线波迁到本仓，本波只加不破。
@@ -624,6 +652,73 @@ APPROVAL_APPROVED = "approved"
 APPROVAL_REJECTED = "rejected"
 APPROVAL_SUPERSEDED = "superseded"
 APPROVAL_UNKNOWN = "unknown_result"
+
+# ADR 124：审批等待的可选超时（秒）。缺省 0 = 关闭——不写 deadline，等待
+# 语义与今天逐字节一致；只有显式 >0 才启用新的「到点自动拒绝」语义。
+APPROVAL_TIMEOUT_ENV = "FACTA_APPROVAL_TIMEOUT_S"
+
+DECIDED_BY_USER = "user"
+DECIDED_BY_TIMEOUT = "timeout"
+
+
+def approval_timeout_s() -> float:
+    """读审批超时开关：0/未设置/非法值一律关闭（保守，默认行为不变）。"""
+    raw = os.environ.get(APPROVAL_TIMEOUT_ENV, "").strip()
+    if not raw:
+        return 0.0
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning("审批超时开关非法（%s=%r），按关闭处理", APPROVAL_TIMEOUT_ENV, raw)
+        return 0.0
+    return value if value > 0 else 0.0
+
+
+def approval_deadline(now: float | None = None) -> float:
+    """新审批项的 deadline（epoch 秒）；开关关闭时 0。"""
+    timeout = approval_timeout_s()
+    return (now if now is not None else time.time()) + timeout if timeout > 0 else 0.0
+
+
+class _ApprovalHub:
+    """同一审批档路径共享的变更唤醒面（ADR 124）。
+
+    等待者注册自己的 Event；任何落盘变更 set 所有 Event，等待者醒来后**重读
+    审批真值**——通知不携带状态，避免第二份真值。按路径共享是为了让同档的
+    多个 ApprovalStore 实例（测试/晚绑定）也能互相唤醒；跨进程不广播，沿用
+    「单进程本地盘」前提。
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._wakers: set[threading.Event] = set()
+
+    def subscribe(self, wake: threading.Event) -> None:
+        with self._lock:
+            self._wakers.add(wake)
+
+    def unsubscribe(self, wake: threading.Event) -> None:
+        with self._lock:
+            self._wakers.discard(wake)
+
+    def notify(self) -> None:
+        with self._lock:
+            wakers = list(self._wakers)
+        for wake in wakers:
+            wake.set()
+
+
+_APPROVAL_HUBS: dict[str, _ApprovalHub] = {}
+_APPROVAL_HUBS_GUARD = threading.Lock()
+
+
+def _approval_hub(path: Path) -> _ApprovalHub:
+    key = str(path.resolve())
+    with _APPROVAL_HUBS_GUARD:
+        hub = _APPROVAL_HUBS.get(key)
+        if hub is None:
+            hub = _APPROVAL_HUBS[key] = _ApprovalHub()
+        return hub
 
 
 def _now_iso() -> str:
@@ -658,6 +753,11 @@ class ApprovalItem:
     # 的未决项也按会话复用，不重复弹窗）。旧档缺这两字段 → 空串，语义不变。
     session_id: str = ""
     tool_call_id: str = ""
+    # ADR 124：持久化等待计时。deadline_at 是 epoch 秒（0=无超时，默认关）；
+    # decided_by 记录裁决来源（""=旧档/未决，user=人，timeout=计时器）——
+    # 裁决真值仍是 status/approved，这两个字段只回答「等到何时、谁落的子」。
+    deadline_at: float = 0.0
+    decided_by: str = ""
 
 
 class ApprovalStore:
@@ -673,6 +773,14 @@ class ApprovalStore:
     def __init__(self, path: Path = DATA_ROOT / "approvals.json") -> None:
         self.path = path
         self._lock = threading.Lock()   # 「读-改-写」整段原子；无内存缓存，锁只护文件档
+        self._hub = _approval_hub(path)   # ADR 124：同档共享的变更唤醒面
+
+    def subscribe(self, wake: threading.Event) -> None:
+        """登记落盘变更唤醒（ADR 124）；醒来后由调用方重读审批真值。"""
+        self._hub.subscribe(wake)
+
+    def unsubscribe(self, wake: threading.Event) -> None:
+        self._hub.unsubscribe(wake)
 
     def _load(self) -> dict[str, ApprovalItem]:
         """读档 → {id: 项}。缺失=新档（空）；损坏=保守重建空档 + 告警。"""
@@ -689,9 +797,12 @@ class ApprovalStore:
         """整档原子写回（tmp + os.replace，TaskStore.save 同款防半截 JSON）。
 
         写失败照常上抛：裁决没落盘却返回成功才是丢数据。
+        ADR 124：落盘成功后唤醒等待者——先落盘再通知，与「客户端看见的事实
+        必然已在盘上」同款顺序。
         """
         self.path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_json(self.path, {"items": [asdict(it) for it in items.values()]})
+        self._hub.notify()
 
     def create(
         self,
@@ -702,11 +813,14 @@ class ApprovalStore:
         target: str = "",
         session_id: str = "",
         tool_call_id: str = "",
+        deadline_at: float | None = None,
     ) -> ApprovalItem:
         """新建待审项并即存盘（读写即存盘 = 重启存活的全部机制）。
 
         session_id / tool_call_id 是 ADR 122 的可寻址关联：前者让聊天 Run 的
         未决项按会话复用（恢复后不重复弹窗），后者让账本审批索引能指回本项。
+        deadline_at 是 ADR 124 的持久化等待计时：None = 按开关现算（默认关
+        为 0），显式传值（含 0）则原样采用。
         """
         item = ApprovalItem(
             id=uuid.uuid4().hex,
@@ -719,6 +833,7 @@ class ApprovalStore:
             created_at=_now_iso(),
             session_id=session_id,
             tool_call_id=tool_call_id,
+            deadline_at=approval_deadline() if deadline_at is None else deadline_at,
         )
         with self._lock:
             items = self._load()
@@ -751,6 +866,41 @@ class ApprovalStore:
         with self._lock:
             return list(self._load().values())
 
+    def ensure_deadline(self, approval_id: str, deadline_at: float) -> ApprovalItem | None:
+        """给「开关开启前创建的 pending 项」补 deadline（ADR 124）。
+
+        只补空 deadline，不改已有值——重启后复用的 pending 项必须沿用原到期
+        时刻，不能因为重新挂上等待就顺延。非 pending / 不存在 → 原样返回。
+        """
+        if deadline_at <= 0:
+            return self.get(approval_id)
+        with self._lock:
+            items = self._load()
+            item = items.get(approval_id)
+            if item is None or item.status != APPROVAL_PENDING or item.deadline_at > 0:
+                return item
+            item.deadline_at = deadline_at
+            self._save(items)
+            return item
+
+    def expire(self, approval_id: str) -> tuple[ApprovalItem | None, bool]:
+        """审批超时收口（ADR 124）：pending → rejected，按拒绝语义继续。
+
+        只动 pending：已决/已编辑/结果未知一律幂等不动——计时器不能覆盖人的
+        裁决。返回 (项, 是否本次真的落子)；落子即 atomic 写盘 + 唤醒等待者。
+        """
+        with self._lock:
+            items = self._load()
+            item = items.get(approval_id)
+            if item is None or item.status != APPROVAL_PENDING:
+                return item, False
+            item.status = APPROVAL_REJECTED
+            item.approved = False
+            item.decided_at = _now_iso()
+            item.decided_by = DECIDED_BY_TIMEOUT
+            self._save(items)
+            return item, True
+
     def decide(
         self,
         approval_id: str,
@@ -767,6 +917,8 @@ class ApprovalStore:
           - 已决异参 → 明确拒绝（不许借重放偷换参数「追认」）；
           - 编辑 pending → 不落裁决：supersede 出新版本重新走审。
         arguments/target 为 None = 请求未带（沿用原值）；带了且不同 = 编辑。
+        ADR 124：pending 项若已过 deadline，裁决入口也按超时拒绝收口——不能
+        因为停机期间没人挂等待，就让迟到的批准把过期项「复活」。
         """
         with self._lock:
             items = self._load()
@@ -775,6 +927,13 @@ class ApprovalStore:
                 return None, "审批项不存在"
             if item.status == APPROVAL_SUPERSEDED:
                 return None, "已被新版本取代"
+            if item.status == APPROVAL_PENDING and item.deadline_at > 0 and time.time() >= item.deadline_at:
+                item.status = APPROVAL_REJECTED
+                item.approved = False
+                item.decided_at = _now_iso()
+                item.decided_by = DECIDED_BY_TIMEOUT
+                self._save(items)
+                return item, "审批已超时，按拒绝处理"
             if item.status != APPROVAL_PENDING:
                 # 已决（approved/rejected；unknown_result 也是「已裁决、仅结果
                 # 不明」）：按参数/目标一致性分流幂等返回 / 明确拒绝
@@ -792,9 +951,12 @@ class ApprovalStore:
                 item.approved = approved
                 item.status = APPROVAL_APPROVED if approved else APPROVAL_REJECTED
                 item.decided_at = _now_iso()
+                item.decided_by = DECIDED_BY_USER
                 self._save(items)
                 return item, ""
             # 编辑不落裁决：旧项留档 superseded，新项 pending 重新走审（版本链可追溯）
+            # ADR 124：新版本继承原 deadline（编辑不顺延等待）；同时带上 ADR 122
+            # 的可寻址关联，避免编辑后审批项失去会话/调用归属。
             new = ApprovalItem(
                 id=uuid.uuid4().hex,
                 task_id=item.task_id,
@@ -805,6 +967,9 @@ class ApprovalStore:
                 status=APPROVAL_PENDING,
                 created_at=_now_iso(),
                 supersedes=item.id,
+                session_id=item.session_id,
+                tool_call_id=item.tool_call_id,
+                deadline_at=item.deadline_at,
             )
             item.status = APPROVAL_SUPERSEDED
             item.superseded_by = new.id

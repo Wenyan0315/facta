@@ -128,6 +128,7 @@ from facta.server.run_store import (
     APPROVAL_REJECTED,
     APPROVAL_SUPERSEDED,
     APPROVAL_UNKNOWN,
+    DECIDED_BY_TIMEOUT,
     STATUS_CANCELLED,
     STATUS_COMPLETED,
     STATUS_FAILED,
@@ -140,6 +141,7 @@ from facta.server.run_store import (
     RunEvent,
     RunStore,
     TaskBus,
+    approval_timeout_s,
 )
 from facta.server.sse import encode_heartbeat, encode_sse
 from facta.skill_install import (
@@ -788,12 +790,21 @@ class _ApprovalFlow:
                 self.task_id, self.run.run_id, tool, dict(arguments), target,
                 session_id=self.run.session_id, tool_call_id=call_id,
             )
+        else:
+            # ADR 124：开关开启前创建的 pending 项没有 deadline——复用时补一个
+            # 「现在 + 超时窗」；已有 deadline 的一律沿用（重启不重新起算）。
+            timeout = approval_timeout_s()
+            if timeout > 0 and item.deadline_at <= 0:
+                item = self.approvals.ensure_deadline(item.id, time.time() + timeout) or item
         self._journal(call_id, item.id, "pending")
         self._enter_wait()
-        self.run.emit("confirm.request", {
+        request_payload: dict[str, Any] = {
             "tool": tool, "arguments": dict(arguments), "kind": kind,
             "approval_id": item.id, "target": target,
-        })
+        }
+        if item.deadline_at > 0:
+            request_payload["deadline_at"] = item.deadline_at   # ADR 124：只有开超时才加键
+        self.run.emit("confirm.request", request_payload)
         approved, decided = self._wait_for(item)
         if decided is not None:   # 落定的裁决版本登记结果回填（取消不登记，见 _wait_for）
             self._journal(call_id, item.id, "approved" if approved else "rejected")
@@ -802,9 +813,12 @@ class _ApprovalFlow:
         self._exit_wait()
         if approved and decided is not None:
             _apply_approved_args(tool, arguments, decided)   # 编辑裁决 → 按新参数执行
-        self.run.emit("confirm.resolved", {
+        resolved_payload = {
             "tool": tool, "approved": approved, "approval_id": item.id, "target": target,
-        })
+        }
+        if decided is not None and decided.decided_by == DECIDED_BY_TIMEOUT:
+            resolved_payload["timed_out"] = True   # ADR 124：默认关时载荷逐字不变
+        self.run.emit("confirm.resolved", resolved_payload)
         return approved
 
     def _journal(self, call_id: str, approval_id: str, status: str) -> None:
@@ -877,26 +891,49 @@ class _ApprovalFlow:
                 self.run.status = self._prev_status
 
     def _wait_for(self, item: ApprovalItem) -> tuple[bool, ApprovalItem | None]:
-        """阻塞到该项裁决（轮询 store，0.2s 一跳）。返回 (批准?, 落定的裁决版本)。
+        """等待该项裁决（事件驱动，ADR 124）；返回 (批准?, 落定的裁决版本)。
 
         编辑（superseded）跟版本链继续等新版本——「编辑生成新版本，重新走裁决」
         的挂起侧语义；等待中取消视为拒绝（现状语义）但**不替用户落子**：未决项
         留 pending，任务 resume 时重新呈现等真裁决（spec 2.5），也不登记结果
-        回填（拒绝提示不是该项的「执行结果」）。"""
+        回填（拒绝提示不是该项的「执行结果」）。
+
+        等待不再 0.2s 轮询：自己注册一个 Event 到 ApprovalStore 变更面与 Run
+        取消面，醒来后重读审批真值；有 deadline 时 `Event.wait(剩余秒)` 到点
+        醒来并 `expire`（按拒绝收口）。默认关（deadline=0）时无超时，行为与
+        旧轮询等价，只是裁决/取消即时可见。
+        """
         cur = item
-        while True:
-            fresh = self.approvals.get(cur.id)
-            if fresh is not None:
-                if fresh.status in (APPROVAL_APPROVED, APPROVAL_REJECTED):
-                    return bool(fresh.approved), fresh
-                if fresh.status == APPROVAL_SUPERSEDED and fresh.superseded_by:
-                    nxt = self.approvals.get(fresh.superseded_by)
-                    if nxt is not None:
-                        cur = nxt
-                        continue
-            if self.run.cancel_requested:
-                return False, None
-            time.sleep(0.2)
+        wake = threading.Event()
+        self.approvals.subscribe(wake)
+        self.run.add_confirm_waiter(wake)
+        try:
+            while True:
+                wake.clear()
+                fresh = self.approvals.get(cur.id)
+                timeout: float | None = None
+                if fresh is not None:
+                    if fresh.status in (APPROVAL_APPROVED, APPROVAL_REJECTED):
+                        return bool(fresh.approved), fresh
+                    if fresh.status == APPROVAL_SUPERSEDED and fresh.superseded_by:
+                        nxt = self.approvals.get(fresh.superseded_by)
+                        if nxt is not None:
+                            cur = nxt
+                            continue
+                    if fresh.deadline_at > 0:
+                        remaining = fresh.deadline_at - time.time()
+                        if remaining <= 0:
+                            # 到点：按拒绝落盘（幂等；已决项不会被覆盖），
+                            # 下一圈重读就是 rejected。
+                            self.approvals.expire(fresh.id)
+                            continue
+                        timeout = remaining
+                if self.run.cancel_requested:
+                    return False, None
+                wake.wait(timeout)
+        finally:
+            self.approvals.unsubscribe(wake)
+            self.run.remove_confirm_waiter(wake)
 
 
 def _reply_status(run: Run, result: RunResult, reply: Message | None) -> str:

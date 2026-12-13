@@ -12,6 +12,8 @@
 - 读档损坏保守重建空档 + 告警，不炸启动。
 """
 
+import time
+
 from facta.server.run_store import ApprovalStore
 
 
@@ -165,3 +167,120 @@ def test_corrupt_file_rebuilds_empty(tmp_path):
     assert store.all() == [] and store.get("x") is None
     item = store.create(task_id="t1", run_id="r1", tool="t", arguments={})
     assert store.get(item.id) is not None
+
+
+# ---------- ADR 124：持久化 deadline 与超时收口 ----------
+
+
+def test_timeout_switch_defaults_off_and_writes_no_deadline(tmp_path, monkeypatch):
+    """默认关：deadline_at=0、decided_by 只由人的裁决写入——行为与旧档一致。"""
+    monkeypatch.delenv("FACTA_APPROVAL_TIMEOUT_S", raising=False)
+    store = _store(tmp_path)
+    item = store.create(task_id="t1", run_id="r1", tool="run_command", arguments={"command": "ls"})
+    assert item.deadline_at == 0.0
+
+    got, _ = store.decide(item.id, approved=True)
+    assert got.decided_by == "user"
+
+
+def test_timeout_env_stamps_deadline_and_survives_restart(tmp_path, monkeypatch):
+    monkeypatch.setenv("FACTA_APPROVAL_TIMEOUT_S", "600")
+    path = tmp_path / "approvals.json"
+    store = ApprovalStore(path)
+    item = store.create(task_id="t1", run_id="r1", tool="run_command", arguments={"command": "ls"})
+    assert item.deadline_at > 0
+
+    fresh = ApprovalStore(path)   # 重启
+    got = fresh.get(item.id)
+    assert got is not None and got.deadline_at == item.deadline_at
+
+
+def test_expire_only_pending_and_idempotent(tmp_path):
+    store = _store(tmp_path)
+    item = store.create(task_id="t1", run_id="r1", tool="run_command", arguments={"command": "ls"})
+
+    got, changed = store.expire(item.id)
+    assert changed is True and got is not None
+    assert got.status == "rejected" and got.approved is False and got.decided_by == "timeout"
+    assert got.decided_at
+
+    again, changed2 = store.expire(item.id)
+    assert changed2 is False and again.decided_at == got.decided_at   # 不覆盖已落子的时刻
+
+    # 已批准项不会被计时器改写
+    approved = store.create(task_id="t1", run_id="r2", tool="run_command", arguments={"command": "pwd"})
+    store.decide(approved.id, approved=True)
+    untouched, changed3 = store.expire(approved.id)
+    assert changed3 is False and untouched.status == "approved" and untouched.approved is True
+
+
+def test_late_user_decision_after_timeout_returns_original_rejection(tmp_path):
+    store = _store(tmp_path)
+    item = store.create(task_id="t1", run_id="r1", tool="run_command", arguments={"command": "ls"})
+    store.expire(item.id)
+
+    got, msg = store.decide(item.id, approved=True)
+    assert got is not None and got.status == "rejected" and got.approved is False
+    assert msg.startswith("重复请求") and "拒绝" in msg
+    assert store.get(item.id).decided_by == "timeout"   # 人的迟到裁决不改写来源
+
+
+def test_decision_entry_rejects_pending_item_past_deadline(tmp_path):
+    """停机期间没人挂等待，迟到批准也不能复活过期项（裁决入口同口径）。"""
+    store = _store(tmp_path)
+    item = store.create(
+        task_id="t1", run_id="r1", tool="run_command", arguments={"command": "ls"},
+        deadline_at=1.0,   # 远早于现在；模拟进程停机期间已到期
+    )
+    assert store.get(item.id).status == "pending"   # 没有后台扫描线程，盘上仍是 pending
+
+    got, msg = store.decide(item.id, approved=True)
+    assert got is not None and got.status == "rejected" and got.approved is False
+    assert got.decided_by == "timeout" and "超时" in msg
+    assert store.get(item.id).approved is False    # 迟到的批准没有落成
+
+
+
+def test_edit_carries_original_deadline_and_addressability(tmp_path):
+    """编辑生成新版本：继承原 deadline（不顺延）与 ADR 122 的会话/调用关联。"""
+    store = _store(tmp_path)
+    deadline = time.time() + 3600
+    old = store.create(
+        task_id="t1", run_id="r1", tool="run_command", arguments={"command": "ls"},
+        session_id="s1", tool_call_id="c1", deadline_at=deadline,
+    )
+    new, msg = store.decide(old.id, approved=True, arguments={"command": "ls -la"})
+    assert new is not None and msg == "参数/目标已编辑，生成新的待审版本"
+    assert new.deadline_at == deadline and new.session_id == "s1" and new.tool_call_id == "c1"
+    assert store.get(old.id).status == "superseded"
+
+
+def test_ensure_deadline_never_extends_existing(tmp_path):
+    store = _store(tmp_path)
+    item = store.create(task_id="t1", run_id="r1", tool="run_command", arguments={"command": "ls"})
+    assert store.ensure_deadline(item.id, 200.0).deadline_at == 200.0   # 空 deadline 补上
+    assert store.ensure_deadline(item.id, 999.0).deadline_at == 200.0   # 已有值不顺延
+
+    approved = store.create(task_id="t1", run_id="r2", tool="run_command", arguments={"command": "pwd"})
+    store.decide(approved.id, approved=True)
+    assert store.ensure_deadline(approved.id, 300.0).deadline_at == 0.0  # 非 pending 不动
+
+
+def test_subscribe_notified_on_save(tmp_path):
+    """变更唤醒面：任何落盘变更 set 等待者 Event，等待者据此重读真值。"""
+    import threading
+
+    store = _store(tmp_path)
+    item = store.create(task_id="t1", run_id="r1", tool="run_command", arguments={"command": "ls"})
+    wake = threading.Event()
+    store.subscribe(wake)
+    try:
+        wake.clear()
+        store.decide(item.id, approved=True)
+        assert wake.wait(1.0) is True
+    finally:
+        store.unsubscribe(wake)
+
+    wake.clear()
+    store.expire(item.id)
+    assert wake.wait(0.1) is False   # 退订后不再被唤醒（已决项幂等不写盘）
