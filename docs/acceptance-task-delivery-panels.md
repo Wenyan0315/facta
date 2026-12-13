@@ -27,6 +27,11 @@
 | 16 | 验收空与待验收 | 打开无契约任务与待验收任务 | 无契约显示「未设置验收」；待验收不展开 Run 也能「确认通过」 | 通过 | `test_task_detail_delivery_panels_show_honest_empty_facts`、`test_delegate_task_confirm_approve_done`、`test_acceptance_rows_follow_server_order` |
 | 17 | 入口→交付整链 | 从 `/` 入口选仓库、填目标、建任务；等检查记录出现后确认验收，再展开 diff 并合入 | 检查面板出现「检查已通过」与真命令；`done` 后 diff 含真实产物；合入后 `change-settled` 写「已合入 <sha>」，目标分支出现该文件、接口 `merge_status=merged` | 通过 | `tests/test_browser.py::test_coding_entry_to_merge_chain`（真沙箱任务，不用 seed／route 假数据） |
 
+> 2026-12-13 口径更新：第 14 行与第 28 行的已收口原文已由
+> [prd-task-merge-settled-copy](prd-task-merge-settled-copy.md) 取代为
+> 「改动已合入 `<sha>`。／沙箱已清理，没有遗留待合内容。」（丢弃与沙箱无产出各有一句）。
+> 本表保留当时（2026-12-12）的验收记录，当前口径以新 PRD 与新验收清单为准。
+
 ## 2. 首条任务冒烟
 
 - [ ] 环境：干净树 / 全新数据根 / 命令：`bash scripts/start.sh --mock`

@@ -2216,7 +2216,12 @@ def test_task_detail_primary_action_targets_section(task_server, browser):
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
 def test_task_change_panel_never_fakes_no_changes(task_server, browser):
-    """P0-06：没有 worktree 时按事实分四种原文，任何一种都不写成「无改动」。"""
+    """P0-06：没有 worktree 时按事实分四种原文，任何一种都不写成「无改动」。
+
+    已收口的三种事实（合入／丢弃／沙箱无产出）逐字断言：合入必须先说「改动已合入
+    <sha>」，「没有遗留待合内容」单独一句——旧文案「已确认无沙箱改动」既能读成
+    「没有改动」，也能读成「没有未处理改动」（UX-20261213-01）。
+    """
     base, repo = task_server
     cases = [
         (_seed_task(
@@ -2228,19 +2233,43 @@ def test_task_change_panel_never_fakes_no_changes(task_server, browser):
             repo_root=str(repo),
         ), "change-no-preview", "当前无法提供变更预览。本任务直接写在仓库里，Facta 没有保留它的改动快照。"),
         (_seed_task(
-            repo.parent, "变更面板 · 已收口", merge_status="merged",
+            repo.parent, "变更面板 · 已合入", merge_status="merged",
             merge_commit="a" * 40, disposition={"status": "merged", "detail": "已合入"},
-        ), "change-settled", "已确认无沙箱改动。"),
+        ), "change-settled", None),
+        (_seed_task(
+            repo.parent, "变更面板 · 已丢弃", merge_status="discarded",
+            disposition={"status": "discarded", "detail": "已丢弃"},
+        ), "change-settled", None),
+        (_seed_task(
+            repo.parent, "变更面板 · 沙箱无产出",
+            disposition={"status": "empty", "detail": "沙箱里没有产物可合入"},
+        ), "change-settled", None),
         (_seed_task(repo.parent, "变更面板 · 无法判断"),
          "change-undetermined", "暂时无法判断变更状态。"),
     ]
+    # 已收口按服务端事实逐字给结论与「遗留」两句，不再用一句「无沙箱改动」盖住。
+    settled_copy = {
+        cases[2][0]: ("改动已合入 aaaaaaaaaa。", "沙箱已清理，没有遗留待合内容。"),
+        cases[3][0]: ("改动已丢弃。", "沙箱已清理，没有遗留待合内容。"),
+        cases[4][0]: ("沙箱里没有产生改动。", None),
+    }
     page = browser.new_page()
     for task_id, testid, copy in cases:
         page.goto(f"{base}/tasks?task={task_id}")
         panel = page.get_by_test_id(testid)
         panel.wait_for()
-        assert copy in panel.inner_text()
+        if copy is not None:
+            assert copy in panel.inner_text()
+        assert "无沙箱改动" not in page.get_by_test_id("task-changes").inner_text()
         assert "无改动" not in page.get_by_test_id("task-changes").inner_text()
+    for task_id, (summary, leftover) in settled_copy.items():
+        page.goto(f"{base}/tasks?task={task_id}")
+        assert page.get_by_test_id("change-settled-summary").inner_text() == summary
+        leftover_line = page.get_by_test_id("change-settled-leftover")
+        if leftover is None:
+            assert leftover_line.count() == 0
+        else:
+            assert leftover_line.inner_text() == leftover
     # 只读任务给可执行出口，不让用户卡在一条本来就不能写的任务上
     page.goto(f"{base}/tasks?task={cases[0][0]}")
     assert page.get_by_test_id("change-readonly").get_by_role(
@@ -3569,11 +3598,17 @@ def test_coding_entry_to_merge_chain(task_server, browser):
     page.get_by_role("button", name="合并入库").click()
     settled = page.get_by_test_id("change-settled")
     settled.wait_for()
-    assert "已合入" in settled.inner_text()
 
     # 交付落点以服务端事实为准：目标分支里有这个文件，任务回到已合入。
     assert (repo / "feat.py").exists()
     task_id = parse_qs(urlsplit(page.url).query)["task"][0]
     detail = page.request.get(f"{base}/api/tasks/{task_id}").json()
     assert detail["status"] == "done" and detail["merge_status"] == "merged"
+    # 刚合入过改动就逐字说「改动已合入 <sha>」；「没有遗留待合内容」单独一句，
+    # 不写「无沙箱改动」（UX-20261213-01）。
+    assert page.get_by_test_id("change-settled-summary").inner_text() == (
+        f"改动已合入 {detail['merge_commit'][:10]}。")
+    assert page.get_by_test_id("change-settled-leftover").inner_text() == (
+        "沙箱已清理，没有遗留待合内容。")
+    assert "无沙箱改动" not in settled.inner_text()
     page.close()
