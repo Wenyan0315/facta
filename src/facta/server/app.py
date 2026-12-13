@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)   # ADR 076：finish 后的异步收官失�
 
 from facta import __version__
 from facta.core.atomic import atomic_write_text
-from facta.core.telemetry import attribution, budget_scope
+from facta.core.telemetry import attribution, budget_scope, current_tool_call_id
 from facta.core.types import Message
 from facta.knowledge.extract import sync_graph
 from facta.knowledge.graph import GRAPH_LOCK
@@ -69,6 +69,15 @@ from facta.orchestrator.agent import Agent
 from facta.orchestrator.assemble import AppContext, rag_mode, settle_session
 from facta.orchestrator.checkpoint import CheckpointWriter, Ledger, heal, ledger_path, read_ledger
 from facta.orchestrator.loop import RunResult, run_turn
+from facta.orchestrator.resume import (
+    POLICY_ALL,
+    RESUME_QUEUE_TTL_S,
+    ResumeDecision,
+    auto_resume_switch,
+    default_resume_policy,
+    plan_boot_resume,
+    round_commit_enabled,
+)
 from facta.orchestrator.subtask import (
     SubtaskStore,
     reconcile_subtasks,
@@ -91,6 +100,7 @@ from facta.orchestrator.task import (
     Task,
     TaskStore,
     _is_task_done,
+    _last_nonterminal_run,
     _plan_has_failed,
     _plan_skipped_over_limit,
     billing_add,
@@ -120,6 +130,7 @@ from facta.server.run_store import (
     STATUS_CANCELLED,
     STATUS_COMPLETED,
     STATUS_FAILED,
+    STATUS_INTERRUPTED,
     STATUS_RUNNING,
     STATUS_WAITING,
     ApprovalItem,
@@ -762,15 +773,21 @@ class _ApprovalFlow:
         self._prev_status = run.status
         self._key_by_id: dict[str, str] = {}
         self._items_by_key: dict[str, deque[str]] = {}
+        # ADR 122：审批索引落账本的缝（tool_call id → 审批项 id/状态）。writer
+        # 在 session 加载后才建，故晚绑定；未接线 = 不记索引（旧行为）。
+        self.journal: Callable[[str, str, str], None] | None = None
 
     def confirm(self, tool: str, arguments: dict, kind: str = "") -> bool:
         """S4b L2 裁决挂起（run_turn 的 on_confirm 缝）：阻塞到该项裁决或取消。"""
         target = _approval_target(tool, arguments)
+        call_id = current_tool_call_id() or ""
         item = self._reuse_pending(tool, arguments, target)
         if item is None:
             item = self.approvals.create(
-                self.task_id, self.run.run_id, tool, dict(arguments), target
+                self.task_id, self.run.run_id, tool, dict(arguments), target,
+                session_id=self.run.session_id, tool_call_id=call_id,
             )
+        self._journal(call_id, item.id, "pending")
         self._enter_wait()
         self.run.emit("confirm.request", {
             "tool": tool, "arguments": dict(arguments), "kind": kind,
@@ -778,6 +795,7 @@ class _ApprovalFlow:
         })
         approved, decided = self._wait_for(item)
         if decided is not None:   # 落定的裁决版本登记结果回填（取消不登记，见 _wait_for）
+            self._journal(call_id, item.id, "approved" if approved else "rejected")
             with self._lock:
                 self._items_by_key.setdefault(_approval_key(tool, arguments), deque()).append(decided.id)
         self._exit_wait()
@@ -787,6 +805,11 @@ class _ApprovalFlow:
             "tool": tool, "approved": approved, "approval_id": item.id, "target": target,
         })
         return approved
+
+    def _journal(self, call_id: str, approval_id: str, status: str) -> None:
+        """审批状态进账本（ADR 122）：heal 据此区分「卡在审批」与「执行了没结果」。"""
+        if self.journal is not None:
+            self.journal(call_id, approval_id, status)
 
     def track(self, type_: str, data: dict) -> str:
         """工具事件配对（spec 2.5 执行结果回填）：tool_started 记 id→参数键，
@@ -818,12 +841,18 @@ class _ApprovalFlow:
         return ""
 
     def _reuse_pending(self, tool: str, arguments: dict, target: str) -> ApprovalItem | None:
-        """P1 2.5「未决项重新呈现」：同任务同工具同参同目标的 pending 项复用——
+        """P1 2.5「未决项重新呈现」：同归属同工具同参同目标的 pending 项复用——
         重启/取消留下的待审项随同一操作再次出现而重新呈现等待裁决，不造重复
-        弹窗。聊天端（task_id 空）不复用：恢复语义不承诺，每次真挂起新建。"""
-        if not self.task_id:
+        弹窗。ADR 122 起聊天端按**会话**复用（恢复后同一操作不再弹第二张卡，
+        PRD §2「未裁决的复用同一个审批项」）；无任务无会话（直造 Run）不复用。
+        """
+        if self.task_id:
+            candidates = self.approvals.pending_for(task_id=self.task_id)
+        elif self.run.session_id:
+            candidates = self.approvals.pending_for(session_id=self.run.session_id)
+        else:
             return None
-        for it in self.approvals.pending_for(task_id=self.task_id):
+        for it in candidates:
             if it.tool == tool and it.arguments == arguments and it.target == target:
                 return it
         return None
@@ -1002,6 +1031,7 @@ def _run_worker(
     task: Task | None = None,
     task_store: TaskStore | None = None,
     approvals: ApprovalStore | None = None,
+    resume_from: str = "",
 ) -> None:
     """后台线程：跑一轮 run_turn，把事实灌进 Run Store，收尾时推终态。
 
@@ -1139,6 +1169,14 @@ def _run_worker(
         task_store.save(task)
     try:
         session = ctx.store.load(run.session_id)
+        ledger = ledger_path(run.session_id)
+        writer = CheckpointWriter(
+            ledger,
+            lambda: ctx.store.save(run.session_id, session),
+            session=session,                    # ADR 122：轮级安全点判据（批是否回填完）
+            round_commit=round_commit_enabled(),
+        )
+        flow.journal = writer.record_approval   # ADR 122：审批索引（heal 可寻址）
         # ADR 116：技能模式用技能 Agent（证据菜单、文件锚点=目标仓）；
         # 117：任务侧收严档位透传（chat 恒 None）
         agent = _agent_for_mode(
@@ -1157,9 +1195,6 @@ def _run_worker(
         # 本轮走续跑语义（user_text=None），不再二次追加回执
         if _consume_recovery(ctx, run, session, agent, on_confirm, task, task_store):
             user_text = None
-        ledger = ledger_path(run.session_id)
-        # 绑定 save：writer 因此不懂 SessionStore，测试可注入
-        writer = CheckpointWriter(ledger, lambda: ctx.store.save(run.session_id, session))
         # heal 必须在 begin 之前——begin 会截断账本，先截就丢了「上次跑没跑过」的证据
         before_heal = len(session.messages)
         persisted = read_ledger(ledger)
@@ -1172,12 +1207,32 @@ def _run_worker(
                 session, before_heal, persisted, task, task_store, flow.approvals,
                 _candidate_of(workspace, _binding) if workspace is not None else "",
             )
-        writer.begin(run.run_id)
+        if resume_from:
+            # ADR 122：恢复起的 Run 追加账本段（旧 run/intent/result 是崩溃现场
+            # 证据，一行都不能丢）；普通新消息仍走 begin 截断。
+            writer.resume(run.run_id)
+            run.resumed_from = resume_from
+            safe_point = max(
+                (int(r.get("n", 0) or 0) for r in persisted.rounds
+                 if str(r.get("run_id", "")) == resume_from),
+                default=0,
+            )
+            run.emit("run.resumed", {
+                "from": resume_from,
+                "attempt": run.resume_attempt,
+                "healed": healed,
+                "safe_point": safe_point,
+            })
+        else:
+            writer.begin(run.run_id)
 
         def _forward(type_: str, data: dict) -> None:
             approval_id = flow.track(type_, data)   # P1 2.5：结果只回填该 ID 的审批项
             _verify_track(type_, data, approval_id)  # S2-4：验证登记先于外发（同一执行点同一快照）
             writer.on_event(type_, data)        # 先落盘再外发：客户端看见的事实必然已在盘上
+            if type_ == "steer.applied":
+                # ADR 122 §7：纠偏已随底片落盘 → 清租约（此前崩溃会重送一次，允许）
+                run.confirm_steer()
             run.emit(_EVENT_MAP.get(type_, type_), data)
 
         result, reply = run_turn(
@@ -1252,19 +1307,49 @@ def _fuse_guard(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task) 
         return
 
 
-def _create_run_with_backoff(store: RunStore, task: Task, title: str) -> Run | str | None:
+def _next_resume_attempt(store: RunStore, run_id: str) -> int:
+    """本 Run 的恢复次数（旧 Run 的 attempt + 1；读不到按 1，首次恢复）。"""
+    if not run_id or store.log is None:
+        return 1
+    meta = store.log.read_meta(run_id) or {}
+    resume = meta.get("resume")
+    try:
+        return int((resume or {}).get("attempt", 0) or 0) + 1
+    except (AttributeError, TypeError, ValueError):
+        return 1
+
+
+def _create_run_with_backoff(
+    store: RunStore,
+    task: Task,
+    title: str,
+    *,
+    resumed_from: str = "",
+    resume_attempt: int = 0,
+) -> Run | str | None:
     """续跑起新 Run：create_if_idle 被全局上限拒 → 退避重试（评审问题 3）。
 
     返回 Run=成功 / str=退避耗尽的被拒原因 / None=取消或熔断打断了退避。
     不改 RunStore 并发语义、不为任务预留槽位（§3 裁定）——任务与聊天
     争同一池槽位，抢不到就等，等不到落 blocked 并写明原因。
+
+    ADR 122：归属/恢复参数在创建时一次落齐（首份元快照就带 task_id——
+    此后崩溃不会被误判成聊天 Run）。
     """
     for _ in range(CONTINUE_RETRY_TIMES):
         if task.cancel_requested or task.fuse_fired:
             return None
-        run = store.create_if_idle(task.session_id, title=title[:60])
+        run = store.create_if_idle(
+            task.session_id,
+            title=title[:60],
+            task_id=task.task_id,
+            mode=task.skill or "chat",
+            repo_root=task.repo_root,
+            resume_policy="auto",
+            resumed_from=resumed_from,
+            resume_attempt=resume_attempt,
+        )
         if not isinstance(run, str):
-            run.task_id = task.task_id
             return run
         time.sleep(CONTINUE_RETRY_INTERVAL_S)
     return run   # 最后一次的被拒原因（str）
@@ -2134,15 +2219,29 @@ def _maybe_start_queued(ctx: AppContext, store: RunStore, tasks: TaskStore) -> N
             threading.Thread(target=_task_worker, args=(ctx, store, tasks, t), daemon=True).start()
 
 
-def _queue_tick(ctx: AppContext, store: RunStore, tasks: TaskStore) -> None:
+def _queue_tick(
+    ctx: AppContext,
+    store: RunStore,
+    tasks: TaskStore,
+    retry_resume: Callable[[], None] | None = None,
+) -> None:
     """队列巡检线程（daemon，60s 一跳）：兜底调一次调度。异常捕获续跳，
-    不退出——队列不因单次异常卡死（117 §1 自我挑刺 1）。"""
+    不退出——队列不因单次异常卡死（117 §1 自我挑刺 1）。
+
+    ADR 122：顺带重试「启动时抢不到并发槽」的恢复（retry_resume，可为 None）
+    ——复用既有巡检，不新增常驻线程。
+    """
     while True:
         time.sleep(_QUEUE_TICK_S)
         try:
             _maybe_start_queued(ctx, store, tasks)
         except Exception:
             logger.warning("队列巡检异常（续跳）", exc_info=True)
+        if retry_resume is not None:
+            try:
+                retry_resume()
+            except Exception:
+                logger.warning("恢复队列巡检异常（续跳）", exc_info=True)
 
 
 def _release_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task_id: str) -> None:
@@ -2194,6 +2293,25 @@ def _installed_skill_block_reason(ctx: AppContext, task: Task) -> str | None:
     return None
 
 
+def _task_round_gate(ctx: AppContext, tasks: TaskStore, task: Task) -> bool:
+    """任务轮间闸（取消/保险丝）：True=已落终态，worker 应退出。
+
+    抽成独立函数：`_task_worker` 的 branch 预算（ADR 122 加了恢复分支）。
+    """
+    if task.cancel_requested:
+        task.status = TASK_CANCELLED
+        tasks.save(task)
+        return True
+    reason = fuse_expired(task, _task_spend(ctx, task))
+    if reason is not None or task.fuse_fired:
+        task.fuse_fired = True
+        task.status = TASK_BLOCKED
+        task.blocked_reason = f"保险丝熔断：{reason or task.blocked_reason}"
+        tasks.save(task)
+        return True
+    return False
+
+
 def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task) -> None:
     """任务宿主循环（§3）：循环调用既有 _run_worker，逐轮判定续跑/熔断/收尾。
 
@@ -2238,6 +2356,9 @@ def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task)
             tasks.save(task)
             _release_worker(ctx, store, tasks, task.task_id)
             return
+    # ADR 122：任务侧自动续跑（灰度 all 才开）——首轮先恢复被中断的那一轮
+    # （user_text=None），再回落既有注入消息路径。开关默认 off，行为不变。
+    resume_from = task.resume_from_run if auto_resume_switch() == POLICY_ALL else ""
     # 线五①：chat 任务默认沙箱隔离（skill 任务不套——边界注记在开箱助手）
     wt, ok = _ensure_task_worktree(tasks, task)
     if not ok:
@@ -2246,19 +2367,14 @@ def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task)
     try:
         while True:
             # 轮间保险丝/取消快查（看守 30s 一跳，这里补即时性；退避窗口也算在内）
-            if task.cancel_requested:
-                task.status = TASK_CANCELLED
-                tasks.save(task)
-                return
-            reason = fuse_expired(task, _task_spend(ctx, task))
-            if reason is not None or task.fuse_fired:
-                task.fuse_fired = True
-                task.status = TASK_BLOCKED
-                task.blocked_reason = f"保险丝熔断：{reason or task.blocked_reason}"
-                tasks.save(task)
+            if _task_round_gate(ctx, tasks, task):
                 return
 
-            run = _create_run_with_backoff(store, task, text if task.run_ids else task.goal)
+            run = _create_run_with_backoff(
+                store, task, text if task.run_ids else task.goal,
+                resumed_from=resume_from,
+                resume_attempt=_next_resume_attempt(store, resume_from) if resume_from else 0,
+            )
             if run is None:   # 取消/熔断打断了退避 → 回顶部走终态判定
                 continue
             if isinstance(run, str):   # 退避耗尽（全局槽位一直满）
@@ -2277,7 +2393,7 @@ def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task)
                 _run_worker(
                     ctx,
                     run,
-                    text,
+                    None if resume_from else text,   # ADR 122：恢复轮不追加提问
                     mode=task.skill or "chat",
                     store=store,
                     task=task,
@@ -2285,7 +2401,13 @@ def _task_worker(ctx: AppContext, store: RunStore, tasks: TaskStore, task: Task)
                     approvals=approvals,
                     repo_root=Path(task.repo_root).expanduser().resolve() if task.repo_root else None,
                     workspace=wt,
+                    resume_from=resume_from,
                 )
+            if resume_from:
+                # 恢复轮已消费：清登记，后续轮回落既有注入消息路径（先恢复再续跑）
+                task.resume_from_run = ""
+                resume_from = ""
+                tasks.save(task)
             session = run._final_session
             if run.usage:
                 billing_add(task, run.run_id, run.usage, run.usage_approx)
@@ -2425,12 +2547,125 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     # ADR 117 §1 启动恢复：非终态任务按语义回落（running 干净→queued 且
     # next_text 清空代打；熔断/取消不因重启洗白）+ 触发点③首拍调度——
     # 回落的排队任务立刻有机会被拉起（requeue_on_boot 幂等，重启重跑无副作用）。
-    requeue_on_boot(task_store)
+    # ADR 122：任务侧自动续跑只在灰度 all 时登记 resume_from_run——首轮先恢复
+    # 被中断的那一轮；默认 off 时逐字沿用旧回落（代打注入消息）。
+    boot_switch = auto_resume_switch()
+    requeue_on_boot(task_store, run_log if boot_switch == POLICY_ALL else None)
     _maybe_start_queued(ctx, store, task_store)
+    # ---- ADR 122：启动恢复器（只处理非任务归属的孤儿轮）----
+    # 只在宿主启动触发一次：任务 worker 已先起跑（任务优先），恢复器用剩下的
+    # 槽位；抢不到的进恢复队列，由既有 60s 巡检顺带补位（不新增常驻线程）。
+    resume_queue: list[tuple[ResumeDecision, float]] = []
+    resume_lock = threading.Lock()
+
+    def _resume_abandon(decision: ResumeDecision, reason: str) -> None:
+        """放弃自动恢复：写回中断终态 + 原因（人能看懂的一句话）。"""
+        if decision.write_status:
+            run_log.write_status(decision.run_id, decision.write_status, reason)
+
+    def _resume_precheck(decision: ResumeDecision) -> str:
+        """恢复前校验「现场还在不在」：会话/仓库/技能任一缺失 → 放弃原因。"""
+        try:
+            if not ctx.store.path(decision.session_id).is_file():
+                return "会话不存在，无法自动继续"
+        except ValueError:
+            return "会话标识非法，无法自动继续"
+        if decision.repo_root and not Path(decision.repo_root).expanduser().is_dir():
+            return "原技能或仓库已不可用"
+        if decision.mode != "chat" and decision.mode not in ctx.skills:
+            installed = ctx.skill_install is not None and ctx.skill_install.is_installed(decision.mode)
+            if not installed:
+                return "原技能或仓库已不可用"
+        return ""
+
+    def _spawn_resume(decision: ResumeDecision, *, queue_if_busy: bool) -> Run | str | None:
+        """起恢复 Run：返回 Run=已起 / str=被拒原因 / None=进了恢复队列。
+
+        新 Run + 旧 Run 保持 interrupted（ADR 122 §4）；被 create_if_idle 拒时
+        分两种：全局槽满（自动路径排队等巡检补位）与会话已有在飞 Run（用户
+        已接管，放弃）。
+        """
+        blocked = _resume_precheck(decision)
+        if blocked:
+            return blocked
+        old = run_log.read_meta(decision.run_id) or {}
+        lease = str(old.get("steer_pending") or "")
+        run = store.create_if_idle(
+            decision.session_id,
+            title=decision.title[:60],
+            mode=decision.mode,
+            repo_root=decision.repo_root,
+            resume_policy="auto",
+            resumed_from=decision.run_id,
+            resume_attempt=_next_resume_attempt(store, decision.run_id),
+        )
+        if isinstance(run, str):
+            if queue_if_busy and "并发任务已达上限" in run:
+                with resume_lock:
+                    resume_queue.append((decision, time.time() + RESUME_QUEUE_TTL_S))
+                return None
+            return run
+        if lease:
+            run._steer_lease = lease
+            run.steer_pending = lease
+            run_log.write_meta(run)   # 先写新租约
+        run_log.write_status(decision.run_id, "interrupted", "", clear_steer=True)   # 再清旧租约
+        threading.Thread(
+            target=_run_worker,
+            args=(ctx, run, None),   # 恢复不追加提问：把被中断的这一轮做完
+            kwargs={
+                "mode": decision.mode,
+                "repo_root": Path(decision.repo_root).expanduser() if decision.repo_root else None,
+                "store": store,
+                "approvals": approvals,
+                "resume_from": decision.run_id,
+            },
+            daemon=True,
+        ).start()
+        return run
+
+    def _start_resume(decision: ResumeDecision) -> None:
+        """自动恢复：被拒即收口（放弃原因如实写回元快照）。"""
+        outcome = _spawn_resume(decision, queue_if_busy=True)
+        if isinstance(outcome, str):
+            reason = "同一会话已有新的执行" if "该会话" in outcome else outcome
+            _resume_abandon(decision, reason)
+
+    def _retry_resume_queue() -> None:
+        """巡检补位：未过期的重试一次，过期的按放弃收口（ADR 122 §3 第 7 条）。"""
+        now = time.time()
+        with resume_lock:
+            pending, resume_queue[:] = list(resume_queue), []
+        for decision, deadline in pending:
+            if deadline < now:
+                _resume_abandon(decision, "启动时并发已满，未能自动恢复")
+            else:
+                _start_resume(decision)
+
+    def _plan_boot_resume() -> None:
+        """启动恢复：盘上非终态元快照 → 结论（恢复 / 交给任务队列 / 放弃收口）。"""
+        if boot_switch == "off":
+            return   # 灰度关闭：与今天一致，孤儿轮只在读取侧标 interrupted
+        metas = run_log.list_metas()
+        decisions = plan_boot_resume(
+            metas, task_store.list(), time.time(),
+            switch=boot_switch,
+            ledger_of=lambda sid: read_ledger(ledger_path(sid)),
+            session_len=lambda sid: len(ctx.store.load(sid).messages),
+        )
+        for decision in decisions:
+            if decision.resume:
+                _start_resume(decision)
+            elif decision.write_status:
+                run_log.write_status(decision.run_id, decision.write_status, decision.reason)
+
+    _plan_boot_resume()
     # ADR 117 §1：队列巡检线程（daemon，60s 一跳）——触发式调度的兜底线。
     # 异常续跳不退出（见 _queue_tick）；测试进程的每 app 一只 60s 休眠
     # daemon 线程，无害（真成噪音再挂 env 开关，触发信号）。
-    threading.Thread(target=_queue_tick, args=(ctx, store, task_store), daemon=True).start()
+    threading.Thread(
+        target=_queue_tick, args=(ctx, store, task_store, _retry_resume_queue), daemon=True
+    ).start()
     # IDE 上下文信箱（107）：单槽、内存态、覆盖式。住在闭包里 ⇒ 每个 app
     # 实例一份（测试天然隔离），不新建文件也不新建类（ponytail：一个字典
     # 加一把锁不值一个模块）。锁的口径照 RunStore——一把 threading.Lock
@@ -2552,7 +2787,14 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             sid = ctx.store.create(Session())   # 省略 session_id = 新开一段对话
         else:
             _require_session(sid)
-        run = store.create_if_idle(sid, title=body.text[:60])
+        repo_root = _resolve_repo_root(body)
+        run = store.create_if_idle(
+            sid,
+            title=body.text[:60],
+            mode=body.mode,
+            repo_root=str(repo_root) if repo_root else "",
+            resume_policy=default_resume_policy(),   # ADR 122：聊天/技能 Run 可自动恢复
+        )
         if isinstance(run, str):
             raise HTTPException(409, run)
         # daemon 线程：服务退出时不留阻塞；请求线程立即 202 返回
@@ -2562,7 +2804,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             args=(ctx, run, _claim_ide_context(body)),
             kwargs={
                 "mode": body.mode,
-                "repo_root": _resolve_repo_root(body),
+                "repo_root": repo_root,
                 "store": store,
                 "approvals": approvals,
             },
@@ -2599,7 +2841,16 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             sid = ctx.store.create(Session())   # 省略 session_id = 新开一段对话
         else:
             _require_session(sid)
-        run = store.create_if_idle(sid, title=body.text[:60])
+        repo_root = _resolve_repo_root(body)
+        run = store.create_if_idle(
+            sid,
+            title=body.text[:60],
+            mode=body.mode,
+            repo_root=str(repo_root) if repo_root else "",
+            # ADR 122：headless 调用方拿过 timed_out 后有自己的重试逻辑——
+            # 服务端再起一个会成为幽灵 Run，故默认不自动恢复。
+            resume_policy=default_resume_policy(headless=True),
+        )
         if isinstance(run, str):
             raise HTTPException(409, run)
         threading.Thread(
@@ -2607,7 +2858,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             args=(ctx, run, _claim_ide_context(body)),
             kwargs={
                 "mode": body.mode,
-                "repo_root": _resolve_repo_root(body),
+                "repo_root": repo_root,
                 "store": store,
                 "approvals": approvals,
             },
@@ -2726,6 +2977,47 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         if run.request_cancel():
             return {"status": "cancelling"}
         raise HTTPException(409, "任务已结束，无法取消")
+
+    @app.post("/api/runs/{run_id}/resume", status_code=202)
+    def resume(run_id: str):
+        """手动继续（ADR 122 §6）：只对「已中断」且非任务归属的 Run 生效。
+
+        自动续跑关了、超过 24h、次数用尽时的兜底入口——语义与自动恢复一字
+        不差（新 Run + 不追加提问 + 从安全点继续），只是触发者是人。任务侧
+        继续用 `POST /api/tasks/{task_id}/resume`（不新增第二条任务入口）。
+        """
+        run = store.get(run_id)
+        if run is None:
+            raise HTTPException(404, "run not found")
+        if run.status != STATUS_INTERRUPTED:
+            raise HTTPException(409, f"状态 {run.status} 不可继续（只有已中断的执行）")
+        if run.task_id:
+            raise HTTPException(409, "任务执行请用任务恢复入口（POST /api/tasks/{task_id}/resume）")
+        newer = [r for r in store.list_runs(run.session_id) if r.created_at > run.created_at]
+        if newer:
+            raise HTTPException(
+                409, "这个会话已经有新的执行，不能从这次中断处继续。请打开最新一次执行。"
+            )
+        decision = ResumeDecision(
+            run_id=run.run_id,
+            session_id=run.session_id,
+            title=run.title,
+            mode=run.mode or "chat",
+            repo_root=run.repo_root,
+            attempt=run.resume_attempt,
+            created_at=run.created_at,
+            write_status="interrupted",
+        )
+        outcome = _spawn_resume(decision, queue_if_busy=False)
+        if isinstance(outcome, str):
+            raise HTTPException(409, outcome)
+        if outcome is None:   # queue_if_busy=False 不会走到；防御一致性
+            raise HTTPException(409, "启动时并发已满，未能继续")
+        return {
+            "run_id": outcome.run_id,
+            "session_id": outcome.session_id,
+            "resumed_from": run_id,
+        }
 
     # L2 确认裁决（S4b）：前端弹窗的批准/拒绝落到这里，唤醒挂起的 worker。
     # P1 起映射到该 Run 当前 pending 审批项（旧布尔载荷/响应形状零改动，旧前端
@@ -2874,6 +3166,13 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
                 "status": r.status,
                 "title": r.title,
                 "preview": r.preview,
+                # ADR 122：恢复关系与放弃原因（刷新页面后据此复原系统说明，
+                # 不依赖事件重放）
+                "resumed_from": r.resumed_from,
+                "resume": {
+                    "attempt": r.resume_attempt,
+                    "reason": r.resume_reason,
+                },
             }
             for r in store.list_runs(session_id)
         ]
@@ -3309,6 +3608,11 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         text = body.text.strip()
         if not text:
             text = continue_message(ctx.store.load(task.session_id))
+        # ADR 122：人工恢复且未带补充说明时，首轮先恢复被中断的那一轮（灰度
+        # all）——带说明=用户给了新指令，按既有注入消息执行，不抢用户意图。
+        resume_hint = ""
+        if auto_resume_switch() == POLICY_ALL and not body.text.strip():
+            resume_hint = _last_nonterminal_run(task, run_log.list_metas())
         # IR-04：状态检查与置 queued 放同一把调度锁内，防两个请求同时通过
         # 检查后双入队、后者静默覆盖前者补充说明。第二个请求明确 409，
         # 丢的是操作而不是用户输入。
@@ -3323,6 +3627,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             task.cost_base = billing_totals(task).get("llm_cost", 0.0)
             task.status = TASK_QUEUED
             task.next_text = text
+            task.resume_from_run = resume_hint
             task_store.save(task)
         _maybe_start_queued(ctx, store, task_store)
         return _task_view(task)

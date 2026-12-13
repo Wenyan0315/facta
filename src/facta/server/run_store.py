@@ -99,6 +99,19 @@ class Run:
     # ---- ADR 115（M1）：Task 归属 + steering 信箱 + per-Run 账单切片 ----
     task_id: str = ""        # 所属 Task；""= 未纳入任务（既有调用方逐字节不受影响）
     steer_pending: str = ""  # steering 信箱（累积式：两次纠偏都得进上下文，不互相覆盖）
+    # ---- ADR 122：恢复租约（元快照的加法字段）----
+    # 只回答「要不要恢复、用什么参数、已经试过几次」——不复制任何状态：
+    # 消息/计划在底片，安全点在账本，裁决在 ApprovalStore。
+    mode: str = "chat"            # 重建 agent 用（技能名或 chat）
+    repo_root: str = ""           # 技能 mode 的目标仓
+    resume_policy: str = "auto"   # auto | manual | off
+    resume_attempt: int = 0       # 本 Run 是第几次自动恢复（0=用户直接发起）
+    resumed_from: str = ""        # 本 Run 由哪个 Run 恢复而来
+    resume_reason: str = ""       # 放弃自动恢复的原因（人能读的一句话）
+    # 落盘版纠偏信箱：steer_pending 被 loop 检查点① drain 后它仍在，直到
+    # 纠偏确实随底片落盘（confirm_steer）才清——进程一死，未 drain 的纠偏
+    # 至少一次送达（ADR 122 §7；窄窗口允许重复一次，不允许丢）。
+    _steer_lease: str = field(default="", repr=False)
     fuse_fired: bool = False   # 任务保险丝熔断标记（与用户取消区分开，_task_worker 判定读）
     usage: dict = field(default_factory=dict)   # per-Run 账单切片（UsageLedger 快照差，收尾时回填）
     usage_approx: bool = False   # 窗口内有并发 Run 在飞 → 归因为近似（显式标注，绝不静默串账）
@@ -222,6 +235,7 @@ class Run:
         """steering 投递（ADR 115）：仅非终态生效；信箱累积而非覆盖。
 
         覆盖会静默丢掉用户前一条纠偏——两次改向都在下一次模型调用前进上下文。
+        ADR 122：同时写进落盘租约（进程一死，未 drain 的纠偏还在）。
         """
         if self.status in _TERMINAL:
             return False
@@ -230,6 +244,9 @@ class Run:
             return False
         with self._steer_lock:
             self.steer_pending = f"{self.steer_pending}\n{text}" if self.steer_pending else text
+            self._steer_lease = self.steer_pending
+        if self._log is not None:
+            self._log.write_meta(self)
         return True
 
     def take_steer(self) -> str | None:
@@ -237,6 +254,22 @@ class Run:
         with self._steer_lock:
             taken, self.steer_pending = self.steer_pending or None, ""
         return taken
+
+    @property
+    def steer_lease(self) -> str:
+        """落盘版纠偏信箱（run_log 序列化用；take_steer 不清它）。"""
+        return self._steer_lease
+
+    def confirm_steer(self) -> None:
+        """纠偏确已进底片（steer.applied → save 之后）：清租约并写回元快照。
+
+        不清 steer_pending：那份已被 take_steer 取走；若还有新投递就留着等
+        下一次检查点——清它等于把未读纠偏吞掉。
+        """
+        with self._steer_lock:
+            self._steer_lease = ""
+        if self._log is not None:
+            self._log.write_meta(self)
 
     def request_confirm(self, tool: str, arguments: dict, kind: str = "") -> bool:
         """S4b L2 裁决挂起：worker 线程内调用，阻塞到用户落子或取消。
@@ -335,7 +368,18 @@ class RunStore:
             self._runs[run.run_id] = run
         return self._adopt(run)
 
-    def create_if_idle(self, session_id: str, title: str = "") -> Run | str:
+    def create_if_idle(
+        self,
+        session_id: str,
+        title: str = "",
+        *,
+        task_id: str = "",
+        mode: str = "chat",
+        repo_root: str = "",
+        resume_policy: str = "auto",
+        resumed_from: str = "",
+        resume_attempt: int = 0,
+    ) -> Run | str:
         """原子地「准入通过才创建」——检查与创建不可分割。
 
         准入两条（S8a 起单锁口径从「全进程一把」收窄到「一段对话一把」）：
@@ -348,6 +392,10 @@ class RunStore:
         返回 Run = 成功；返回 str = 被拒原因（调用方直接当 409 的 detail）。
         不用 None：那会丢掉「该会话在忙」vs「全局满了」的区分，而前端要按
         原因显示不同文案（前者提示切会话，后者只能等）。
+
+        ADR 122：归属/恢复参数在**首次 write_meta 之前**一次落齐——若恰在
+        Run 创建后、补 task_id 前崩溃，盘上元快照的 task_id 会是空串，恢复器
+        会把任务 Run 误判成聊天 Run。缺省值保持既有调用方语义不变。
         """
         with self._lock:
             in_flight = [r for r in self._runs.values() if r.status in _IN_FLIGHT]
@@ -359,7 +407,17 @@ class RunStore:
             busy = [r for r in in_flight if r.status != STATUS_WAITING]
             if len(busy) >= self._max_in_flight:
                 return f"并发任务已达上限（{self._max_in_flight}），请等待其中一个完成"
-            run = Run(run_id=uuid.uuid4().hex, session_id=session_id, title=title)
+            run = Run(
+                run_id=uuid.uuid4().hex,
+                session_id=session_id,
+                title=title,
+                task_id=task_id,
+                mode=mode,
+                repo_root=repo_root,
+                resume_policy=resume_policy,
+                resumed_from=resumed_from,
+                resume_attempt=resume_attempt,
+            )
             self._runs[run.run_id] = run
         return self._adopt(run)
 
@@ -416,6 +474,19 @@ class RunStore:
             created_at=float(meta.get("created_at", 0.0)),
         )
         run.task_id = str(meta.get("task_id", ""))
+        # ADR 122：恢复租约复原（重建 agent 的参数、恢复次数、来源、放弃原因）
+        run.mode = str(meta.get("mode") or "chat")
+        run.repo_root = str(meta.get("repo_root") or "")
+        run._steer_lease = str(meta.get("steer_pending") or "")
+        raw_resume = meta.get("resume")
+        resume: dict = raw_resume if isinstance(raw_resume, dict) else {}
+        run.resume_policy = str(resume.get("policy") or "manual")
+        try:
+            run.resume_attempt = int(resume.get("attempt", 0) or 0)
+        except (TypeError, ValueError):
+            run.resume_attempt = 0
+        run.resumed_from = str(resume.get("from") or "")
+        run.resume_reason = str(resume.get("reason") or "")
         run._seq = events[-1].seq if events else 0
         return run
 
@@ -583,6 +654,10 @@ class ApprovalItem:
     decided_at: str = ""
     supersedes: str = ""         # 版本链：本项取代了谁
     superseded_by: str = ""      # 被谁取代
+    # ADR 122：可寻址关联（heal 要知道「这条调用卡在哪项审批上」；聊天 Run
+    # 的未决项也按会话复用，不重复弹窗）。旧档缺这两字段 → 空串，语义不变。
+    session_id: str = ""
+    tool_call_id: str = ""
 
 
 class ApprovalStore:
@@ -618,8 +693,21 @@ class ApprovalStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_json(self.path, {"items": [asdict(it) for it in items.values()]})
 
-    def create(self, task_id: str, run_id: str, tool: str, arguments: dict, target: str = "") -> ApprovalItem:
-        """新建待审项并即存盘（读写即存盘 = 重启存活的全部机制）。"""
+    def create(
+        self,
+        task_id: str,
+        run_id: str,
+        tool: str,
+        arguments: dict,
+        target: str = "",
+        session_id: str = "",
+        tool_call_id: str = "",
+    ) -> ApprovalItem:
+        """新建待审项并即存盘（读写即存盘 = 重启存活的全部机制）。
+
+        session_id / tool_call_id 是 ADR 122 的可寻址关联：前者让聊天 Run 的
+        未决项按会话复用（恢复后不重复弹窗），后者让账本审批索引能指回本项。
+        """
         item = ApprovalItem(
             id=uuid.uuid4().hex,
             task_id=task_id,
@@ -629,6 +717,8 @@ class ApprovalStore:
             target=target,
             status=APPROVAL_PENDING,
             created_at=_now_iso(),
+            session_id=session_id,
+            tool_call_id=tool_call_id,
         )
         with self._lock:
             items = self._load()
@@ -640,10 +730,13 @@ class ApprovalStore:
         with self._lock:
             return self._load().get(approval_id)
 
-    def pending_for(self, run_id: str = "", task_id: str = "") -> list[ApprovalItem]:
-        """待审清单（创建序）：给 run_id/task_id 则按归属过滤，空串=不过滤。
+    def pending_for(
+        self, run_id: str = "", task_id: str = "", session_id: str = ""
+    ) -> list[ApprovalItem]:
+        """待审清单（创建序）：给 run_id/task_id/session_id 则按归属过滤，空串=不过滤。
 
         列表而非单槽位：一个 Run 可以同时挂着多项审批（并行 spawn 各自确认）。
+        ADR 122：session_id 过滤让聊天 Run 的未决项在恢复后按原项复用。
         """
         with self._lock:
             return [
@@ -651,6 +744,7 @@ class ApprovalStore:
                 if it.status == APPROVAL_PENDING
                 and (not run_id or it.run_id == run_id)
                 and (not task_id or it.task_id == task_id)
+                and (not session_id or it.session_id == session_id)
             ]
 
     def all(self) -> list[ApprovalItem]:

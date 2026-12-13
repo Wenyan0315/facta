@@ -62,10 +62,20 @@ def ledger_path(sid: str, directory: Path = CHECKPOINT_DIR) -> Path:
 
 @dataclass
 class Ledger:
-    """账本的内存投影：一次 run 里「发起过哪些调用、拿到了哪些结果」。"""
+    """账本的内存投影：一次 run 里「发起过哪些调用、拿到了哪些结果」。
+
+    ADR 122 起多三件（都只读、不参与工具配对）：
+      rounds     轮级安全点记录（定位「从第几轮之后继续」，对账用）
+      approvals  审批索引（tool_call id → 审批项 id/状态）：heal 据此区分
+                 「卡在审批上、根本没执行」与「执行了结果丢了」
+      done       收尾行（run_id → 终态）：元快照漏写时按它修，不重跑
+    """
 
     intents: dict[str, str] = field(default_factory=dict)    # tool_call id → 工具名
     results: dict[str, str] = field(default_factory=dict)    # tool_call id → 结果全文
+    rounds: list[dict] = field(default_factory=list)         # 安全点（ADR 122）
+    approvals: dict[str, dict] = field(default_factory=dict)  # tool_call id → 审批项
+    done: dict[str, str] = field(default_factory=dict)       # run_id → 终态
 
 
 def read_ledger(path: Path) -> Ledger:
@@ -90,10 +100,24 @@ def read_ledger(path: Path) -> Ledger:
             continue                      # 半截行：崩溃现场，见 docstring
         if not isinstance(record, dict):
             continue                      # 合法 JSON 但不是对象：同样按坏行丢（不能让 get 炸掉恢复）
-        cid = record.get("id")
         kind = record.get("type")
-        if not cid or kind not in ("intent", "result"):
-            continue                      # run/done 行不参与配对
+        if kind == "round":
+            ledger.rounds.append(record)
+            continue
+        if kind == "done":
+            ledger.done[str(record.get("run_id", ""))] = str(record.get("status", ""))
+            continue
+        cid = record.get("id")
+        if not cid:
+            continue                      # run 行不携带 id
+        if kind == "approval":
+            ledger.approvals[str(cid)] = {
+                "approval_id": str(record.get("approval_id", "")),
+                "status": str(record.get("status", "")),
+            }
+            continue
+        if kind not in ("intent", "result"):
+            continue
         if kind == "intent":
             ledger.intents[cid] = str(record.get("name", "?"))
         else:
@@ -110,14 +134,30 @@ class CheckpointWriter:
 
     save 是无参回调（调用方绑定 session 与路径）：writer 因此完全不懂
     SessionStore，测试可以直接塞 lambda。
+
+    ADR 122 起两件可选增量（缺省关，既有调用方逐字节不变）：
+      session       给句柄后，tool_result 时能在「工具批全部回填」这个
+                    自洽边界上判定安全点（has_pending_calls）；不给则不判。
+      round_commit  安全点成立时先 save 再 append round（顺序不可反，
+                    否则账本说有安全点、盘上却没有）。
     """
 
-    def __init__(self, ledger: Path, save: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        ledger: Path,
+        save: Callable[[], None],
+        session: Session | None = None,
+        round_commit: bool = True,
+    ) -> None:
         self._ledger = ledger
         self._save = save
+        self._session = session
+        self._round_commit = round_commit
+        self._run_id = ""
 
     def begin(self, run_id: str) -> None:
         """开一轮 run：截断旧账本（ponytail: 见模块 docstring）+ 记 run 行。"""
+        self._run_id = run_id
         self._ledger.parent.mkdir(parents=True, exist_ok=True)
         try:
             with open(self._ledger, "w", encoding="utf-8") as f:
@@ -135,22 +175,42 @@ class CheckpointWriter:
         result 行是崩溃现场证据，一行都不能丢。多 Run 段共存，read_ledger
         按 id 配对天然兼容。
         """
+        self._run_id = run_id
         self._append({"type": "run", "run_id": run_id})
 
     def end(self, run_id: str, status: str) -> None:
         """收尾行：人工排查时能一眼看出这轮是正常结束还是被中断。"""
         self._append({"type": "done", "run_id": run_id, "status": status})
 
+    def record_approval(self, tool_call_id: str, approval_id: str, status: str) -> None:
+        """记一条审批索引（ADR 122 §1）：tool_call id → 审批项 id/状态。
+
+        审批真值仍在 ApprovalStore（本记录不复制裁决，只给 heal 一个可寻址
+        的线索）：恢复时据此区分「这条调用卡在审批上、根本没执行」与
+        「执行过、结果没落盘」。没有 tool_call id 时跳过（并行批无作用域）。
+        """
+        if not tool_call_id:
+            return
+        self._append({
+            "type": "approval",
+            "id": tool_call_id,
+            "approval_id": approval_id,
+            "status": status,
+        })
+
     def on_event(self, type_: str, data: dict) -> None:
-        """消费 loop 的语义事件（只认工具与计划两类，其余忽略）。
+        """消费 loop 的语义事件（只认工具/计划/纠偏，其余忽略）。
 
         落盘策略（038 反方意见 2「I/O 开销」的答复）：
           tool_started → 先写 intent 再存底片。顺序不能反：intent 先落，
             崩溃后才能区分「没跑过」与「跑了结果丢了」。
           tool_result  → 只写账本，不存底片。结果全文进账本就够恢复用，
             下一次 tool_started / plan 变更 / 轮末 settle 会把它带进底片。
+            批**全部回填**后（安全点）才额外 save + round（ADR 122）。
           plan.*       → 只存底片。计划状态住在 session.json 的 plan 段，
             账本不重复记。
+          steer.applied → 纠偏已进上下文，立即存底片（ADR 122 §7：租约里
+            未 drain 的纠偏允许重复一次，不允许丢弃）。
         即「每工具一次全量写」——会话底片量级下（几十 KB）远小于一次 LLM
         往返的耗时。真要超限，升级路径是 delta JSONL（只追加新消息），
         不是现在就写。
@@ -171,8 +231,27 @@ class CheckpointWriter:
                 "name": data.get("name"),
                 "result": data.get("result", ""),
             })
-        elif type_.startswith("plan."):
+            self._commit_round(str(data.get("id") or ""))
+        elif type_.startswith("plan.") or type_ == "steer.applied":
             self._save()
+
+    def _commit_round(self, last_id: str) -> None:
+        """工具批全部回填 = 轮级安全点（ADR 122 §1）：先 save 再 append round。
+
+        顺序不可反：反过来会出现「账本有 round、盘上没有」——恢复器会拿不存在
+        的现场开工。批未结束时这里什么都不做（I/O 预算与 040 P6 一致）。
+        """
+        if self._session is None or not self._round_commit:
+            return
+        if has_pending_calls(self._session.messages):
+            return
+        self._save()
+        self._append({
+            "type": "round",
+            "run_id": self._run_id,
+            "n": len(self._session.messages),
+            "last_id": last_id,
+        })
 
     def _append(self, record: dict) -> None:
         """追加一行（append-only，与 audit 同款写法）。失败静默：丢的是恢复
@@ -194,6 +273,7 @@ class StrictCheckpointWriter(CheckpointWriter):
     """
 
     def begin(self, run_id: str) -> None:
+        self._run_id = run_id
         self._ledger.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(
             {"type": "run", "run_id": run_id, "ts": _now()}, ensure_ascii=False
@@ -208,6 +288,7 @@ class StrictCheckpointWriter(CheckpointWriter):
 
     def resume(self, run_id: str) -> None:
         """中断续跑同款严格版：追加失败即抛（durable 承诺不静默降级）。"""
+        self._run_id = run_id
         self._append({"type": "run", "run_id": run_id})
 
     def _append(self, record: dict) -> None:
@@ -221,14 +302,49 @@ class StrictCheckpointWriter(CheckpointWriter):
             ) from exc
 
 
+def has_pending_calls(messages: list[Message]) -> bool:
+    """底片尾部是否有未回填的 tool_calls（ADR 122 安全点判据）。
+
+    与 heal() 的尾部扫描同源：跳过尾部连续的 tool 消息，看那条 assistant
+    是否还有 tool_call 没拿到对应结果。True = 现场仍在「半批工具调用」里，
+    不是安全点；False = 可以提交轮级安全点。
+    """
+    ai = len(messages) - 1
+    while ai >= 0 and messages[ai].role == "tool":
+        ai -= 1
+    if ai < 0:
+        return False
+    pending = messages[ai]
+    if pending.role != "assistant" or not pending.tool_calls:
+        return False
+    answered = {m.tool_call_id for m in messages[ai + 1:] if m.role == "tool"}
+    return any(call.get("id") and call.get("id") not in answered for call in pending.tool_calls)
+
+
 def _recovery_note(call_id: str, name: str, ledger: Ledger, registry: ToolRegistry) -> str:
     """给一条悬挂的 tool_call 编出「补位结果」文本。
 
     三档事实 × 两档幂等性。文本是给模型看的（它据此决定重做还是核验），
-    所以直说现场状态，不含糊。
+    所以直说现场状态，不含糊。ADR 122 起先看审批索引：卡在审批上的调用
+    根本没执行，不该按「工具跑没跑」猜。
     """
     if call_id in ledger.results:
         return ledger.results[call_id]      # 038 P2：原样回注，不重复执行
+
+    approval = ledger.approvals.get(call_id)
+    if approval is not None:
+        state = approval.get("status", "")
+        if state in ("approved", "unknown_result"):
+            return (
+                f"[崩溃恢复] {name} 这项操作上次已批准，但执行结果未知。"
+                f"请先查看结果，再决定是否继续。"
+            )
+        if state == "rejected":
+            return f"[崩溃恢复] {name} 上次中断时这项操作已被拒绝，未执行。"
+        if state == "pending":
+            return (
+                f"[崩溃恢复] {name} 上次中断时这项操作还在等确认，确认后才会执行。"
+            )
 
     tool = registry.get(name)
     redoable = tool is None or tool.is_readonly or tool.idempotent

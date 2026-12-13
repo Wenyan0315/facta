@@ -279,7 +279,7 @@ Honest about current boundaries (M1–M4 ledger; nothing undelivered is claimed 
 
 | 边界 / Boundary | 说明 / Notes |
 |---|---|
-| Run 不做断点续跑 / No mid-run resume | Run 明细已落盘可回放（`data/tasks/runs/`）；但服务被杀留下的孤儿轮只以 `interrupted` 收口，不自动接着跑 / per-Run detail persists and replays; orphaned runs end as `interrupted` — nothing resumes them |
+| Run 级自动续跑默认关闭 / Run-level auto-resume is opt-in | 服务被杀留下的孤儿轮按 `interrupted` 收口；设置 `FACTA_RUN_AUTO_RESUME=chat`（聊天/技能）或 `all`（含任务侧）后，宿主启动时会在同一会话起新 Run 从轮级安全点继续（24 小时内、最多 2 次，默认关闭时行为与旧版一致）；也可手动 `POST /api/runs/{id}/resume` / orphaned runs end as `interrupted`; with `FACTA_RUN_AUTO_RESUME=chat|all` the host resumes them at startup in a new Run from the last round safe point (within 24h, max 2 attempts; off by default = unchanged), or resume manually via `POST /api/runs/{id}/resume` |
 | 任务事件续传有窗口 / Task-event replay window is bounded | 断线重连超出发射端 500 条环形缓冲就退化为全量快照自愈（幂等，大列表会闪一下）；任务面事件本身不落盘 / reconnects beyond the 500-event ring fall back to an idempotent full snapshot; task events themselves are not persisted |
 | 扩展不上 marketplace / Extension not on marketplace | VS Code 壳本地打包：`cd vscode && npm install && npm run compile && npx --yes @vscode/vsce package`，再手工安装 `.vsix` / build locally with that sequence, then install the `.vsix` |
 | 无 CHANGELOG.md / No CHANGELOG.md | 变更历史真值源 = ADR + GitHub Release notes / change history lives in ADRs + GitHub Release notes |
