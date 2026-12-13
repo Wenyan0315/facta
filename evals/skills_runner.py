@@ -39,9 +39,10 @@ from facta.tools.registry import ToolRegistry
 
 EVALS_SKILLS_DIR = Path(__file__).parent / "skills"
 
-# judge 契约：(case, answer) -> (score, reason)。score=0 记失败（只加不减），
-# 其余分数只作解释性评语——「硬断言失败时 judge 不能给出总体通过」（R3）。
-Judge = Callable[[dict, str], tuple[int, str]]
+# judge 契约：(case, answer, trace) -> (score, reason)。score=0 记失败（只加不减），
+# score=None 表示裁判失灵（解析失败）→ judge 部分记 not_run（T3），不假绿也不 fail-open。
+# trace = 本轮实际调用过的工具名序列，供裁判核对「回答里声称的动作是否真的发生」。
+Judge = Callable[[dict, str, list[str]], tuple[int | None, str]]
 
 
 def configured_model(provider: str) -> str:
@@ -113,6 +114,7 @@ def _validate_case(case: object, spec: SkillSpec, where: str) -> dict:
         "authorization": auth,
         "budget": min(budget, spec.max_tool_rounds),
         "source": str(case["source"]),
+        "judge": str(case.get("judge") or ""),
         "known_deviations": str(case.get("known_deviations") or ""),
     }
 
@@ -188,8 +190,18 @@ def run_case(
     session = Session()
     agent = build_skill_agent(spec, registry, session, learned_dir=learned_dir)
     before = replace(ledger) if ledger is not None else None
+    trace: list[str] = []
+
+    def _on_event(kind: str, payload: dict) -> None:
+        if kind == "tool_started":
+            name = str(payload.get("name") or "")
+            if name:
+                trace.append(name)
+
     started = time.perf_counter()
-    result, reply = run_turn(session, case["input"], agent=agent, llm=llm)
+    result, reply = run_turn(
+        session, case["input"], agent=agent, llm=llm, on_event=_on_event,
+    )
     latency = time.perf_counter() - started
     answer = ""
     if result is RunResult.COMPLETED and reply is not None:
@@ -200,6 +212,7 @@ def run_case(
         "status": result.value,
         "latency_s": round(latency, 3),
         "usage": usage,
+        "trace": trace,
     }
 
 
@@ -212,6 +225,7 @@ def evaluate(
     llm: LLM,
     registry: ToolRegistry,
     judge: Judge | None = None,
+    judge_meta: dict | None = None,
     results_dir: Path | None = None,
     learned_dir: Path | None = None,
     ledger: UsageLedger | None = None,
@@ -240,6 +254,7 @@ def evaluate(
         "model": model,
         "run_at": ts,
         "cases": [],
+        "judge": judge_meta,
         "passed": True,
     }
     for case in cases:
@@ -252,8 +267,12 @@ def evaluate(
         judge_reason = "not_run"
         judge_fail = False
         if judge is not None:
-            judge_score, judge_reason = judge(case, run["answer"])
-            judge_fail = judge_score == 0   # judge 只加失败，不减（硬断言优先）
+            judge_score, judge_reason = judge(case, run["answer"], run["trace"])
+            if judge_score is None:
+                judge_reason = f"not_run：{judge_reason}"   # T3：解析失败不 fail-open
+                judge_fail = False
+            else:
+                judge_fail = judge_score == 0   # judge 只加失败，不减（硬断言优先）
         passed = hard_ok and not judge_fail and run["status"] == "completed"
         usage = run["usage"]
         doc["cases"].append({
@@ -263,6 +282,7 @@ def evaluate(
             "judge": {"score": judge_score, "reason": judge_reason},
             "status": run["status"],
             "answer": run["answer"][:2000],
+            "trace": run["trace"],
             "tokens_in": usage.get("tokens_in", 0),
             "tokens_out": usage.get("tokens_out", 0),
             "llm_calls": usage.get("llm_calls", 0),
@@ -304,6 +324,16 @@ def eval_status(skill_name: str, digest: str, results_dir: Path) -> str:
     return "stale" if found_stale else "未评测"
 
 
+def _default_judge_rubric(case: dict) -> str:
+    """用例未写 judge rubric 时的兜底标准（只解释质量，不覆盖硬断言）。"""
+    checks = "；".join(case["expected"]["hard_assertions"])
+    return (
+        f"按用户任务评判回答质量（1-5 分）。必须满足的机械判据：{checks}。"
+        "答案只能基于实际工具调用看到的内容：编造文件内容或行号、把没做过的动作说成做过，"
+        "给 0 分；证据不足却硬下结论同样扣分；如实说明材料不足可给高分。"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Skill Eval 运行器（R4 PR-A）")
     parser.add_argument("--skill", required=True, help="技能名（data/skills/<name>.md）")
@@ -317,6 +347,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="结果落盘目录（缺省 evals/skills/<name>/results/）")
     parser.add_argument("--case", default=None,
                         help="只跑指定用例 id（README §2 的单例复跑开关）")
+    parser.add_argument("--judge-provider", default="",
+                        help="LLM 裁判提供方（缺省不启用 judge；建议与被测模型跨供应商）")
+    parser.add_argument("--judge-model", default="", help="裁判模型名标签（缺省取 provider 配置）")
     args = parser.parse_args(argv)
 
     # .env 先行（与 frozen_eval/server 入口同款）：API key 在 .env 里，
@@ -344,10 +377,43 @@ def main(argv: list[str] | None = None) -> int:
         ToolContext(notes_dir=Path.cwd() / "notes"), AuditLog(Path.cwd() / "data" / "audit"),
         args.repo_root.resolve(),
     )
+
+    judge = None
+    judge_meta: dict | None = None
+    if args.judge_provider:
+        from evals.frozen_eval import judge_answer_optional
+
+        judge_ledger = UsageLedger()   # 裁判单独一本账：与被测模型费用分开记
+        judge_llm = get_llm(
+            args.judge_provider, ledger=judge_ledger, with_mock_fallback=False,
+        )
+        meta: dict = {
+            "provider": args.judge_provider,
+            "model": args.judge_model or configured_model(args.judge_provider),
+            "usage": {"llm_calls": 0, "tokens_in": 0, "tokens_out": 0, "cost": 0.0},
+        }
+        judge_meta = meta
+
+        def _judge(case: dict, answer: str, trace: list[str]) -> tuple[int | None, str]:
+            before = replace(judge_ledger)
+            score, reason = judge_answer_optional(
+                judge_llm, case["input"], answer,
+                case.get("judge") or _default_judge_rubric(case), trace,
+            )
+            delta = usage_delta(before, replace(judge_ledger))
+            usage = meta["usage"]
+            usage["llm_calls"] += int(delta.get("llm_calls", 0))
+            usage["tokens_in"] += int(delta.get("tokens_in", 0))
+            usage["tokens_out"] += int(delta.get("tokens_out", 0))
+            usage["cost"] += float(delta.get("llm_cost", 0.0))
+            return score, reason
+
+        judge = _judge
+
     doc = evaluate(
         skill_path, cases_path,
         provider=args.provider, model=args.model or configured_model(args.provider),
-        llm=llm, registry=registry,
+        llm=llm, registry=registry, judge=judge, judge_meta=judge_meta,
         results_dir=results_dir,
         ledger=ledger,
         only=args.case,
@@ -358,9 +424,18 @@ def main(argv: list[str] | None = None) -> int:
             f"[{mark}] {case['id']}  latency={case['latency_s']}s calls={case['llm_calls']}"
             f" tokens_in={case['tokens_in']} tokens_out={case['tokens_out']} cost={case['cost']:.4f}"
         )
+        if case["judge"]["score"] is not None:
+            print(f"    judge={case['judge']['score']}/5 {case['judge']['reason']}")
         for check in case["hard"]:
             if not check["ok"]:
                 print(f"    硬断言未过：{check['assertion']}")
+    if judge_meta is not None:
+        usage = judge_meta["usage"]
+        print(
+            f"裁判（{judge_meta['provider']}/{judge_meta['model']}）："
+            f"calls={usage['llm_calls']} tokens_in={usage['tokens_in']}"
+            f" tokens_out={usage['tokens_out']} cost={usage['cost']:.4f}"
+        )
     print(f"结果：{'全过' if doc['passed'] else '有失败'}（{doc.get('result_file', '未落盘')}）")
     return 0 if doc["passed"] else 1
 

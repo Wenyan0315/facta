@@ -603,14 +603,14 @@ def _spawn_child(wt: Path, state_path: Path) -> subprocess.CompletedProcess[str]
         return subprocess.CompletedProcess([], 1, "", f"超时（>{CHILD_TIMEOUT}s）")
 
 
-def judge_answer(
+def judge_answer_optional(
     judge, task: str, answer: str, rubric: str, trace: list[str] | None = None
-) -> tuple[int, str]:
-    """LLM 裁判打 1-5 分。解析失败计 0（大声失败，不猜分数）。
+) -> tuple[int | None, str]:
+    """同 judge_answer，但裁判输出不可解析时返回 (None, 原因)。
 
-    trace = 子进程实际调用过的工具序列，是「过程类标准」唯一的地面真值。
-    没有它，agent 只要在回答里写「我先建了计划再派子任务」就能骗到满分——
-    首份双臂对比里 bash 臂正是这样在 r2 上拿 5/5 的（实际只有 4 次 bash 调用）。
+    Skill Eval 的 T3 语义要求「judge 解析失败 → not_run」；frozen_eval 的
+    硬门禁仍用 judge_answer 把解析失败计 0（大声失败）。两处口径不同，
+    共享同一段提示词与解析，不各写一套。
     """
     calls = "、".join(trace) if trace else "（无工具调用）"
     prompt = (
@@ -624,8 +624,21 @@ def judge_answer(
     ])
     verdict = parse_judge_json(reply.content)
     if verdict is None:
-        return 0, f"裁判输出无法解析：{reply.content[:120]}"
+        return None, f"裁判输出无法解析：{reply.content[:120]}"
     return int(verdict["score"]), str(verdict.get("reason", ""))
+
+
+def judge_answer(
+    judge, task: str, answer: str, rubric: str, trace: list[str] | None = None
+) -> tuple[int, str]:
+    """LLM 裁判打 1-5 分。解析失败计 0（大声失败，不猜分数）。
+
+    trace = 子进程实际调用过的工具序列，是「过程类标准」唯一的地面真值。
+    没有它，agent 只要在回答里写「我先建了计划再派子任务」就能骗到满分——
+    首份双臂对比里 bash 臂正是这样在 r2 上拿 5/5 的（实际只有 4 次 bash 调用）。
+    """
+    score, reason = judge_answer_optional(judge, task, answer, rubric, trace)
+    return (0 if score is None else score), reason
 
 
 def _judge_fail(score: int, reason: str) -> str:
