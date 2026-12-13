@@ -1020,6 +1020,19 @@ elif review:
         Message(role="assistant", content="初次评审：建议补充验收。"),
         Message(role="assistant", content="修订评审：已附 README.md:1 为依据。"),
     ]
+elif mode == "chain":
+    # P0-05 交付链路：写文件 + 跑一条真命令（审批后执行，留下检查证据）。
+    replies = [
+        Message(role="assistant", content="", tool_calls=[
+            {"id": "c1", "name": "write_file",
+             "arguments": json.dumps({"path": "feat.py", "content": "print('feat')"})},
+        ]),
+        Message(role="assistant", content="", tool_calls=[
+            {"id": "c2", "name": "run_command",
+             "arguments": json.dumps({"command": "echo ok"})},
+        ]),
+        Message(role="assistant", content="写完了，检查也过了"),
+    ]
 else:
     replies = [
         Message(role="assistant", content="", tool_calls=[
@@ -3514,4 +3527,53 @@ def test_archived_filter_counts_stay_in_scope_with_search(task_server, browser):
     page.goto(f"{base}/tasks?filter=archived&q=zz-archive-none")
     page.get_by_text("没有匹配「zz-archive-none」的任务").wait_for()
     assert page.locator(".tc-pagination").count() == 0
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["chain"], indirect=True)
+def test_coding_entry_to_merge_chain(task_server, browser):
+    """P0-05 最后一跳：仓库 → 变更 → 检查 → 交付，一条真任务走到底。
+
+    此前三段各自有用例，但「入口页建任务 → 沙箱里真写出文件 → 真跑一条命令
+    留下检查 → 合入仓库」从没在同一个浏览器会话里连起来过：变更/检查面板的
+    用例全部用 seed + route 假数据。本用例从 `/` 入口创建**真沙箱任务**，只在
+    「验收确认」一处按人该做的动作点击，其余事实都来自服务端（mock 档不弹
+    审批，审批链路另有 `test_delegate_task_confirm_approve_done` 钉住）。
+    """
+    base, repo = task_server
+    name = f"chain-{uuid.uuid4().hex[:8]}"
+    _json_request(f"{base}/api/projects", {"name": name, "repo_root": str(repo)})
+
+    page = browser.new_page()
+    page.goto(base)
+    page.select_option("#code-repo", name)
+    page.fill("#code-goal", "在仓库里加一个 feat.py 并跑一次检查")
+    with page.expect_navigation():
+        page.click("#code-start")
+    assert "/tasks?task=" in page.url
+
+    # 检查段：沙箱里真跑过一条命令，通过的记录直接进交付主列。
+    _wait_task_status(page, "waiting-steer")
+    checks = page.get_by_test_id("task-checks").inner_text()
+    assert "检查已通过" in checks and "echo ok" in checks
+
+    # 验收段：无契约任务要人工确认，确认后才是 done（执行结束 ≠ 已验收）。
+    page.get_by_role("button", name="确认通过").click()
+    _wait_task_status(page, "done")
+
+    # 变更段：沙箱里的真实产物出现在四段 diff 里，合入入口与 diff 同屏。
+    page.get_by_role("button", name="查看文件变更").click()
+    diff = page.get_by_test_id("task-diff")
+    diff.wait_for()
+    assert "feat.py" in diff.inner_text()
+    page.get_by_role("button", name="合并入库").click()
+    settled = page.get_by_test_id("change-settled")
+    settled.wait_for()
+    assert "已合入" in settled.inner_text()
+
+    # 交付落点以服务端事实为准：目标分支里有这个文件，任务回到已合入。
+    assert (repo / "feat.py").exists()
+    task_id = parse_qs(urlsplit(page.url).query)["task"][0]
+    detail = page.request.get(f"{base}/api/tasks/{task_id}").json()
+    assert detail["status"] == "done" and detail["merge_status"] == "merged"
     page.close()

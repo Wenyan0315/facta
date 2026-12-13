@@ -25,6 +25,7 @@
 | 14 | 失败检查仍醒目 | 打开含 failed 与 passed 的任务 | 汇总为「1 失败 · 1 通过」，徽标保持 failed 色，不写「检查已通过」 | 通过 | `tests/test_browser.py::test_failed_check_stays_visible_in_checks_panel` |
 | 15 | 检查空与验收空分开 | 打开无检查、无契约任务 | 检查面板「未记录检查。…」；验收面板「未设置验收」两条独立显示 | 通过 | `test_task_detail_normal_states_live_in_delivery_panels`、`test_task_detail_delivery_panels_show_honest_empty_facts` |
 | 16 | 验收空与待验收 | 打开无契约任务与待验收任务 | 无契约显示「未设置验收」；待验收不展开 Run 也能「确认通过」 | 通过 | `test_task_detail_delivery_panels_show_honest_empty_facts`、`test_delegate_task_confirm_approve_done`、`test_acceptance_rows_follow_server_order` |
+| 17 | 入口→交付整链 | 从 `/` 入口选仓库、填目标、建任务；等检查记录出现后确认验收，再展开 diff 并合入 | 检查面板出现「检查已通过」与真命令；`done` 后 diff 含真实产物；合入后 `change-settled` 写「已合入 <sha>」，目标分支出现该文件、接口 `merge_status=merged` | 通过 | `tests/test_browser.py::test_coding_entry_to_merge_chain`（真沙箱任务，不用 seed／route 假数据） |
 
 ## 2. 首条任务冒烟
 
@@ -40,7 +41,8 @@
 
 ## 3. 回归
 
-- [ ] 浏览器测试：`python -m pytest -q tests/test_browser.py -k "change_panel or delivery or check_truth or failed_check or detail"` → 读数见 PR
+- [x] 浏览器测试：`python -m pytest -q tests/test_browser.py -k "change_panel or delivery or check_truth or failed_check or detail"` → `16 passed, 74 deselected in 6.15s`；
+      整链用例另跑 `python -m pytest -q tests/test_browser.py -k "coding_entry_to_merge_chain"` → `1 passed in 4.16s`
 - [ ] 静态检查：`ruff check src/ evals/ tests/`；`mypy` → 见 PR
 - [ ] 前端构建：`cd frontend && npm run build` → 产物与入库一致（CI `git diff --exit-code src/facta/server/static/fw/`）
 - [ ] CI：见本 PR 的 Actions 终态（文档契约、全量测试、浏览器冒烟、构建一致性）
