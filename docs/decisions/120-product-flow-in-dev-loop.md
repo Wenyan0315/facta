@@ -100,9 +100,12 @@ PRD 写过，仍要先补 PRD；只有「恢复到已写明行为」才走短路
 - **已有自动冒烟**：`tests/test_browser.py::test_delegate_task_confirm_approve_done`
   在 CI 恒跑，钉住「委派 → 确认 → done」的浏览器链路；只证明链路没坏，不证明新人
   找得到入口。
-- **待补的自动首条任务冒烟**：`facta demo` 空态推荐 → 预选技能 → 创建任务 → `done`
-  这条端到端路径当前没有一条用例完整覆盖（`test_task_empty_state_suggestion_uses_runtime_skill`
-  只验空态链接）。登记为待补；在补齐前，十分钟人工验收是本条的正式证据。
+- **自动首条任务冒烟（已补）**：`facta demo` 空态推荐 → 预选技能 → 创建任务 → `done`
+  这条端到端路径由
+  [`tests/test_browser.py::test_demo_first_task_reaches_done`](../../tests/test_browser.py)
+  在真 `facta demo` 子进程（隔离数据根 + mock 模型）里跑完；此前
+  `test_task_empty_state_suggestion_uses_runtime_skill` 只验空态链接。自动冒烟只证明
+  链路没断，不证明新人找得到入口——十分钟人工验收仍是本条的正式证据，两者不能互相替代。
 
 ### 4. 内部挑刺专家重新定位
 

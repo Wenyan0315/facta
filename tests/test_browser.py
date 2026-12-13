@@ -1122,6 +1122,44 @@ def task_server(tmp_path_factory, request, wt_git_repo):
             _stop(proc)
 
 
+# 本仓库源码根：子进程显式锚到这里，避免本地 editable 安装指向别的工作树。
+_REPO_SRC = Path(__file__).resolve().parents[1] / "src"
+
+
+@pytest.fixture(scope="module")
+def demo_server(tmp_path_factory):
+    """真 `facta demo` 子进程：首条任务冒烟的验收地基（ADR 120 §3）。
+
+    与 `task_server` 的区别是「谁做的决定」：示例数据灌入、隔离环境变量、
+    mock 模型全部由 `facta demo` 自己决定，测试只给数据根与端口——这样钉住的
+    是用户真会敲的那条命令，而不是测试脚手架拼出来的等价物。
+    """
+    root = tmp_path_factory.mktemp("facta-demo")
+    port = _free_port()
+    log_path = root / "demo.log"
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(_REPO_SRC),
+        # 子进程不跑 pytest，这条只属于浏览器用例的 CI 闸。
+        "FACTA_REQUIRE_BROWSER": "0",
+    }
+    with log_path.open("w", encoding="utf-8", buffering=1) as log:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "facta", "demo",
+             "--data-dir", str(root / "data"), "--port", str(port)],
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        base = f"http://127.0.0.1:{port}"
+        try:
+            _wait_ready(base, proc, "/api/status", log_path)
+            yield base
+        finally:
+            _stop(proc)
+
+
 def _wait_task_status(page, status: str, tries: int = 10) -> None:
     """等到任务卡转到某状态（最多 tries × 4s）。
 
@@ -2746,6 +2784,38 @@ def test_task_empty_state_suggestion_uses_runtime_skill(task_server, browser):
     page.wait_for_function("document.getElementById('task-preset').value === 'review'")
     assert page.locator("#task-project").input_value() == "default"
     assert "只读" in page.locator("#task-scope").inner_text()
+    page.close()
+
+
+def test_demo_first_task_reaches_done(demo_server, browser):
+    """ADR 120 §3：首条任务自动冒烟——空态推荐 → 预选技能 → 创建 → `done`。
+
+    此前只验到「空态链接指向运行时技能」，创建之后的那一跳没人走完；本用例
+    在真 `facta demo`（隔离数据根 + mock 模型）里把整条路径跑到底：空态推荐
+    带出的技能可直接发任务，任务面板出现 `done` 且详情可打开。它替代不了
+    十分钟人工计时（找不找得到入口仍需真人），但能挡住链路本身断掉。
+    """
+    page = browser.new_page()
+    page.goto(f"{demo_server}/tasks")
+    link = page.locator(".tc-first-task a").first
+    link.wait_for()
+    href = link.get_attribute("href") or ""
+    assert "preset=demo-guide" in href and "project=default" in href
+    link.click()
+    page.wait_for_function("document.getElementById('task-preset').value === 'demo-guide'")
+    assert "只读" in page.locator("#task-scope").inner_text()
+
+    page.fill("#input", "介绍这个项目")
+    page.click("#send")
+    page.wait_for_url("**/tasks?task=*")
+    _wait_task_status(page, "done")
+
+    # 终点是「任务面板出现 done 任务且能打开结果」，不是「页面打开了」。
+    assert page.locator(".task-head").is_visible()
+    task_id = parse_qs(urlsplit(page.url).query)["task"][0]
+    detail = page.request.get(f"{demo_server}/api/tasks/{task_id}").json()
+    assert detail["status"] == "done"
+    assert detail["skill"] == "demo-guide"
     page.close()
 
 
