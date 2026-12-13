@@ -258,6 +258,20 @@ function setupEventSource(runId, turn) {
     scrollBottom();
   });
 
+  // ADR 122：崩溃恢复的系统分隔（独立灰条，不伪装成用户消息）。
+  // run.resumed 在 heal 之后、本轮文本之前到达；刷新后由历史加载的
+  // 「继续」提示条复原，不依赖事件重放。
+  source.addEventListener("run.resumed", (e) => {
+    const d = JSON.parse(e.data).data || {};
+    const el = document.createElement("div");
+    el.className = "tool-card";
+    el.style = "background:#f1f5f9;border-color:#e2e8f0;color:#475569;";
+    const attempt = Number(d.attempt) || 1;
+    el.textContent = `上次执行被中断，已从中断处继续（第 ${attempt} 次恢复）。已完成的操作不会重做。`;
+    turn.appendChild(el);
+    scrollBottom();
+  });
+
   source.addEventListener("run.completed", () => {
     // 终态渲染 markdown：流式中纯文本，收尾一次性成稿
     if (currentTextEl && pendingText) {
@@ -323,6 +337,7 @@ async function send() {
       resizeInput();
     }
     if (context && context === ideCtx) setIdeCtx(null);
+    document.querySelectorAll(".resume-hint").forEach((el) => el.remove());   // ADR 122：用户已用新消息接管
     addUser(text);
     cancelEl.classList.remove("hidden");
     setupEventSource(data.run_id, addAssistantTurn());
@@ -462,8 +477,7 @@ function emptyHint(text) {
   messagesEl.appendChild(el);
 }
 
-async function loadMessages(sid) {
-  // 历史回放：指定会话的 user/assistant 轮（system/tool 轮后端已过滤）
+async function loadMessages(sid) {  // 历史回放：指定会话的 user/assistant 轮（system/tool 轮后端已过滤）
   try {
     const response = await fetch(`/api/sessions/${encodeURIComponent(sid)}/messages`);
     if (!response.ok) throw new Error("会话不可用");
@@ -482,6 +496,57 @@ async function loadMessages(sid) {
     scrollBottom();
   } catch (_) {
     emptyHint("历史加载失败，可直接开始新对话");
+  }
+}
+
+// ADR 122：最新一次执行是「已中断」时，在中断位置给提示条与「继续」。
+// 文案对齐 PRD §4/§5（关闭灰度时说「未开启」，有放弃原因时如实带上）。
+async function maybeShowResumeHint(sid) {
+  try {
+    const runs = await (await fetch(`/api/runs?session_id=${encodeURIComponent(sid)}`)).json();
+    const latest = runs[0];
+    if (!latest || latest.status !== "interrupted") return;
+    const bar = document.createElement("div");
+    bar.className = "tool-card resume-hint";
+    bar.style = "background:#f1f5f9;border-color:#e2e8f0;color:#475569;display:flex;gap:8px;align-items:center;";
+    const span = document.createElement("span");
+    const reason = (latest.resume && latest.resume.reason) || "";
+    span.textContent = reason.includes("未开启")
+      ? "自动续跑未开启；上次执行被中断，可手动继续。"
+      : `上次执行被中断。${reason ? reason + "，" : ""}可手动继续。`;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = "继续";
+    btn.addEventListener("click", () => resumeRun(latest.run_id, bar, btn));
+    bar.appendChild(span);
+    bar.appendChild(btn);
+    messagesEl.appendChild(bar);
+    scrollBottom();
+  } catch (_) { /* 提示条是增强：清单不可读时不打扰用户 */ }
+}
+
+async function resumeRun(runId, bar, btn) {
+  btn.disabled = true;
+  try {
+    const resp = await fetch(`/api/runs/${runId}/resume`, { method: "POST" });
+    const body = await resp.json().catch(() => null);
+    if (!resp.ok) {
+      btn.disabled = false;
+      showSendError(typeof body?.detail === "string" ? body.detail : "继续失败，请重试。");
+      return;
+    }
+    bar.remove();
+    const note = document.createElement("div");
+    note.className = "tool-card";
+    note.textContent = "已继续上次执行。";
+    messagesEl.appendChild(note);
+    currentRunId = body.run_id;
+    cancelEl.classList.remove("hidden");
+    setupEventSource(body.run_id, addAssistantTurn());
+    loadSessions();
+  } catch (_) {
+    btn.disabled = false;
+    showSendError("未收到继续结果，请稍后重试。");
   }
 }
 
@@ -524,6 +589,7 @@ async function selectSession(sid) {
     await loadMessages(sid);
     await loadSessions();       // 高亮跟上，running 标记也刷新一次
     await attachIfRunning(sid);
+    await maybeShowResumeHint(sid);   // ADR 122：已中断的最新执行可手动继续
   } finally {
     sessionBusy = false;
     updateChatAvailability();

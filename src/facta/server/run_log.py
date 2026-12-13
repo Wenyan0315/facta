@@ -57,16 +57,29 @@ class RunLog:
         字段显式挑（与 API to_dict 同纪律：内部线程/锁字段绝不进盘）。失败
         只告警不上抛：落盘是旁路，磁盘故障不该把正在跑的 Run 陪葬——告警
         是如实通道，主事件流（内存）照常。
+
+        ADR 122 加法字段：mode/repo_root/steer_pending/resume——恢复器据此
+        重建参数、补送未 drain 的纠偏、不无限重试。缺字段用 getattr 兜底
+        （直接造 Run 的单测/旧调用方语义不变）。
         """
         meta = {
             "run_id": run.run_id,
             "session_id": run.session_id,
-            "task_id": run.task_id,
+            "task_id": getattr(run, "task_id", ""),
             "status": run.status,
             "title": run.title,
             "preview": run.preview,
             "reply_text": run.reply_text,
             "created_at": run.created_at,
+            "mode": getattr(run, "mode", "chat"),
+            "repo_root": getattr(run, "repo_root", ""),
+            "steer_pending": getattr(run, "steer_lease", ""),
+            "resume": {
+                "policy": getattr(run, "resume_policy", "auto"),
+                "attempt": getattr(run, "resume_attempt", 0),
+                "from": getattr(run, "resumed_from", ""),
+                "reason": getattr(run, "resume_reason", ""),
+            },
         }
         try:
             path = self._meta_path(run.run_id)
@@ -74,6 +87,44 @@ class RunLog:
             atomic_write_json(path, meta)
         except (OSError, ValueError):
             logger.warning("Run 元快照落盘失败（run_id=%s）", run.run_id, exc_info=True)
+
+    def read_meta(self, run_id: str) -> dict | None:
+        """只读元快照（不扫事件行）：恢复器与手动端点用。"""
+        try:
+            path = self._meta_path(run_id)
+        except ValueError:
+            return None
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    def write_status(self, run_id: str, status: str, reason: str = "", *, clear_steer: bool = False) -> bool:
+        """收口写回：把孤儿轮的元快照改成终态 + 放弃原因（读改写，保留其余字段）。
+
+        `interrupted` 此前只在读侧现推（run_store._from_disk），盘上一直是非
+        终态；不收口的话每次启动都会重新扫到同一条孤儿。写失败返回 False，
+        不影响正确性（下次启动按新近性再判一次），只是启动日志会吵。
+        clear_steer=True 用于恢复起点：新 Run 已接手信箱，旧租约就地清空
+        （ADR 122 §2「先写新租约、再清旧租约」）。
+        """
+        meta = self.read_meta(run_id)
+        if meta is None:
+            return False
+        meta["status"] = status
+        resume = meta.get("resume")
+        resume = dict(resume) if isinstance(resume, dict) else {}
+        resume["reason"] = reason
+        meta["resume"] = resume
+        if clear_steer:
+            meta["steer_pending"] = ""
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(self._meta_path(run_id), meta)
+        except (OSError, ValueError):
+            logger.warning("Run 元快照收口失败（run_id=%s）", run_id, exc_info=True)
+            return False
+        return True
 
     def append_event(self, run_id: str, event: RunEvent) -> None:
         """事件行追加（append-only）。失败只告警不上抛，理由同 write_meta。"""

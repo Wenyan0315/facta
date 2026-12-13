@@ -150,6 +150,10 @@ class Task:
     # {kind: resume|retry, subtask_id, expected_attempt, operation_id}；
     # 机器指令不走 next_text（模型不改写、不重复执行）；消费后清空。
     recovery_request: dict | None = None
+    # ---- ADR 122：Run 级自动续跑的任务侧交接 ----
+    # 重启回落时登记「最后一个非终态 Run」：worker 首轮先恢复被中断的那一轮
+    # （user_text=None），成功后清空并回落既有注入消息路径。空=不恢复。
+    resume_from_run: str = ""
     source_session_id: str = ""  # 委派前的对话，仅用于回链，不供执行加载。
 
 
@@ -532,13 +536,29 @@ def continue_message(session: Any) -> str:
     return f"[自动续跑] 计划尚有未终态步骤 {marks}，请继续推进；若已全部完成请明确声明。"
 
 
-def requeue_on_boot(tasks: TaskStore) -> int:
+def _last_nonterminal_run(task: Task, metas: list[dict]) -> str:
+    """任务最后一个非终态 Run（ADR 122：worker 首轮先恢复被中断的那一轮）。
+
+    只看盘上元快照：终态 Run 无需恢复；非终态 = 服务被杀留下的孤儿轮。
+    元快照缺失（RunLog 未接线/文件损坏）→ 不登记，回落既有代打路径。
+    """
+    terminal = {"completed", "failed", "cancelled", "interrupted"}
+    status_of = {str(m.get("run_id", "")): str(m.get("status", "")) for m in metas}
+    for run_id in reversed(task.run_ids):
+        status = status_of.get(run_id, "")
+        if status and status not in terminal:
+            return run_id
+    return ""
+
+
+def requeue_on_boot(tasks: TaskStore, run_log: Any | None = None) -> int:
     """ADR 117 §1 重启恢复：落盘任务里非终态的按语义回落，返回处理条数。
 
     - queued：本就在队（next_text 已有则保留，无则空——worker 起跑时代打）。
-    - running 且干净（未熔断未取消）：回落 queued 重入队（任务级不做无缝
-      续跑，保守回落；Run 级崩溃续跑 038 通道不动）；next_text 清空 →
+    - running 且干净（未熔断未取消）：回落 queued 重入队；next_text 清空 →
       worker 起跑时以续跑注入消息代打，不重发 goal（会话已有进展）。
+      ADR 122：给了 run_log（＝任务侧自动续跑已开）时额外登记
+      `resume_from_run`——worker 首轮先做**轮级恢复**（None），再按计划续跑。
     - running 且 fuse_fired / cancel_requested：保持语义落 blocked /
       cancelled——熔断不因重启洗白（评审问题 4），取消不留悬案。
     - waiting-steer / blocked：等人工，不动。
@@ -546,6 +566,7 @@ def requeue_on_boot(tasks: TaskStore) -> int:
     只在服务启动（create_app）时调一次；幂等（重跑不产生新状态）。
     """
     moved = 0
+    metas = run_log.list_metas() if run_log is not None else []
     for task in tasks.list():
         if task.status != TASK_RUNNING:
             continue
@@ -557,6 +578,8 @@ def requeue_on_boot(tasks: TaskStore) -> int:
         else:
             task.status = TASK_QUEUED
             task.next_text = ""
+            if run_log is not None:
+                task.resume_from_run = _last_nonterminal_run(task, metas)
         tasks.save(task)
         moved += 1
     return moved

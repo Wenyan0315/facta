@@ -1415,13 +1415,20 @@ def test_steer_endpoint_validation():
 
 def test_runs_response_fields_snapshot():
     """/api/runs 响应是显式挑字段（ADR 115 评审问题 8 的钉子）：
-    Run 新增 task_id/usage 等字段不得漏进响应——形状变了先来改这条。"""
+    Run 新增 task_id/usage 等字段不得漏进响应——形状变了先来改这条。
+
+    ADR 122 加法两键：resumed_from（由哪次恢复而来）与 resume
+    （{attempt, reason}）——刷新页面后据此复原系统说明，不依赖事件重放。
+    """
     client = _make_client()
     _, done = _make_done_task(client)
     rows = client.get("/api/runs").json()
     assert rows
     for row in rows:
-        assert set(row) == {"run_id", "session_id", "status", "title", "preview"}
+        assert set(row) == {"run_id", "session_id", "status", "title", "preview",
+                            "resumed_from", "resume"}
+        assert row["resumed_from"] == ""
+        assert set(row["resume"]) == {"attempt", "reason"}
 
 
 # ---------- app.py 覆盖率边界：路由错误分支 / SSE 接线 / 长任务阻塞 ----------
