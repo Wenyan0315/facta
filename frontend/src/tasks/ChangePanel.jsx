@@ -82,8 +82,10 @@ export default function ChangePanel({ task, canSettle, readonly, onChanged }) {
   );
   const execMode = task.exec_mode
     || (task.worktree ? "sandbox" : task.repo_root || task.skill ? "direct" : "default");
-  const settled = ["merged", "discarded"].includes(mergeStatus)
-    || ["merged", "empty", "discarded"].includes(task.disposition?.status || "");
+  const dispositionStatus = task.disposition?.status || "";
+  const merged = mergeStatus === "merged" || dispositionStatus === "merged";
+  const discarded = mergeStatus === "discarded" || dispositionStatus === "discarded";
+  const settled = merged || discarded || dispositionStatus === "empty";
 
   async function load() {
     if (loading) return;
@@ -154,11 +156,18 @@ export default function ChangePanel({ task, canSettle, readonly, onChanged }) {
       );
     }
     if (settled) {
+      // 已收口先说清「改动去哪了」，再单独说「还有没有遗留」——两件事不能合成
+      // 「无沙箱改动」一句：那既可读成「没有改动」，也可读成「没有未处理改动」。
+      const summary = merged
+        ? `改动已合入${task.merge_commit ? ` ${sha(task.merge_commit)}` : ""}。`
+        : discarded ? "改动已丢弃。" : "沙箱里没有产生改动。";
       return (
-        <p class="task-panel__empty" data-testid="change-settled">
-          已确认无沙箱改动。
-          {mergeStatus === "merged" && task.merge_commit ? `已合入 ${sha(task.merge_commit)}。` : ""}
-        </p>
+        <div class="task-panel__empty" data-testid="change-settled">
+          <p data-testid="change-settled-summary">{summary}</p>
+          {merged || discarded ? (
+            <p data-testid="change-settled-leftover">沙箱已清理，没有遗留待合内容。</p>
+          ) : null}
+        </div>
       );
     }
     if (execMode === "direct") {
