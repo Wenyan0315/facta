@@ -169,6 +169,6 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 
 | ID | 级别 | 问题 | 状态 | 证据 | 残余 / 再评估条件 |
 |---|---|---|---|---|---|
-| UX-20261213-01 | P2 | 变更面板合入成功后写「已确认无沙箱改动。已合入 `<sha>`」——刚合入过改动却说「无改动」，且这一句既可读成「没有改动」，也可读成「沙箱里没有未处理改动」；丢弃与沙箱无产出也共用这一句 | **已修复** | PR 号创建后回填：已收口空态拆成按事实的一句结论（「改动已合入 `<sha>`。」／「改动已丢弃。」／「沙箱里没有产生改动。」）+ 单独一句「沙箱已清理，没有遗留待合内容。」；`tests/test_browser.py::test_task_change_panel_never_fakes_no_changes`（三态逐字断言）、`::test_coding_entry_to_merge_chain`（真沙箱合入按服务端短 SHA 逐字断言）；口径见 [PRD](docs/prd-task-merge-settled-copy.md)、[UI 设计](docs/ui-design-task-merge-settled-copy.md)、[验收](docs/acceptance-task-merge-settled-copy.md) | 服务端收口语义未改；若「已收口」新增第四种事实（如部分合入），按新事实加一句，不复用旧文案 |
+| UX-20261213-01 | P2 | 变更面板合入成功后写「已确认无沙箱改动。已合入 `<sha>`」——刚合入过改动却说「无改动」，且这一句既可读成「没有改动」，也可读成「沙箱里没有未处理改动」；丢弃与沙箱无产出也共用这一句 | **已修复** | PR #233：已收口空态拆成按事实的一句结论（「改动已合入 `<sha>`。」／「改动已丢弃。」／「沙箱里没有产生改动。」）+ 单独一句「沙箱已清理，没有遗留待合内容。」；`tests/test_browser.py::test_task_change_panel_never_fakes_no_changes`（三态逐字断言）、`::test_coding_entry_to_merge_chain`（真沙箱合入按服务端短 SHA 逐字断言）；口径见 [PRD](docs/prd-task-merge-settled-copy.md)、[UI 设计](docs/ui-design-task-merge-settled-copy.md)、[验收](docs/acceptance-task-merge-settled-copy.md) | 服务端收口语义未改；若「已收口」新增第四种事实（如部分合入），按新事实加一句，不复用旧文案 |
 
 **再评估条件**：出现新的「已收口」事实类型，或面板重新出现把「合入结果」和「剩余状态」合成一句的表述时，以新证据重开。

@@ -28,12 +28,15 @@
 
 ## 3. 回归
 
-- [ ] 单测 / 集成：`python -m pytest -q tests/test_docs_adr_index.py`，读数见 PR CI
+- [x] 单测 / 集成：`python -m pytest -q tests/test_docs_adr_index.py` → 6 passed（本地，py3.14）
 - [x] 浏览器测试：`FACTA_REQUIRE_BROWSER=1 python -m pytest -q tests/test_browser.py::test_task_change_panel_never_fakes_no_changes tests/test_browser.py::test_coding_entry_to_merge_chain` → 2 passed
-- [ ] CI：PR 三格（ubuntu 3.11 / ubuntu 3.12 / macOS 3.12）跟到终态后回填
+- [x] CI：PR #233 run [49073142124](https://github.com/Wenyan0315/facta/actions/runs/49073142124) 三格全绿
+      （ubuntu-22.04 py3.11 3m11s／py3.12 4m29s、macos-latest py3.12 4m49s），
+      `agent` 与 `vscode` 同样 pass；`PR 描述三件套` run
+      [49073141995](https://github.com/Wenyan0315/facta/actions/runs/49073141995) pass
 
 ## 4. 结论
 
-- 通过 / 不通过：本地通过；CI 结果见 PR 终态。
+- 通过 / 不通过：通过（本地两条浏览器用例 + 文档契约；CI 六项全 pass）。
 - 未验收项及原因：十分钟首条任务人工验收（本批无新首次用户样本）；服务端收口语义
   未改，不需要新的沙箱行为验收。
