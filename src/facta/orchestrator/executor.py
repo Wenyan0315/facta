@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
+from facta.core import obs
 from facta.core.telemetry import (
     attribution,
     budget_scope,
@@ -106,15 +107,20 @@ def _run_parallel(
     attr = current_attribution()
     guard = current_budget_guard()
 
-    def _one(tc: dict) -> str:
-        with attribution(*attr), budget_scope(guard), tool_call_scope(tc["id"]):
-            return agent.execute(
-                tc["name"], tc["arguments"],
-                confirm=on_confirm, on_event=on_event, should_cancel=should_cancel,
-            )
+    def _one(tc: dict, obs_ctx=None) -> str:
+        def _call() -> str:
+            with attribution(*attr), budget_scope(guard), tool_call_scope(tc["id"]):
+                return agent.execute(
+                    tc["name"], tc["arguments"],
+                    confirm=on_confirm, on_event=on_event, should_cancel=should_cancel,
+                )
+        # ADR 123：contextvar 不随线程池传播——观测上下文与归因/预算同款转录，
+        # 并行工具 span 才能挂在父 Run span 下（关闭时 obs_ctx=None 直接执行）。
+        return obs.run_in_context(obs_ctx, _call)
 
     with ThreadPoolExecutor(max_workers=len(tool_calls)) as ex:
-        futures = [ex.submit(_one, tc) for tc in tool_calls]
+        # 每个 submit 单独 copy 一份上下文：同一个 Context 不能被并发 enter
+        futures = [ex.submit(_one, tc, obs.capture_context()) for tc in tool_calls]
         results: list[str] = []
         for f in futures:
             try:

@@ -39,6 +39,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 logger = logging.getLogger(__name__)   # ADR 076：finish 后的异步收官失败无人在听事件流，落日志
 
 from facta import __version__
+from facta.core import obs
 from facta.core.atomic import atomic_write_text
 from facta.core.telemetry import attribution, budget_scope, current_tool_call_id
 from facta.core.types import Message
@@ -2489,6 +2490,11 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         if it.status == APPROVAL_APPROVED and not it.executed and not it.result:
             approvals.mark_unknown(it.id)
 
+    # ADR 123：观测旁路的状态由 app 闭包持有——不放进 obs 模块，避免跨 app
+    # 实例（测试）互相污染；Run/Task 状态机真值仍在 RunStore / TaskStore。
+    run_obs_started: dict[str, float] = {}
+    task_status_seen: dict[str, str] = {}
+
     def _task_view(task: Task) -> dict:
         """Task 视图：序列化 + waiting-approval 派生映射（§1：不落 Task 字段）。
 
@@ -2523,6 +2529,8 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         确认挂起不落 Task 字段（waiting-approval 是派生映射），不推前端就
         要等下一次 save 才看见「待确认」——那正是 20s 轮询时代的毛刺。
         """
+        # ADR 123：状态迁移/Run 时长走观测旁路；转发失败不影响下方总线推送
+        obs.observe_run_event(run, ev, run_obs_started)
         if ev.type in ("run.started", "run.completed", "run.failed", "run.cancelled"):
             bus.emit("run.updated", {
                 "run_id": run.run_id,
@@ -2537,6 +2545,8 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
                 bus.emit("task.updated", _task_view(task))
 
     def _task_updated(task: Task) -> None:
+        # ADR 123：Task 状态迁移指标（首次见到记 from=new，不落 Task 字段）
+        obs.observe_task(task, task_status_seen)
         bus.emit("task.updated", _task_view(task))
 
     store.on_run_event = _bus_forward

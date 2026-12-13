@@ -21,6 +21,8 @@ data/memory/
 data/vector_db/
 data/todos.json
 data/audit/
+# ADR 123：观测旁路导出（trace/指标/告警 jsonl，运行时派生数据，可删可重建）
+data/otel/
 data/checkpoints/
 data/worktrees/
 data/evals/

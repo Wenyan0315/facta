@@ -18,6 +18,7 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from facta.core import obs
 from facta.core.audit import AuditLog
 from facta.tools.sandbox import detect_backend
 
@@ -243,7 +244,7 @@ class ToolRegistry:
         # 086 确认策略档在 _needs_confirmation 收口归一（untrusted 全确认 /
         # never 跳过 / on-request 现状），execute 分支数不涨（同 _scope_denial）。
         needs, guard = _needs_confirmation(tool, args)
-        if needs and (confirm is None or not confirm(name, args)):
+        if needs and not _approved(name, args, confirm):
             # 回灌带规则名（#17）：旧文案「用户拒绝了」在 bot 场景是误导（没有用户），
             # 且模型看不到自己撞了哪道墙——054 记录的幻觉确认事故正源于这种静默。
             # 规则词表归工具所有（如 run_command 的 description），registry 只透传名字。
@@ -343,6 +344,25 @@ def _needs_confirmation(tool: Tool, args: dict) -> tuple[object, str | None]:
     if policy == "never":
         return False, None
     return needs, (needs if isinstance(needs, str) else None)
+
+
+def _approved(
+    name: str,
+    args: dict,
+    confirm: Callable[[str, dict], bool] | None,
+) -> bool:
+    """确认缝调用 + 审批等待观测（ADR 123）。
+
+    无 confirm 通道按拒绝处理（与旧表达式 `confirm is None or not confirm(...)`
+    逐字等价）；等待时长与批准/拒绝进观测旁路——registry 是所有确认通道的
+    唯一必经点，CLI 的 input() 与 Web 的审批项轮询都从这里过。
+    """
+    if confirm is None:
+        return False
+    with obs.approval_wait(name) as wait:
+        approved = bool(confirm(name, args))
+        wait.decided(approved)
+        return approved
 
 
 def _scope_denial(registry: ToolRegistry, tool: Tool, name: str, args: dict) -> str | None:

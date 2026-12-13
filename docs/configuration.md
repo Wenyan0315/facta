@@ -119,7 +119,26 @@ bash scripts/start.sh --port 8001
 没有可用后端时会诚实降级为原样执行，`facta doctor` 会警告。
 实际档位与后端会显示在 Web 侧栏徽章和 `/api/status` 中。
 
-### 3.6 高级调优（非上手必需）
+### 3.6 观测（可选，默认关闭）
+
+观测是只读旁路：审计 jsonl 与 `CallLedger` 仍是安全/成本真值，OpenTelemetry
+只做镜像。不设 `FACTA_OTEL` 时全链路 no-op，测试与 `facta demo` 零感知。
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `FACTA_OTEL` | 未设置 | 设为 `1` 打开旁路；需要 `[otel]` extra（`pip install -e ".[otel]"`） |
+| `FACTA_OTEL_EXPORTER` | `file` | `file`（本地 jsonl）/ `none`（只留本地告警）/ `otlp`（需另装 `opentelemetry-exporter-otlp-proto-http`，缺包回退 file） |
+| `FACTA_OTEL_DIR` | `<DATA_ROOT>/otel` | trace / 指标 / 告警的落盘目录 |
+| `FACTA_OTEL_ALERTS` | `1` | 设为 `0` 关闭本地阈值告警 |
+| `FACTA_ALERT_TOOL_FAILURE_RATE` | `0.5` | 工具失败率告警阈值（最近 ≥10 笔） |
+| `FACTA_ALERT_APPROVAL_WAIT_S` | `300` | 单次审批等待告警阈值（秒） |
+| `FACTA_ALERT_LLM_FAILURES` | `3` | LLM 连续失败告警阈值 |
+| `FACTA_ALERT_RUN_S` | `600` | 单 Run 时长告警阈值（秒） |
+
+本地默认落 `data/otel/traces-*.jsonl`、`metrics-*.jsonl`、`alerts-*.jsonl`，
+不需要常驻 collector。告警只写 logger 与告警文件，不取消 Run、不改任务状态。
+
+### 3.7 高级调优（非上手必需）
 
 以下是内部预算/并发参数，默认值适用于个人本机使用。改之前先确认你理解代价。
 
@@ -157,6 +176,7 @@ bash scripts/start.sh --port 8001
 | `data/tasks/` | 任务快照与 Run 明细 | 运行时，忽略 |
 | `data/vector_db/` | ChromaDB 向量库 | 运行时，忽略 |
 | `data/audit/` | 工具调用审计日志 | 运行时，忽略 |
+| `data/otel/` | 观测旁路导出（trace / 指标 / 告警 jsonl，ADR 123） | 运行时，忽略 |
 | `data/worktrees/` | 任务沙箱 worktree | 运行时，忽略 |
 | `data/todos.json` | 个人待办 | 运行时，忽略 |
 | `data/approvals.json` | 待审批与已裁决的工具写入记录 | 运行时，忽略 |
@@ -181,7 +201,7 @@ tar czf facta-backup.tgz "${args[@]}"
 
 ```bash
 # 保留语料与技能，只清会话/向量/任务/审计
-rm -rf data/memory data/vector_db data/checkpoints data/tasks data/audit data/worktrees
+rm -rf data/memory data/vector_db data/checkpoints data/tasks data/audit data/worktrees data/otel
 rm -f data/todos.json data/approvals.json
 
 # 彻底回到仓库初始状态（连演示语料一起还原）

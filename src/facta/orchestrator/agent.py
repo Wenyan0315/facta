@@ -21,6 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from facta.core import obs
 from facta.core.jev import ScenarioRouter
 from facta.core.types import Message
 from facta.memory.consolidate import CATEGORIES, memory_budget_units
@@ -109,6 +110,7 @@ class Agent:
             return all_schemas
         return [s for s in all_schemas if s["function"]["name"] in self.allowed_tools]
 
+    @obs.observed_tool   # ADR 123：工具层 span + 时长/失败率指标（关闭时零开销）
     def execute(
         self,
         name: str,
