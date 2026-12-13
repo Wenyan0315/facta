@@ -33,6 +33,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
+from facta import schema
 from facta.memory.plan import StepStatus
 from facta.orchestrator.acceptance import risk_level
 from facta.paths import TASKS_DIR
@@ -155,6 +156,9 @@ class Task:
     # （user_text=None），成功后清空并回落既有注入消息路径。空=不恢复。
     resume_from_run: str = ""
     source_session_id: str = ""  # 委派前的对话，仅用于回链，不供执行加载。
+    # ADR 125：创建时的落盘格式版本。随对象走——读盘拿到哪版，回写就还是
+    # 哪版（新代码不拿新语义改写旧现场）；提升版本必须先登记读迁移。
+    schema_version: int = field(default_factory=lambda: schema.TASK_VERSION)
 
 
 def usage_delta(before: Any, after: Any) -> dict[str, float]:
@@ -381,14 +385,29 @@ class TaskStore:
             return None
         if not path.is_file():
             return None
-        task = Task(**json.loads(path.read_text(encoding="utf-8")))
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        # ADR 125：未知版本拒绝（消息即恢复指引）；存量文件无字段按 v1 读。
+        schema.check(raw, kind="任务", path=path, current=schema.TASK_VERSION)
+        task = Task(**raw)
         self._tasks[task_id] = task
         return task
 
     def list(self) -> list[Task]:
-        """清单，新的在前（与 /api/runs 同款语义）。磁盘文件是超集（含重启前的）。"""
+        """清单，新的在前（与 /api/runs 同款语义）。磁盘文件是超集（含重启前的）。
+
+        ADR 125：单个文件的版本不认识 → 跳过并高声记日志（恢复指引在异常里），
+        不让一条读不懂的任务把整张列表带崩。
+        """
         ids = {p.stem for p in self.root.glob("*.json")} | set(self._tasks)
-        tasks = [t for tid in ids if (t := self.get(tid)) is not None]
+        tasks: list[Task] = []
+        for tid in ids:
+            try:
+                task = self.get(tid)
+            except schema.SchemaVersionError as exc:
+                schema.log_refusal("任务清单跳过一条", exc)
+                continue
+            if task is not None:
+                tasks.append(task)
         return sorted(tasks, key=lambda t: t.created_at, reverse=True)
 
     def save(self, task: Task) -> None:

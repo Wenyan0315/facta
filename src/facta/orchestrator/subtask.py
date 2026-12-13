@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import threading
@@ -30,11 +31,14 @@ from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from facta import schema
 from facta.core.atomic import atomic_write_json
 from facta.memory.store import Session, load_session, save_session
 from facta.paths import TASKS_DIR
 
-SUBTASK_SCHEMA_VERSION = 1
+logger = logging.getLogger(__name__)
+
+SUBTASK_SCHEMA_VERSION = schema.SUBTASK_VERSION
 
 STATUS_QUEUED = "queued"
 STATUS_RUNNING = "running"
@@ -240,6 +244,9 @@ class SubtaskStore:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (FileNotFoundError, OSError, json.JSONDecodeError):
             return None
+        # ADR 125：未知版本拒绝（消息即恢复指引）。坏文件/缺字段仍按「无现场」
+        # 返回 None——那是 PR1 既有语义，不是版本问题。
+        schema.check(raw, kind="子任务记录", path=path, current=schema.SUBTASK_VERSION)
         try:
             return SubtaskRecord(**raw)
         except TypeError:
@@ -265,14 +272,22 @@ def load_subtask_session(store: SubtaskStore, subtask_id: str) -> Session:
 
 
 def _iter_records(store: SubtaskStore) -> list[SubtaskRecord]:
-    """扫全量记录（启动 reconcile 与 barrier 定位共用的最小遍历）。"""
+    """扫全量记录（启动 reconcile 与 barrier 定位共用的最小遍历）。
+
+    ADR 125：单条记录的版本不认识 → 跳过并高声记日志（恢复指引在异常里）。
+    启动 reconcile 不能因为一个读不懂的现场就起不来服务。
+    """
     found: list[SubtaskRecord] = []
     if not store.root.is_dir():
         return found
     for d in sorted(store.root.iterdir()):
         if not d.is_dir() or not _ID_RE.match(d.name):
             continue   # batches/ 等非子任务目录、临时文件不混入
-        record = store.load(d.name)
+        try:
+            record = store.load(d.name)
+        except schema.SchemaVersionError as exc:
+            schema.log_refusal("子任务扫描跳过一条", exc)
+            continue
         if record is not None:
             found.append(record)
     return found

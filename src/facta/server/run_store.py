@@ -36,6 +36,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from facta import schema
 from facta.core.atomic import atomic_write_json
 from facta.paths import DATA_ROOT
 
@@ -113,6 +114,9 @@ class Run:
     # 纠偏确实随底片落盘（confirm_steer）才清——进程一死，未 drain 的纠偏
     # 至少一次送达（ADR 122 §7；窄窗口允许重复一次，不允许丢）。
     _steer_lease: str = field(default="", repr=False)
+    # ADR 125：Run 创建时的元快照格式版本（随元快照落盘；恢复起的新 Run 取
+    # 当前版本，旧 Run 的盘上版本不被改写）。
+    schema_version: int = field(default_factory=lambda: schema.RUN_VERSION)
     fuse_fired: bool = False   # 任务保险丝熔断标记（与用户取消区分开，_task_worker 判定读）
     usage: dict = field(default_factory=dict)   # per-Run 账单切片（UsageLedger 快照差，收尾时回填）
     usage_approx: bool = False   # 窗口内有并发 Run 在飞 → 归因为近似（显式标注，绝不静默串账）
@@ -502,6 +506,10 @@ class RunStore:
             created_at=float(meta.get("created_at", 0.0)),
         )
         run.task_id = str(meta.get("task_id", ""))
+        # ADR 125：盘上版本随对象走（读侧已在 RunLog 校验；这里只复原钉住的版本）
+        version = meta.get(schema.FIELD)
+        if isinstance(version, int) and not isinstance(version, bool):
+            run.schema_version = version
         # ADR 122：恢复租约复原（重建 agent 的参数、恢复次数、来源、放弃原因）
         run.mode = str(meta.get("mode") or "chat")
         run.repo_root = str(meta.get("repo_root") or "")
@@ -783,9 +791,17 @@ class ApprovalStore:
         self._hub.unsubscribe(wake)
 
     def _load(self) -> dict[str, ApprovalItem]:
-        """读档 → {id: 项}。缺失=新档（空）；损坏=保守重建空档 + 告警。"""
+        """读档 → {id: 项}。缺失=新档（空）；损坏=保守重建空档 + 告警。
+
+        ADR 125：版本不认识**不走**「损坏→空档」那条路——重建空档等于把审批
+        历史静默丢掉，且写操作会绕过既有裁决。版本拒绝照常上抛，消息即恢复
+        指引（审批档是单一档案，没有「跳过一条」的粒度）。
+        """
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
+            schema.check(
+                raw, kind="审批档", path=self.path, current=schema.APPROVAL_VERSION
+            )
             return {it.id: it for it in (ApprovalItem(**r) for r in raw["items"])}
         except FileNotFoundError:
             return {}
@@ -799,9 +815,13 @@ class ApprovalStore:
         写失败照常上抛：裁决没落盘却返回成功才是丢数据。
         ADR 124：落盘成功后唤醒等待者——先落盘再通知，与「客户端看见的事实
         必然已在盘上」同款顺序。
+        ADR 125：整档写当前版本号（旧档无该字段 → 读侧按 v1，写一次即回填）。
         """
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(self.path, {"items": [asdict(it) for it in items.values()]})
+        atomic_write_json(self.path, {
+            schema.FIELD: schema.APPROVAL_VERSION,
+            "items": [asdict(it) for it in items.values()],
+        })
         self._hub.notify()
 
     def create(

@@ -23,6 +23,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from facta import schema
 from facta.core.atomic import atomic_write_json
 from facta.server.run_store import RunEvent
 
@@ -64,6 +65,9 @@ class RunLog:
         """
         meta = {
             "run_id": run.run_id,
+            # ADR 125：格式版本随 Run 走（缺省当前版本；从盘上复原的旧 Run
+            # 保留它创建时的版本，不被新代码改写）。
+            schema.FIELD: getattr(run, "schema_version", schema.RUN_VERSION),
             "session_id": run.session_id,
             "task_id": getattr(run, "task_id", ""),
             "status": run.status,
@@ -89,15 +93,21 @@ class RunLog:
             logger.warning("Run 元快照落盘失败（run_id=%s）", run.run_id, exc_info=True)
 
     def read_meta(self, run_id: str) -> dict | None:
-        """只读元快照（不扫事件行）：恢复器与手动端点用。"""
+        """只读元快照（不扫事件行）：恢复器与手动端点用。
+
+        ADR 125：版本不认识 → 抛 SchemaVersionError（消息即恢复指引），不返回
+        一个「看起来能读」的 dict 让调用方拿旧语义解释新数据。
+        """
         try:
             path = self._meta_path(run_id)
         except ValueError:
             return None
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            meta = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
+        schema.check(meta, kind="Run 元快照", path=path, current=schema.RUN_VERSION)
+        return meta
 
     def write_status(self, run_id: str, status: str, reason: str = "", *, clear_steer: bool = False) -> bool:
         """收口写回：把孤儿轮的元快照改成终态 + 放弃原因（读改写，保留其余字段）。
@@ -152,6 +162,7 @@ class RunLog:
         if not meta_path.is_file():
             return None
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        schema.check(meta, kind="Run 元快照", path=meta_path, current=schema.RUN_VERSION)
         events: list[RunEvent] = []
         if events_path.is_file():
             for raw in events_path.read_text(encoding="utf-8").splitlines():
@@ -176,7 +187,15 @@ class RunLog:
         out: list[dict] = []
         for p in sorted(self.root.glob("*.json")):
             try:
-                out.append(json.loads(p.read_text(encoding="utf-8")))
+                meta = json.loads(p.read_text(encoding="utf-8"))
+                # ADR 125：单条读不懂（版本不认识）不代表整张清单不可用——
+                # 跳过并高声记日志（恢复指引在异常里），启动路径不因此中断。
+                schema.check(meta, kind="Run 元快照", path=p, current=schema.RUN_VERSION)
             except (OSError, ValueError):
                 logger.warning("Run 元快照损坏，跳过（%s）", p.name)
+                continue
+            except schema.SchemaVersionError as exc:
+                schema.log_refusal("Run 清单跳过一条", exc)
+                continue
+            out.append(meta)
         return out

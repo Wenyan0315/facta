@@ -203,3 +203,20 @@ collector。按 ADR 120 §2，本轮不碰用户可见面，只登记问题单 +
 
 **再评估触发**：工具错误/拒绝文案改动、或采集端接入 OTLP 时，复跑 `tests/test_obs.py` 并核对
 `docs/configuration.md` §3.6 的开关口径；任何「观测反向影响执行」的迹象按 P1 重开。
+
+## 12. 运行时数据结构版本化 2026-12-13（ADR 125）
+
+问题单来源：用户要求「运行时数据格式演进不许靠猜」——会话/任务/Run/审批/账本/子任务
+都是文件即真值源，却没有版本字段；升级（尤其回滚）后旧代码会把新格式按旧语义解释。
+按 ADR 120 §2，本轮改动面是内部存储契约 + 拒绝文案，只登记问题单 + 决策记录（ADR 125）
+与 [失败文案 PRD](docs/prd-runtime-schema-version.md)。
+
+| ID | 级别 | 问题（简） | 状态 | 证据 | 剩余项 |
+|---|---|---|---|---|---|
+| SCH-01 | P1 | 六类运行时落盘结构无版本契约：会话写 `version` 但从不校验，Task/Run 元快照/审批档/账本没有字段，子任务有 `schema_version` 也不校验 | **已修复** | `src/facta/schema.py`（唯一真值源 + `check` 拒绝分支 + `FACTA_SCHEMA_STRICT`）；`memory/store.py`、`orchestrator/task.py`、`orchestrator/subtask.py`、`orchestrator/checkpoint.py`、`server/run_log.py`、`server/run_store.py` 读写落点；`tests/test_schema_version.py` 21 条 | 提升任一 `*_VERSION` 时必须同时登记读迁移，否则旧数据被拒绝（ADR 125 §「风险 3」） |
+| SCH-02 | P1 | 回滚/降级时新格式数据被旧代码按旧语义读：审批档读不动时被当「损坏」重建空档（已决审批静默丢失）；账本少读 intents 会让非幂等工具被当「没跑过」 | **已修复** | `ApprovalStore._load` 版本拒绝**不走**损坏路径（`test_newer_approval_version_refused_and_archive_untouched` 断言文件未被重写）；`read_ledger` 只认 `run` 行版本、读不懂即拒（`test_newer_ledger_version_refused`）；`_run_worker` 既有兜底把本轮落 failed 并 `run.emit("error")` | 拒绝会让那条数据不可用（有意为之）；恢复动作写在异常消息里，不做自动降级 |
+| SCH-03 | P2 | 在飞现场没有「固定版本」概念，新代码回写会把旧现场标成新版本 | **已修复** | Task/`Run` 元快照/子任务记录版本随对象走（回写不升版），账本 `begin` 写当前、`resume` 沿用文件版本；`test_task_save_keeps_creation_version`、`test_run_meta_keeps_creation_version`、`test_ledger_resume_keeps_file_version` | 同 SCH-01 的迁移义务 |
+| SCH-04 | P2 | 一条读不懂的数据会让整张清单/启动扫描失败 | **已修复** | 会话清单、`TaskStore.list`、`RunLog.list_metas`、子任务 `_iter_records` 改为「跳过 + `logger.error` 打完整指引」；审批档作为单一档案整体拒绝（无「跳过一条」粒度）；`test_session_list_skips_refused_file`、`test_subtask_reconcile_skips_unreadable_record` | 跳过意味着那一条在界面上不出现，日志是指引入口 |
+
+**再评估触发**：第一次提升任一 `*_VERSION`（必须同时提交读迁移与本文件的迁移说明）；
+或出现「数据比程序新」时用户按指引仍无法恢复的实际案例，按 P1 重开。

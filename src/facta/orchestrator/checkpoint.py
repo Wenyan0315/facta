@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from facta import schema
 from facta.core.types import Message
 from facta.memory.store import Session
 from facta.orchestrator.subtask import PersistenceError
@@ -78,12 +79,69 @@ class Ledger:
     done: dict[str, str] = field(default_factory=dict)       # run_id → 终态
 
 
+def _ledger_version(path: Path) -> int:
+    """账本文件级版本 = 第一条 `run` 记录的 schema_version（缺字段 = 历史 v1）。
+
+    ADR 125：`resume()` 往同一现场追加新 Run 段时必须**沿用**文件已有的版本
+    ——升级后的新代码不把旧账本当新语义改写。版本读不懂直接拒绝追加（读侧
+    同款拒绝，见 read_ledger）。文件还不存在 → 当前版本。
+    """
+    try:
+        with open(path, encoding="utf-8") as f:
+            for raw in f:
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue          # 半截行：崩溃现场，继续找下一条 run 行
+                if isinstance(record, dict) and record.get("type") == "run":
+                    return schema.check(
+                        record, kind="Run 账本", path=path, current=schema.LEDGER_VERSION
+                    )
+    except (FileNotFoundError, OSError):
+        pass
+    return schema.LEDGER_VERSION
+
+
+def _absorb(ledger: Ledger, record: dict, path: Path) -> None:
+    """把一条账本记录并进内存投影（run 行声明文件级版本，ADR 125）。"""
+    kind = record.get("type")
+    if kind == "run":
+        schema.check(record, kind="Run 账本", path=path, current=schema.LEDGER_VERSION)
+        return
+    if kind == "round":
+        ledger.rounds.append(record)
+        return
+    if kind == "done":
+        ledger.done[str(record.get("run_id", ""))] = str(record.get("status", ""))
+        return
+    cid = record.get("id")
+    if not cid:
+        return                            # 其余无 id 的记录（未来的新类型）不参与配对
+    if kind == "approval":
+        ledger.approvals[str(cid)] = {
+            "approval_id": str(record.get("approval_id", "")),
+            "status": str(record.get("status", "")),
+        }
+        return
+    if kind == "intent":
+        ledger.intents[cid] = str(record.get("name", "?"))
+    elif kind == "result":
+        ledger.results[cid] = str(record.get("result", ""))
+
+
 def read_ledger(path: Path) -> Ledger:
     """读账本。文件不存在 → 空账本；坏行跳过。
 
     坏行不是防御性编程而是主场景：进程被 SIGKILL 时，最后一行很可能只写了
     半截 JSON。丢掉半截行 = 丢掉「最后一次调用的结果」，heal 会把它当
     「发起过、结果未知」处理——保守方向，正确。
+
+    ADR 125：`run` 行的版本不认识 → 整本拒绝（SchemaVersionError，消息即恢复
+    指引）。账本是恢复定位/证据的唯一来源，拿错语义读出来的「没发起过」会让
+    非幂等工具被重做——这比拒绝恢复危险得多。
     """
     ledger = Ledger()
     try:
@@ -98,30 +156,8 @@ def read_ledger(path: Path) -> Ledger:
             record = json.loads(line)
         except json.JSONDecodeError:
             continue                      # 半截行：崩溃现场，见 docstring
-        if not isinstance(record, dict):
-            continue                      # 合法 JSON 但不是对象：同样按坏行丢（不能让 get 炸掉恢复）
-        kind = record.get("type")
-        if kind == "round":
-            ledger.rounds.append(record)
-            continue
-        if kind == "done":
-            ledger.done[str(record.get("run_id", ""))] = str(record.get("status", ""))
-            continue
-        cid = record.get("id")
-        if not cid:
-            continue                      # run 行不携带 id
-        if kind == "approval":
-            ledger.approvals[str(cid)] = {
-                "approval_id": str(record.get("approval_id", "")),
-                "status": str(record.get("status", "")),
-            }
-            continue
-        if kind not in ("intent", "result"):
-            continue
-        if kind == "intent":
-            ledger.intents[cid] = str(record.get("name", "?"))
-        else:
-            ledger.results[cid] = str(record.get("result", ""))
+        if isinstance(record, dict):      # 合法 JSON 但不是对象：同样按坏行丢（不能让 get 炸掉恢复）
+            _absorb(ledger, record, path)
     return ledger
 
 
@@ -162,7 +198,14 @@ class CheckpointWriter:
         try:
             with open(self._ledger, "w", encoding="utf-8") as f:
                 f.write(json.dumps(
-                    {"type": "run", "run_id": run_id, "ts": _now()}, ensure_ascii=False
+                    {
+                        "type": "run",
+                        "run_id": run_id,
+                        # ADR 125：新账本写当前版本（截断重写 = 新文件级版本）
+                        schema.FIELD: schema.LEDGER_VERSION,
+                        "ts": _now(),
+                    },
+                    ensure_ascii=False,
                 ) + "\n")
         except OSError:
             pass   # 写不进去 = 本轮没有崩溃恢复能力，但不该因此拒跑任务
@@ -174,9 +217,16 @@ class CheckpointWriter:
         截断重写）；resume 服务「同一 attempt 被中断后续跑」——旧 run/intent/
         result 行是崩溃现场证据，一行都不能丢。多 Run 段共存，read_ledger
         按 id 配对天然兼容。
+
+        ADR 125：追加的 run 行沿用**文件已有版本**（不是当前版本）——同一本
+        账不该出现两种版本语义；文件版本读不懂时拒绝追加。
         """
         self._run_id = run_id
-        self._append({"type": "run", "run_id": run_id})
+        self._append({
+            "type": "run",
+            "run_id": run_id,
+            schema.FIELD: _ledger_version(self._ledger),
+        })
 
     def end(self, run_id: str, status: str) -> None:
         """收尾行：人工排查时能一眼看出这轮是正常结束还是被中断。"""
@@ -276,7 +326,14 @@ class StrictCheckpointWriter(CheckpointWriter):
         self._run_id = run_id
         self._ledger.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(
-            {"type": "run", "run_id": run_id, "ts": _now()}, ensure_ascii=False
+            {
+                "type": "run",
+                "run_id": run_id,
+                # ADR 125：与父类同款——新账本写当前版本
+                schema.FIELD: schema.LEDGER_VERSION,
+                "ts": _now(),
+            },
+            ensure_ascii=False,
         ) + "\n"
         try:
             with open(self._ledger, "w", encoding="utf-8") as f:

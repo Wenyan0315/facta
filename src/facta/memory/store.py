@@ -4,15 +4,17 @@ M6.2 之前只把 messages（底片）落盘，summary / summarized_upto（压�
 是 run_chat 的局部变量，重启即清零——滚动摘要退化成「每次启动一次性全量大压缩」。
 本模块把「底片 + 缓存」打包成一个 Session 对象整体持久化，才是完整的会话状态。
 
-存储格式（version 预留演进）：
+存储格式（schema_version 见 ADR 125）：
     {
-      "version": 1,
+      "schema_version": 1,
       "title": "...", "collapsed": false,
       "messages": [ {"role","content","tool_calls"?,"tool_call_id"?}, ... ],
       "memory": { "summary": "...", "summarized_upto": 37, "consolidated_upto": 12 },
       "plan": {...}
     }
-旧格式（M6.2 及以前）是纯 [Message, ...] 列表，load 时识别并自动迁移。
+旧格式（M6.2 及以前）是纯 [Message, ...] 列表，load 时识别并自动迁移；
+更早的字典格式把版本写在 `version` 字段（读取时按别名认，写出只写
+`schema_version`）。读到不认识的版本直接拒绝，不按现状猜——见 facta.schema。
 
 S8a 会话模型：身份 = 文件名，状态 = 内存概念
 ------------------------------------------------
@@ -38,6 +40,7 @@ agent 同理每轮现造（assemble.build_agent 工厂），顺带让 learned/ �
 """
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -48,8 +51,11 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from facta import schema
 from facta.core.types import Message
 from facta.memory.plan import PlanBoard
+
+logger = logging.getLogger(__name__)
 
 # 跨进程文件锁（ADR 071）：macOS/Linux 可用 fcntl.flock，Windows 没这接口；
 # 缺平台降级到线程锁——进程内仍安全，但跨进程 create 同 sid 撞车不挡。
@@ -62,7 +68,7 @@ try:
 except ImportError:  # Windows
     _HAS_FCNTL = False
 
-SESSION_VERSION = 1
+# 会话文件版本的真值源在 facta.schema（ADR 125）；本模块只做读写。
 
 # 会话 id 白名单：id 就是文件名，而文件名来自 HTTP 路径参数——这是信任边界，
 # 不校验就等于把 `../../etc/passwd` 交给 Path 拼接。格式 = 归档时间戳（+同秒序号）。
@@ -98,7 +104,7 @@ def save_session(session: Session, path: Path) -> None:
     """
     path.parent.mkdir(parents=True, exist_ok=True)   # 父目录不存在就建（第一次跑 data/memory/ 还不存在）
     data = {
-        "version": SESSION_VERSION,
+        "schema_version": schema.SESSION_VERSION,
         "title": session.title,
         "collapsed": session.collapsed,
         "messages": [asdict(m) for m in session.messages],
@@ -142,6 +148,15 @@ def load_session(path: Path) -> Session:
         # L6：顶层既非 dict 也非旧版 list——给可读错误，让 list_metas 按
         # ValueError 跳过坏文件，而不是 raw.get 抛 AttributeError 穿透清单。
         raise ValueError(f"会话文件格式损坏（顶层应为对象或列表）：{path}")
+
+    # ADR 125：未声明版本 = 历史 v1（兼容）；不认识的版本拒绝，不猜着读。
+    schema.check(
+        raw,
+        kind="会话",
+        path=path,
+        current=schema.SESSION_VERSION,
+        legacy_field=schema.LEGACY_VERSION_FIELD,
+    )
 
     messages = [Message(**d) for d in raw.get("messages", [])]
     memory = raw.get("memory", {})
@@ -266,6 +281,11 @@ class SessionStore:
                 # test_latest_is_most_recently_touched 曾因此 flake（issue #15 收尾时发现）
                 mtime = path.stat().st_mtime_ns
                 session = load_session(path)
+            except schema.SchemaVersionError as exc:
+                # ADR 125：版本不认识 = 这条会话读不了，但不该把整张清单带崩
+                # （拒绝的理由与恢复指引已经写在异常里，这里只负责让人看见）。
+                schema.log_refusal("会话清单跳过一条", exc)
+                continue
             except (json.JSONDecodeError, TypeError, ValueError, OSError):
                 # 损坏文件跳过不炸清单（写盘中途被杀会留 partial write——
                 # 清单读取是展示路径，不该被一个坏文件整垮）
