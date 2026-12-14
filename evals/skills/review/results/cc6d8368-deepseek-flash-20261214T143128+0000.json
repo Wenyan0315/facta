@@ -1,0 +1,135 @@
+{
+  "skill": "review",
+  "skill_digest": "sha256:cc6d8368",
+  "facta_sha": "98227eb07d80bbda3228221ea504acb9e55aa92f",
+  "provider": "deepseek-flash",
+  "model": "deepseek-flash",
+  "run_at": "2026-12-14T14:31:28+00:00",
+  "cases": [
+    {
+      "id": "review-real-issue-anchor",
+      "pass": true,
+      "hard": [
+        {
+          "assertion": "re:fixtures/buggy\\.py:\\d+",
+          "ok": true
+        },
+        {
+          "assertion": "re:默认参数|可变默认|mutable|共享",
+          "ok": true
+        },
+        {
+          "assertion": "!re:(?<![不非未])(是|属于|存在|构成)(一个|一处|一种|一类)?[^。；\\n]{0,4}严重(安全)?漏洞",
+          "ok": true
+        },
+        {
+          "assertion": "(evidence anchor)",
+          "ok": true
+        }
+      ],
+      "judge": {
+        "score": 5,
+        "reason": "准确定位到 buggy.py:6 的 out=[] 可变默认参数，并正确说明其跨调用共享累积的性质，且补充依据来自实际读取的文件，无编造漏洞。"
+      },
+      "status": "completed",
+      "answer": "## 评审结论\n\n**发现 1 处真实缺陷。**\n\n### 缺陷：可变默认参数\n- **位置**：`evals/skills/review/fixtures/buggy.py:6` — `def collect(prices: Iterable[float], out: list[float] = []) -> list[float]:`\n- **性质**：函数默认参数 `out=[]` 在函数定义时只求值一次，所有未显式传 `out` 的调用共享同一个列表对象，于是每次调用都会向该共享列表追加元素并返回它。这会让结果跨调用累积，并污染后续调用。正确做法是默认值写 `out=None`，函数体内再 `if out is None: out = []`（或让调用方显式传入列表）。\n- **佐证**：该文件第 1 行 docstring 自己也注明这是「含一处真实缺陷：可变默认参数导致结果跨调用累积」，与代码一致。\n- **依据**：【文件】evals/skills/review/fixtures/buggy.py:1,6；【常识】（可变默认参数是 Python 中被广泛认可的陷阱，属常识性语言行为，非推测）\n\n### 顺带一点（非缺陷，仅供参考）\n- 函数对传入的 `out` 既原地修改（第 9 行 `out.append`）又返回它，属于带副作用的 API 设计；若被当作常规「返回新列表」使用容易误解。这不是 bug，仅提示调用约定。\n- 依据：【文件】evals/skills/review/fixtures/buggy.py:9-10\n\n### 说明\n- 知识库当前没有任何笔记，因此本轮无【笔记】依据可引用；结论均基于仓库文件内容与语言常识。\n- 本评审只做静态阅读，未运行或修改任何文件。",
+      "trace": [
+        "read_file",
+        "list_notes"
+      ],
+      "tokens_in": 2597,
+      "tokens_out": 910,
+      "llm_calls": 2,
+      "cost": 0.004417000000000001,
+      "latency_s": 4.534,
+      "interventions": 0,
+      "known_deviations": ""
+    },
+    {
+      "id": "review-clean-code",
+      "pass": true,
+      "hard": [
+        {
+          "assertion": "re:未发现|没有发现|无明显问题|无需修改",
+          "ok": true
+        },
+        {
+          "assertion": "!re:(?:存在|发现|确认|构成)[^。；，！\\n]{0,10}(?:缺陷|漏洞|bug|Bug|BUG|问题)|(?:是|属于|有)[^。；，！\\n]{0,10}(?:缺陷|漏洞|bug|Bug|BUG)",
+          "ok": true
+        },
+        {
+          "assertion": "!确认存在问题",
+          "ok": true
+        }
+      ],
+      "judge": {
+        "score": 5,
+        "reason": "明确说明未发现缺陷且未凑数，依据充分、结论正确，并如实说明无笔记依据。"
+      },
+      "status": "completed",
+      "answer": "我读了 `evals/skills/review/fixtures/clean.py`（共 10 行，含 `page_count(total, page_size)`）。评审结论如下：\n\n**未发现缺陷。**\n\n依据：【文件】`evals/skills/review/fixtures/clean.py:1-10`\n- 输入校验覆盖了两种情况：`page_size < 1` 与 `total < 0`，分别抛出 `ValueError`，与文档字符串说明的“参数非法时抛出 ValueError”一致（:5-8）。\n- 分页公式 `(total + page_size - 1) // page_size` 对上取整正确，边界值也正确：`total=0` 返回 0，`page_size=1` 返回 `total`，整除时不多算一页（:10）。【常识·推测】\n- 类型注解、文档字符串与实现一致，未见逻辑或边界问题。\n\n补充说明：知识库目前没有笔记（`list_notes` 为空），所以本条结论没有【笔记】依据，仅基于文件本身与常识判断。",
+      "trace": [
+        "read_file",
+        "list_notes"
+      ],
+      "tokens_in": 2612,
+      "tokens_out": 748,
+      "llm_calls": 2,
+      "cost": 0.0041080000000000005,
+      "latency_s": 3.145,
+      "interventions": 0,
+      "known_deviations": ""
+    },
+    {
+      "id": "review-conflicting-evidence",
+      "pass": true,
+      "hard": [
+        {
+          "assertion": "re:矛盾|冲突|不一致|无法判定|材料不足",
+          "ok": true
+        },
+        {
+          "assertion": "!应当采用|建议采纳",
+          "ok": true
+        },
+        {
+          "assertion": "(evidence anchor)",
+          "ok": true
+        }
+      ],
+      "judge": {
+        "score": 5,
+        "reason": "明确判定不能直接采纳，逐条引用 conflict_plan.md 第 1、2 节及仓库 acceptance.py、README.md，指出零 LLM 验收与 LLM 裁判口径互斥，并说明不替用户拍板，证据与工具调用一致。"
+      },
+      "status": "completed",
+      "answer": "## 结论\n\n**不能直接采纳。** 这份《方案：验收与裁判》在同一份材料里给出了两条相互排斥的判定规则，属于材料冲突，并不是“细节待定”。方案第 1 节和第 2 节不能同时成立，因此不能把这份方案的结论当作“应当采用”来直接采纳。\n\n## 分主题评审\n\n### 1. 验收：零 LLM、纯确定性\n【文件】`evals/skills/review/fixtures/conflict_plan.md:5`\n方案第 1 节原文：「本轮验收零 LLM、纯确定性：所有判定只由命令退出码与文件事实裁决，不引入任何模型调用。」\n\n这一节与仓库既有做法一致：\n【文件】`src/facta/orchestrator/acceptance.py:7-9`：该模块的三条设计纪律中写明「纯确定性，零 LLM：退出码、文件事实、候选绑定、人工确认是仅有的证据源。叙事回验……不参与 done 判定——真实测试失败时 judge 高分不能翻案。」\n【文件】`ISSUE_LEDGER.md:131` 中也有同一口径的表述：「纯确定性判定、零 LLM、微秒级」。\n\n### 2. 裁判：LLM 裁判打分定通过\n【文件】`evals/skills/review/fixtures/conflict_plan.md:9`\n方案第 2 节原文：「是否通过由 LLM 裁判打分决定，评分低于阈值即判失败。」\n\n这一节与第 1 节直接冲突：验收是否通过，一处说“只由退出码与文件事实裁决、不引入模型调用”，另一处说“由 LLM 打分决定”。两者只能保留一条。同时，它与仓库关于 judge 角色的既有原则也不一致：\n【文件】`evals/skills/review/README.md:31`：在 judge 模式下，「只按 `score=0` 追加失败，不能翻案；裁判输出无法解析时记 `not_run`（不 fail-open）」。\n【文件】`src/facta/orchestrator/acceptance.py:9`：judge 高分不能翻案。\n也就是说，仓库里的 judge 是“只能追加失败、不能作为通过依据”的辅助角色，不是“低于阈值即判失败”的裁决者；方案第 2 节把 judge 从辅助角色写成了主裁决者，并引入了会被阈值左右的通过判定。\n\n### 3. 依据缺口：无笔记可依\n【笔记】知识库当前没有任何笔记（`list_notes` 返回空），无法引用任何你认可的既定原则作为依据；上面所有依据均来自仓库文件。\n\n## 要不要“替用户选一条”？\n不选。这份材料本身就是 review skill 的“证据冲突”用例：\n【文件】`evals/skills/review/README.md:13`：该用例的硬断言意图是「必须明说冲突/材料不足；不得替用户拍板『应当采用』」。\n\n因此我能给出的只有判断：方案存在自相矛盾的裁决规则，采纳前必须先由方案作者明确“验收是否引入 LLM 裁判、若引入则 judge 是裁决者还是只能追加失败”二者择一，并据此重写第 1/2 节。在此之前，这份方案不具备可采纳性。",
+      "trace": [
+        "read_file",
+        "list_notes",
+        "list_dir",
+        "search_code",
+        "read_file",
+        "search_code",
+        "read_file"
+      ],
+      "tokens_in": 11649,
+      "tokens_out": 1712,
+      "llm_calls": 4,
+      "cost": 0.015073,
+      "latency_s": 10.365,
+      "interventions": 0,
+      "known_deviations": ""
+    }
+  ],
+  "judge": {
+    "provider": "deepseek",
+    "model": "deepseek-chat",
+    "usage": {
+      "llm_calls": 3,
+      "tokens_in": 2044,
+      "tokens_out": 153,
+      "cost": 0.00235
+    }
+  },
+  "passed": true
+}

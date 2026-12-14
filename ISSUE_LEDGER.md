@@ -186,9 +186,10 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 |---|---|---|---|---|---|
 | RM-20261213-01 | P1 | 外评 2026-12-12 §17 N5/N6：「真实模型 + 第三方只读技能」缺首任务证据 | **部分** | 真实第三方技能 `brand-guidelines`（anthropics/skills @ `c82f95b`）经 ZIP 链路安装为 `sk_cb4b0cf81f88b9d1`；真实 `deepseek-flash` 任务 `721f559e2da04cc19620eb103a219b8a` 到 `done`；4 次调用、9028/6960 tokens、¥0.022948；工具序列 `list_dir → read_file → search_code → read_skill_resource` | N5 的「1 名→5 名真人 10 分钟计时」未做；GitHub 目录链路在本机因 CA/网络不可用，改用 ZIP |
 | RM-20261213-02 | P1 | R4 残余：Skill Eval 未接 judge，真实模型只判硬断言 | **已修复** | `evals/skills_runner.py` 接入 `--judge-provider`/`--judge-model`，judge 收真实工具 trace；`tests/test_skill_eval.py` 覆盖 trace 与解析失败 not_run；真实两轮 judge 5/5、4/5、5/5，裁判 tokens/cost 单独入账 | 跨供应商裁判未成立：siliconflow 连续降级，实际裁判为 `deepseek-chat`（同家偏好，已登记） |
-| RM-20261213-03 | P2 | `review-clean-code` 的硬断言 `!虚构` 误伤合法引用，两轮稳定 FAIL（judge 均 5/5、4/5） | **待修** | 结果文件两轮 `pass=False`，失败项均为 `!虚构`；答案引用了 README/spec 的「不得虚构问题条目」；judge 与硬断言结论相反 | 收窄断言属评测契约变更，按 Spec §4 不在本轮改；需人审后改例并在 `evals/skills/review/README.md` 留版本记录。**本轮只登记，不碰代码** |
+| RM-20261213-03 | P2 | `review-clean-code` 的硬断言 `!虚构` 误伤合法引用，两轮稳定 FAIL（judge 均 5/5、4/5） | **已修复** | 根因：负向断言对全文做子串/正则匹配，把引用（「不得虚构问题条目」）与否定句（「未发现该文件存在代码缺陷」）当成主张。`evals/skills_runner.py::_negative_ok` 把判读面收窄为「未被否定的子句」；`review-clean-code` 的 `!虚构` 改成陈述式主张正则并保留 `!确认存在问题`；三条历史失败答案（`T055647`/`T055742`/`T142236`）全部保留并离线复评通过；`tests/test_skill_eval.py` 新增两条防回归用例；真实复跑 3/3（judge 5/5×3，`results/cc6d8368-deepseek-flash-20261214T143128+0000.json`，被测 ¥0.023598 + 裁判 ¥0.002350）；版本记录见 [review README](evals/skills/review/README.md) v5 | 负向断言仍是自然语言代理：双重否定会被放过、跨句引用可能漏判；跨供应商裁判仍不成立（实际 `deepseek-chat`） |
 
-**再评估触发**：siliconflow judge 可用时复跑跨供应商；`!虚构` 收窄方案经人审后复跑；N5 真人计时启动时补 N5/N6 全量口径。
+**再评估触发**：siliconflow judge 可用时复跑跨供应商；N5 真人计时启动时补 N5/N6 全量口径。
+`!虚构` 收窄已随 review Eval v5 落地（RM-20261213-03），真实复跑 3/3，无需再触发。
 
 **观察（未改）**：评测 CLI 的 `notes_dir` 仍锚 `cwd/notes`（非 `data/notes`），本轮两轮评测无笔记上下文；
 评测工具调用会追加真实 `data/audit`（本轮 13:56–13:58 有记录）。两项均属既有评测卫生缺口，登记待排期。
