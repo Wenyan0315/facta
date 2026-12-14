@@ -1,6 +1,6 @@
 # ADR 122：Run 级自动续跑——轮级安全点 + 宿主恢复器（不动执行内核）
 
-- 状态：**草案，待评审**（2026-12-13 起草）｜日期：2026-12-13
+- 状态：**已实现（2026-12-13 合入 #236，默认 `off`；实机 kill 验收未验证）**｜日期：2026-12-13｜实现：`b6b4322`
 - 上游：[038](038-run-checkpoint.md)（checkpoint/resume 语义与「不引图编排框架」）、
   [040](040-run-checkpoint-impl.md)（底片唯一真值源、heal 不重放、账本 intent/result）、
   [114](114-facta-2-roadmap.md)（2.0 路线图与「不重写内核」红线）、
@@ -14,6 +14,8 @@
   （038 P2 的重放口径已由 040 P2 收紧为「不重放」，本案沿用收紧后的版本）。
 - 编号说明：121 已占用，本案按「编号顺延」取 122。
 - 配套 PRD：[prd-run-auto-resume.md](../prd-run-auto-resume.md)
+- 实现与 CI：commit `b6b4322`（PR #236）；CI run `49108053637` 的
+  Ubuntu 22.04 / 3.11、Ubuntu 22.04 / 3.12、macOS / 3.12 与 vscode 四个 job 全绿。
 
 ## 背景
 
@@ -523,16 +525,44 @@ heal 条数分布 / 重复 steer 命中次数 / 恢复产生的成本。
 6. **「审批恢复直接重新弹一个新审批项不就行了」**——不行：新项会让「同一个待审操作」
    出现两条记录，裁决历史与版本链断裂；必须复用原项 id（§6）。
 
-## 验收（实现 PR 必须逐条给出证据）
+## 验收（2026-12-14 按当前 main 复核）
 
-- [ ] 规划纯函数：归属/终态/新近性/时效/次数/漏写终态等分支各一条单测；
-- [ ] 顺序不变量：`save` 早于 `round` append（改序即红）；
-- [ ] 恢复账本追加不截断：旧 `intent/result` 行仍在，`heal` 仍能配对；
-- [ ] 端到端（无人工介入）：kill 后重启服务 → 新 Run 自动出现 → 累积副作用恰好 N 次
-      → 终态 `completed`；父进程断言 `resumed_from` 与 `heal > 0`；
-- [ ] 审批：pending 场景在模型重发同参调用时**同一 approval_id** 复用，批准后只执行一次；
-      已批准未执行场景在面板显示「结果未知」；
-- [ ] steering：崩溃前投递、崩溃后至少一次送达；若命中重复窗口，测试如实记录而非静默；
-- [ ] 回退：`FACTA_RUN_AUTO_RESUME=off` 下服务端行为与今天一致（孤儿轮仍是 `interrupted`）；
-- [ ] 既有三门（pytest / ruff / mypy）全绿，040/115/117 的既有测试零回归；
-- [ ] 实机一轮：真模型长任务 kill 一次，重启后无人值守跑完，事件流可见 `run.resumed`。
+- [x] 规划纯函数：归属/终态/新近性/时效/次数/漏写终态等分支——
+      `tests/test_resume.py::test_terminal_run_is_never_touched`、
+      `::test_done_line_reconciles_meta_without_rerun`、
+      `::test_task_owned_run_is_handed_to_task_queue`、
+      `::test_legacy_run_on_live_task_session_is_handed_over`、
+      `::test_task_ended_or_missing_abandons`、`::test_task_blocked_is_only_closed`、
+      `::test_newer_run_in_same_session_supersedes_old`、
+      `::test_manual_policy_skipped_by_auto`、`::test_window_and_attempts`。
+- [x] 顺序不变量：`save` 早于 `round` append——
+      `tests/test_resume.py::test_round_committed_after_save_and_only_when_batch_closes`
+      （断言 `save` 时账本里还没有 `round`）。
+- [x] 恢复账本追加不截断：旧 `intent/result` 行仍在，`heal` 仍能配对——
+      `tests/test_resume.py::test_resume_appends_instead_of_truncating`。
+- [ ] **未验证**：端到端「kill 进程 → 重启服务 → 新 Run 自动出现 → 累积副作用恰好 N 次
+      → 终态 `completed`」没有无人介入的实跑证据。
+      `tests/test_resume.py::test_boot_chat_switch_resumes_into_new_run` 只覆盖启动时
+      自动起新 Run、旧 Run 在盘上收口 `interrupted`、恢复事件可读；
+      `evals/resume_eval.py` 仍由父进程手动起 resume 段，尚未升级为恢复器自动续跑。
+- [x] 审批：pending 场景在模型重发同参调用时**同一 approval_id** 复用，批准后只执行一次——
+      `tests/test_approval_flow.py::test_a6_pending_reprised_on_resume_and_decides`；
+      已批准未执行场景在面板显示「结果未知」——
+      `::test_a8_unknown_result_requires_verification`。
+      heal 的四档现场由 `tests/test_resume.py::test_heal_uses_approval_index` 与
+      `::test_heal_prefers_recorded_result_over_approval` 钉住。
+- [x] steering：租约两阶段「先落底片、后清租约」——
+      `tests/test_resume.py::test_steer_lease_survives_take_and_clears_on_confirm`、
+      `::test_run_meta_roundtrip_restores_resume_lease`。
+      **未验证**：崩溃恰好落在「底片已存、租约未清」之间导致的重复送达窗口，
+      没有专门的注入用例；按本 ADR §7 接受「至少一次」，不静默。
+- [x] 回退：`FACTA_RUN_AUTO_RESUME=off` 下服务端行为与今天一致（孤儿轮仍是 `interrupted`）——
+      `tests/test_resume.py::test_boot_off_keeps_orphan_as_is`、
+      `::test_auto_resume_switch_and_round_commit_env`。
+- [x] 既有三门（pytest / ruff / mypy）全绿，040/115/117 的既有测试零回归——
+      CI run `49108053637` 全量测试通过；2026-12-14 本地复核四个文件
+      （`tests/test_resume.py`、`tests/test_checkpoint.py`、`tests/test_approvals.py`、
+      `tests/test_approval_flow.py`）为 88 passed，`ruff check src/ evals/ tests/` 与
+      `mypy` 均通过。
+- [ ] **未验证**：实机一轮「真模型长任务 kill 一次，重启后无人值守跑完，事件流可见
+      `run.resumed`」没有执行记录。

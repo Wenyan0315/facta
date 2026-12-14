@@ -1,6 +1,6 @@
 # ADR 125：运行时落盘结构的版本化——`schema_version`、拒绝优先与在飞对象钉版本
 
-- 状态：**草案，待评审**（2026-12-13 起草）｜日期：2026-12-13
+- 状态：**已实现（2026-12-13 合入 #239）**｜日期：2026-12-13｜实现：`64eb0f8`
 - 上游：[039](039-s8a-session-model.md)（会话文件即身份）、
   [038](038-run-checkpoint.md)/[040](040-run-checkpoint-impl.md)（底片唯一真值源、
   账本 intent/result、恢复不重放）、[115](115-m1-controllable-long-tasks.md)（Task 快照）、
@@ -13,6 +13,8 @@
   语义；`ApprovalItem` 字段一个不动（版本在档案信封上）。
 - 配套 PRD：[prd-runtime-schema-version.md](../prd-runtime-schema-version.md)（只描述
   「数据比程序新」时用户会看到的那一句）
+- 实现与 CI：commit `64eb0f8`（PR #239）；CI run `49116191646` 的
+  Ubuntu 22.04 / 3.11、Ubuntu 22.04 / 3.12、macOS / 3.12 与 vscode 四个 job 全绿。
 
 ## 背景
 
@@ -178,6 +180,9 @@ APPROVAL_VERSION = LEDGER_VERSION = SUBTASK_VERSION = 1
   （本机两条例外均为环境固有、在 `origin/main` 原始树同样失败：`test_version_single_source_of_truth`
   因共享 venv 的 editable 元数据是 2.0.0 而源码是 2.1.0；`test_e1_full_chain_fix_verify_merge`
   因独立 worktree 缺 `.venv`、`pytest` 不在白名单路径——终态以 CI 为准）；
-- [ ] 122/124 的既有测试零回归（`tests/test_resume.py`、`tests/test_checkpoint.py`、
-  `tests/test_approvals.py`、`tests/test_approval_flow.py` 本地全绿）；
-- [ ] CI 三格（Ubuntu 3.11 / 3.12、macOS 3.12）全绿。
+- [x] 122/124 的既有测试零回归（`tests/test_resume.py`、`tests/test_checkpoint.py`、
+  `tests/test_approvals.py`、`tests/test_approval_flow.py`）——2026-12-14 本地复核
+  88 passed；CI run `49116191646` 全量测试同样通过；
+- [x] CI 三格（Ubuntu 3.11 / 3.12、macOS 3.12）全绿——run `49116191646` 的
+  `test (ubuntu-22.04, py3.11)`、`test (ubuntu-22.04, py3.12)`、
+  `test (macos-latest, py3.12)` 与 `vscode` 均 success。
