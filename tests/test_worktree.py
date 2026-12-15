@@ -373,6 +373,14 @@ def test_task_sandbox_isolation_and_explicit_merge(git_repo):
     assert status == TASK_DONE
     view = client.get(f"/api/tasks/{tid}").json()
     assert view["worktree"]                        # 沙箱保留待收口
+    # 收口核验一次统计（PRD prd-workbench-phase2 §3.1）：closeout 在 status 落定后
+    # 才跑，这里等它把 changed_files 写上，不断言时序。
+    for _ in range(100):
+        if view["changed_files"]:
+            break
+        time.sleep(0.02)
+        view = client.get(f"/api/tasks/{tid}").json()
+    assert view["changed_files"] == 1
     assert not (git_repo / "feat.py").exists()     # 主树零污染
     changes = client.get(f"/api/tasks/{tid}/worktree").json()["changes"]
     assert "feat.py" in changes

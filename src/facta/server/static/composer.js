@@ -14,8 +14,10 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
   const picker = find("task-preset");
   const subject = find("task-subject");
   const criterion = find("task-acceptance");
-  const limit = find("task-limit");
-  const errorEl = find("task-error");
+  const authReadonly = find("task-auth-readonly");
+  const authWrite = find("task-auth-write");
+  const permissionRow = find("task-permission-row");
+  const permissionHint = find("task-permission-hint");  const errorEl = find("task-error");
   const workspaceWarning = find("task-workspace-warning");
   const presets = new Map(Object.entries({
     review: {
@@ -70,7 +72,7 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
     const authorization = skills.get(picker.value)?.authorization;
     const skillEntry = skills.get(picker.value);
     const isReadonly = Boolean(preset) || authorization === "readonly"
-      || (authorization === "write" && limit.checked);
+      || (authorization === "write" && authReadonly.checked);
     const isBound = Boolean(project.value && project.value !== "default");
     // ER-01 只做「明示」：不改变默认工作区行为，未绑定项目时明确写出落点。
     // 通用任务与 write 档技能都可能写 Facta 自身仓库，给醒目提示；只读任务不吓唬。
@@ -103,7 +105,24 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
     find("task-path-row").hidden = project.value !== "custom";
     find("task-branch-row").hidden = !isBound;
     subjectRow.hidden = !showSubject;
-    find("task-limit-row").hidden = Boolean(preset) || authorization !== "write";
+    // 权限档位只收严（ADR 117 / PRD prd-workbench-phase2 §3.2）：控件把技能声明
+    // 翻成两档；主 Agent 任务不给档位，只说明逐条确认。
+    const hasTier = Boolean(picker.value);
+    const writable = hasTier && !preset && authorization === "write";
+    permissionRow.hidden = !hasTier;
+    authWrite.disabled = hasTier && !writable;
+    if (hasTier && !writable) {
+      authWrite.checked = false;
+      authReadonly.checked = true;
+    }
+    let permissionText = "";
+    if (!hasTier && !preset) permissionText = "主 Agent 任务逐条确认，不设档位。";
+    else if (hasTier && !writable) permissionText = "该技能声明只读；「可写」不可选。";
+    else if (hasTier && authReadonly.checked) {
+      permissionText = "该技能最高可写；选只读只会收严，不会放宽。";
+    }
+    permissionHint.hidden = !permissionText;
+    permissionHint.textContent = permissionText;
     if (preset) {
       find("task-subject-label").textContent = preset.label;
       subject.placeholder = preset.placeholder;
@@ -140,7 +159,10 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
     if (selectedSkill === skill) return;
     presetDrafts.set(selectedSkill, { subject: subject.value, criterion: criterion.value });
     selectedSkill = skill;
-    limit.checked = false;
+    // 默认跟随技能声明：声明可写落在「可写」，声明只读落在「只读」。
+    const declared = skills.get(skill)?.authorization;
+    authWrite.checked = declared === "write";
+    authReadonly.checked = declared !== "write";
     subject.value = presetDrafts.get(skill)?.subject ?? "";
     criterion.value = presetDrafts.get(skill)?.criterion ?? presets.get(skill)?.criterion ?? "";
   }
@@ -295,7 +317,10 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
     if (source) body.source_session_id = source.sessionId;
     if (picker.value) {
       body.skill = picker.value;
-      if (preset || limit.checked) body.authorization = "readonly";
+      // 只显式传「收严」：可写就是技能声明档，不重复上报（ADR 117 只收严）。
+      if (preset || (skills.get(picker.value)?.authorization === "write" && authReadonly.checked)) {
+        body.authorization = "readonly";
+      }
     }
     if (acceptance) {
       body.acceptance = [{
@@ -358,7 +383,8 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
     setError();
     render();
   });
-  limit.addEventListener("change", render);
+  authReadonly.addEventListener("change", render);
+  authWrite.addEventListener("change", render);
   chatButton.addEventListener("click", () => { open("chat"); input.focus(); });
   taskButton.addEventListener("click", () => { open("task"); input.focus(); });
   convert.addEventListener("click", () => convertFromChat());

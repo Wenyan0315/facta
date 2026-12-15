@@ -67,6 +67,14 @@
             </select>
           </label>
         </div>
+        <!-- 权限档位（PRD prd-workbench-phase2 §3.2）：只把后端规则可视化——
+             技能声明 write 时可选只读收严；声明 readonly 时不可放宽到可写。 -->
+        <div id="task-permission-row" class="task-permission" hidden>
+          <span class="task-permission__label">权限</span>
+          <label class="task-permission__option"><input id="task-auth-readonly" type="radio" name="task-authorization" value="readonly"> 只读</label>
+          <label class="task-permission__option"><input id="task-auth-write" type="radio" name="task-authorization" value="write"> 可写（逐条确认）</label>
+        </div>
+        <p id="task-permission-hint" class="composer-secondary" data-testid="task-permission-hint" hidden></p>
         <label id="task-path-row" for="task-path" hidden>仓库路径
           <input id="task-path" type="text" autocomplete="off" placeholder="/path/to/repository">
         </label>
@@ -82,10 +90,6 @@
           <div class="task-field-grid">
             <label id="task-branch-row" for="task-branch" hidden>目标分支
               <input id="task-branch" type="text" autocomplete="off" placeholder="默认使用仓库当前分支">
-            </label>
-            <label id="task-limit-row" class="task-checkbox" hidden>
-              <input id="task-limit" type="checkbox">
-              将此技能限制为只读
             </label>
           </div>
           <a class="composer-secondary" href="/projects">管理项目</a>

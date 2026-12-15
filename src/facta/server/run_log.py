@@ -75,6 +75,9 @@ class RunLog:
             "preview": run.preview,
             "reply_text": run.reply_text,
             "created_at": run.created_at,
+            # 首屏进度行的最近动作（PRD prd-workbench-phase2 §3.1）：纯展示，
+            # 随常规元快照顺带写，不额外加盘；旧文件缺字段由读侧兜底。
+            "last_action": getattr(run, "last_action", {}),
             "mode": getattr(run, "mode", "chat"),
             "repo_root": getattr(run, "repo_root", ""),
             "steer_pending": getattr(run, "steer_lease", ""),

@@ -23,6 +23,18 @@ const EXEC_ZH = {
 };
 const MERGE_ZH = { none: "未合入", merged: "已合入", conflicted: "冲突", discarded: "已丢弃" };
 const MERGE_CLS = { none: "pending", merged: "done", conflicted: "blocked", discarded: "cancelled" };
+// 首屏进度行只在「还没轮到人动手」的状态出现（PRD prd-workbench-phase2 §3.1）。
+const LIVE_STATUS = ["queued", "running", "waiting-approval", "waiting-steer"];
+
+function relativeTime(at) {
+  if (!at) return "";
+  const seconds = Math.max(0, Math.round(Date.now() / 1000 - at));
+  if (seconds < 60) return "刚刚";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.round(minutes / 60);
+  return hours < 24 ? `${hours} 小时前` : `${Math.round(hours / 24)} 天前`;
+}
 
 function money(total) {
   const cost = total?.llm_cost;
@@ -49,6 +61,8 @@ function tokens(total) {
 }
 
 const shortSha = (sha) => (sha ? String(sha).slice(0, 10) : "");
+// 首屏变更摘要按 PRD prd-workbench-phase2 §5 用 sha8（详情页仍用 10 位）。
+const shortCommit = (sha) => (sha ? String(sha).slice(0, 8) : "");
 const baseName = (path) => {
   if (!path) return "Facta 当前项目";
   const parts = String(path).replace(/\/$/, "").split("/");
@@ -135,6 +149,24 @@ export default function TaskCard({
   const mergeLabel = mergeStatus === "merged"
     ? `已合入${task.merge_commit ? ` ${shortSha(task.merge_commit)}` : ""}`
     : MERGE_ZH[mergeStatus] || mergeStatus;
+  // 工作台化二期（PRD prd-workbench-phase2 §3.1）：首屏两行只拼既有真值——
+  // 状态词 + 分工计数 + 最新 Run 的 last_action；不订阅 Run 事件流、不拉 diff。
+  const subtasks = subtaskSummary?.total ? subtaskSummary : null;
+  const lastAction = myRuns.reduce(
+    (latest, run) => (run.last_action?.at > (latest?.at || 0) ? run.last_action : latest), null);
+  const progressLabel = task.status === "queued"
+    ? "排队中 · 等待执行资源"
+    : [STATUS_ZH[task.status] || task.status,
+      subtasks ? `分工 ${subtasks.completed}/${subtasks.total}` : ""].filter(Boolean).join(" · ");
+  const showProgress = !detail && LIVE_STATUS.includes(task.status)
+    && (task.status === "queued" || subtasks || lastAction?.tool);
+  const changeSummary = mergeStatus === "merged"
+    ? `已合入${task.merge_commit ? ` ${shortCommit(task.merge_commit)}` : ""}`
+    : mergeStatus === "discarded" ? "已丢弃"
+      : mergeStatus === "conflicted" ? "冲突"
+        : `改动待收口${task.changed_files ? ` · ${task.changed_files} 个文件` : ""}`;
+  // 合入/丢弃后沙箱已清理，但「改了什么」的结论仍要留在首屏（成功路径第 3 步）。
+  const showChangeSummary = !detail && (Boolean(task.worktree) || mergeStatus !== "none");
   const cleanupFailed = /清理失败/.test(`${task.disposition?.status ?? ""}${task.disposition?.detail ?? ""}`);
   const canSettle = !["queued", "running", "waiting-approval"].includes(task.status) && !cancelling;
   const hasMergeState = mergeStatus !== "none" || cleanupFailed || (task.worktree && canSettle);
@@ -238,12 +270,31 @@ export default function TaskCard({
             {canSettle ? "改动待收口" : "隔离工作区"}
           </span>
         ) : null}
-        {subtaskSummary?.total ? (
-          <span class="task-context__subtasks">
-            {detail ? `${subtaskSummary.total} 项分工` : `${subtaskSummary.completed}/${subtaskSummary.total} 项分工`}
-          </span>
+        {/* 列表的分工计数挪进进度行（不重复说两遍）；详情仍在这里报总量。 */}
+        {detail && subtaskSummary?.total ? (
+          <span class="task-context__subtasks">{subtaskSummary.total} 项分工</span>
         ) : null}
       </div>
+
+      {/* 首屏进度与变更（PRD prd-workbench-phase2 §3.1）：列表卡最多两行，
+          只读事实；没有真值的那一行不渲染，不写 0/0 也不猜文件数。 */}
+      {!detail && (showProgress || showChangeSummary) ? (
+        <div class="task-live">
+          {showProgress ? (
+            <p class="task-live__progress" data-testid="task-progress">
+              <span>{progressLabel}</span>
+              {lastAction?.tool ? (
+                <span class="task-live__action" data-testid="task-last-action">
+                  进度：{lastAction.tool} · {relativeTime(lastAction.at)}
+                </span>
+              ) : null}
+            </p>
+          ) : null}
+          {showChangeSummary ? (
+            <p class="task-live__change" data-testid="task-change-summary">{changeSummary}</p>
+          ) : null}
+        </div>
+      ) : null}
 
       {detail ? (
         <p class="task-permission" data-testid="task-permission-note">

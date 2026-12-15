@@ -724,6 +724,10 @@ body {
 .tc-scope { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 12px; margin-top: 8px; color: #667085; font-size: 13px; }
 .tc-new-task { min-height: 44px; padding: 10px 16px; border-radius: 8px; white-space: nowrap; }
 .tc-new-task > span { margin-right: 5px; font-size: 17px; font-weight: 400; }
+/* 快速问答入口（PRD prd-workbench-phase2 §3.3）：次级文字入口，不与主行动争位。 */
+.tc-hero__side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.tc-quick-chat { color: #667085; font-size: 12px; white-space: nowrap; }
+.tc-quick-chat:hover { color: #245dcc; text-decoration: underline; }
 .task-center .tp-btn { min-height: 40px; padding: 8px 13px; border-radius: 7px; font-weight: 550; }
 .task-center a.tp-btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
 .task-center .tp-btn-primary { background: #245dcc; border-color: #245dcc; }
@@ -838,6 +842,13 @@ body {
 .task-context > i { width: 2px; height: 2px; background: #c4cbd4; border-radius: 50%; }
 .task-context__sandbox { margin-left: auto; padding: 2px 7px; color: #027a48; background: #ecfdf3; border-radius: 999px; }
 .task-context__subtasks { color: #475467; }
+/* 首屏进度与变更（PRD prd-workbench-phase2 §3.1）：两行只读事实，左事实右时间。 */
+.task-live { display: grid; gap: 3px; margin: 8px 0 0; font-size: 12px; line-height: 1.55; }
+.task-live p { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 14px; margin: 0; }
+.task-live__progress { color: #175cd3; }
+.task-live__progress > span:first-child { font-weight: 550; }
+.task-live__action { color: #667085; font-size: 11px; }
+.task-live__change { color: #475467; }
 /* 详情首屏的权限后果说明（P0-05 第二批）：一行，只读时补「去发起可写任务」出口。 */
 .task-permission { margin: 6px 0 0; color: #667085; font-size: 11px; line-height: 1.6; }
 .task-permission a { margin-left: 6px; color: #245dcc; }
@@ -1064,6 +1075,7 @@ body {
 
 @media (max-width: 380px) {
   .tc-hero { align-items: flex-start; flex-direction: column; }
+  .tc-hero__side { width: 100%; align-items: stretch; }
   .tc-new-task { align-self: stretch; }
 }
 

@@ -375,10 +375,14 @@ export default function App() {
             </div>
           ) : null}
         </div>
-        <a class="tp-btn tp-btn-primary tc-new-task" href={projectError ? "/compose" : composeHref}>
-          <span aria-hidden="true">＋</span>
-          委派任务
-        </a>
+        <div class="tc-hero__side">
+          {/* PRD prd-workbench-phase2 §3.3：对话降级为「快速问答」，只在任务页头留次级入口。 */}
+          <a class="tc-quick-chat" data-testid="quick-chat-entry" href="/chat">快速问答（不创建任务）</a>
+          <a class="tp-btn tp-btn-primary tc-new-task" href={projectError ? "/compose" : composeHref}>
+            <span aria-hidden="true">＋</span>
+            委派任务
+          </a>
+        </div>
       </header>
 
       <section class="tc-overview" aria-label="任务状态总览">

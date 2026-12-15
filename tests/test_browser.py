@@ -1378,6 +1378,140 @@ def test_task_list_shows_only_status_and_context(task_server, browser):
     page.close()
 
 
+@pytest.mark.parametrize("task_server", ["progress"], indirect=True)
+def test_task_list_progress_row_uses_live_facts_only(task_server, browser):
+    """PRD prd-workbench-phase2 §3.1：进度行只拼状态词、分工计数与最近动作。
+
+    SSE 那一段用取消一个挂起任务验证：进度行由推送的事件驱动，不靠刷新。
+    """
+    base, _repo = task_server
+    run_id = uuid.uuid4().hex
+    running = _seed_task(task_server.root, "正在跑的分工任务", status="running",
+                         authorization="write", run_ids=[run_id])
+    _seed_subtask(task_server.root, running, 1, "completed")
+    _seed_subtask(task_server.root, running, 2, "running")
+    _seed_run(task_server.root, run_id, running, "跑着呢",
+              status="running", last_action={"tool": "run_command", "at": time.time() - 120})
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    card = page.locator(f'[data-testid="task-card"][data-task-id="{running}"]')
+    card.wait_for()
+    progress = card.get_by_test_id("task-progress")
+    assert "执行中 · 分工 1/2" in progress.inner_text()
+    assert "进度：run_command · 2 分钟前" in card.get_by_test_id("task-last-action").inner_text()
+
+    # 挂起任务：进度行随推送更新——取消后卡片落终态，进度行不再出现。
+    hanging = _seed_task(task_server.root, "等补充的分工任务", status="waiting-steer",
+                         authorization="write")
+    _seed_subtask(task_server.root, hanging, 1, "completed")
+    _seed_subtask(task_server.root, hanging, 2, "queued")
+    page.reload()
+    hanging_card = page.locator(f'[data-testid="task-card"][data-task-id="{hanging}"]')
+    hanging_card.wait_for()
+    assert "待补充 · 分工 1/2" in hanging_card.get_by_test_id("task-progress").inner_text()
+
+    page.request.post(f"{base}/api/tasks/{hanging}/cancel")
+    page.wait_for_selector(
+        f'[data-testid="task-card"][data-task-id="{hanging}"][data-status="cancelled"]')
+    assert hanging_card.get_by_test_id("task-progress").count() == 0
+    # 窄屏不因新增两行产生横向滚动（PRD §8 桌面 + 390px 两档走查）
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["changes"], indirect=True)
+def test_task_list_change_summary_follows_recorded_truth(task_server, browser):
+    """PRD §3.1：待收口说状态词；有收口统计才带文件数；已合入照实写提交。"""
+    base, _repo = task_server
+    counted = _seed_task(task_server.root, "改完待收口", authorization="write",
+                         worktree="/tmp/facta-wt-a", changed_files=3)
+    uncounted = _seed_task(task_server.root, "改完待收口（无记录）", authorization="write",
+                           worktree="/tmp/facta-wt-b")
+    merged = _seed_task(task_server.root, "改动已合入", authorization="write",
+                        merge_status="merged", merge_commit="a1b2c3d4e5f60718")
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+
+    def summary(task_id):
+        return page.locator(
+            f'[data-testid="task-card"][data-task-id="{task_id}"] [data-testid="task-change-summary"]')
+
+    summary(counted).wait_for()
+    assert summary(counted).inner_text() == "改动待收口 · 3 个文件"
+    assert summary(uncounted).inner_text() == "改动待收口"
+    assert summary(merged).inner_text() == "已合入 a1b2c3d4"
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["perm"], indirect=True)
+def test_composer_permission_tiers_follow_skill_declaration(task_server, browser):
+    """PRD §3.2 / ADR 117：两档默认跟随技能声明；可写技能选只读随请求上报（只收严）。"""
+    base, repo = task_server
+    page = browser.new_page()
+    page.goto(f"{base}/compose")
+    page.wait_for_selector("#composer.is-task")
+    # 主 Agent（未选技能）：不设档位，只说明逐条确认。
+    assert page.locator("#task-permission-row").is_hidden()
+    assert "主 Agent 任务逐条确认，不设档位。" in page.get_by_test_id(
+        "task-permission-hint").inner_text()
+
+    page.locator("#task-preset").select_option("demo")
+    page.locator("#task-permission-row").wait_for()
+    assert page.locator("#task-auth-write").is_checked()   # 默认跟随技能声明（write）
+    assert page.get_by_test_id("task-permission-hint").is_hidden()
+
+    page.locator("#task-auth-readonly").check()
+    assert "该技能最高可写；选只读只会收严，不会放宽。" in page.get_by_test_id(
+        "task-permission-hint").inner_text()
+
+    page.locator("#task-project").select_option("custom")
+    page.fill("#task-path", str(repo))
+    page.locator("#input").fill("写一个 hello.txt")
+    page.locator("#send").click()
+    page.wait_for_url("**/tasks?task=*")
+    task_id = parse_qs(urlsplit(page.url).query)["task"][0]
+    task = page.request.get(f"{base}/api/tasks/{task_id}").json()
+    assert task["authorization"] == "readonly"
+    permission = page.get_by_test_id("task-context-permission")
+    permission.wait_for()
+    assert "权限：只读" in permission.inner_text()
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_composer_readonly_skill_cannot_widen(task_server, browser):
+    """ADR 117：声明只读的技能不能选「可写」；前端禁用只是规则可视化。"""
+    base, _repo = task_server
+    page = browser.new_page()
+    page.goto(f"{base}/compose")
+    page.wait_for_selector("#composer.is-task")
+    page.locator("#task-preset").select_option("review")
+    page.locator("#task-permission-row").wait_for()
+    assert page.locator("#task-auth-readonly").is_checked()
+    assert page.locator("#task-auth-write").is_disabled()
+    assert "该技能声明只读；「可写」不可选。" in page.get_by_test_id(
+        "task-permission-hint").inner_text()
+    page.close()
+
+
+def test_navigation_drops_chat_and_tasks_page_keeps_quick_chat(task_server, browser):
+    """PRD §3.3：一级导航不再有「对话」；/chat 由任务页头的「快速问答」进入。"""
+    base, _repo = task_server
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    nav = page.locator("facta-navigation .facta-nav__links")
+    nav.wait_for()
+    assert nav.locator('a[href="/chat"]').count() == 0
+    entry = page.get_by_test_id("quick-chat-entry")
+    assert entry.inner_text() == "快速问答（不创建任务）"
+    entry.click()
+    page.wait_for_url("**/chat")
+    page.close()
+
+
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
 def test_task_detail_normal_states_live_in_delivery_panels(task_server, browser):
     """P0-06：检查与验收的事实由交付面板承担；390px 下无横向滚动。"""

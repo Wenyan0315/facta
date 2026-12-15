@@ -1420,6 +1420,7 @@ def test_runs_response_fields_snapshot():
     ADR 122 加法两键：resumed_from（由哪次恢复而来）与 resume
     （{attempt, reason}）——刷新页面后据此复原系统说明，不依赖事件重放。
     PRD prd-task-detail-workbench 加法一键：created_at（进度流水按真实时间排序）。
+    PRD prd-workbench-phase2 加法一键：last_action（首屏进度行的最近动作）。
     """
     client = _make_client()
     _, done = _make_done_task(client)
@@ -1427,9 +1428,10 @@ def test_runs_response_fields_snapshot():
     assert rows
     for row in rows:
         assert set(row) == {"run_id", "session_id", "status", "title", "preview",
-                            "created_at", "resumed_from", "resume"}
+                            "created_at", "resumed_from", "resume", "last_action"}
         assert row["resumed_from"] == ""
         assert set(row["resume"]) == {"attempt", "reason"}
+        assert row["last_action"] == {}   # 无工具调用的 Run 不记最近动作
 
 
 # ---------- app.py 覆盖率边界：路由错误分支 / SSE 接线 / 长任务阻塞 ----------

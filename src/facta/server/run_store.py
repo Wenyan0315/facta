@@ -96,6 +96,9 @@ class Run:
     reply_text: str = ""   # ADR 081：完整最终回复（headless 同步端点原料）
     events: list[RunEvent] = field(default_factory=list)
     created_at: float = 0.0   # M5：落盘元快照的排序键（跨重启保「新的在前」）
+    # 首屏进度行的「最近动作」（PRD prd-workbench-phase2 §3.1）：tool.started 时
+    # 更新内存，随常规元快照顺带落盘；纯展示字段，不参与状态机。
+    last_action: dict = field(default_factory=dict)   # {"tool": str, "at": float}
     cancel_requested: bool = False
     confirm_pending: bool = False   # S4b：是否正挂着一个待裁决的 L2 确认（confirm 端点判据）
     # ---- ADR 115（M1）：Task 归属 + steering 信箱 + per-Run 账单切片 ----
@@ -505,6 +508,9 @@ class RunStore:
             events=events,
             created_at=float(meta.get("created_at", 0.0)),
         )
+        # 旧元快照没有 last_action：缺省 {}，前端据此不渲染最近动作，不猜。
+        raw_action = meta.get("last_action")
+        run.last_action = raw_action if isinstance(raw_action, dict) else {}
         run.task_id = str(meta.get("task_id", ""))
         # ADR 125：盘上版本随对象走（读侧已在 RunLog 校验；这里只复原钉住的版本）
         version = meta.get(schema.FIELD)

@@ -23,6 +23,12 @@
 #task-advanced[open] { display: grid; gap: 7px; }
 #task-advanced .task-field-grid { margin-bottom: 4px; }
 .task-fields .task-checkbox { display: flex; gap: 5px; align-items: center; }
+/* 权限档位（PRD prd-workbench-phase2 §3.2）：一行两档，禁用即「不可放宽」。 */
+.task-fields .task-permission { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 13px; font-weight: 500; }
+.task-permission__label { color: #596271; }
+.task-permission__option { display: inline-flex; align-items: center; gap: 5px; }
+.task-permission__option input { margin: 0; }
+.task-permission__option:has(input:disabled) { color: #98a2b3; }
 .composer-source { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; overflow-wrap: anywhere; }
 .composer-source details { flex: 0 0 100%; }
 #task-material-text { margin-top: 4px; max-height: 6rem; overflow-y: auto; white-space: pre-wrap; }

@@ -137,6 +137,9 @@ class Task:
     verifications: list[dict] = field(default_factory=list)  # [{name, result, time, candidate}]，result ∈ passed/failed/not_run
     merge_status: str = "none"     # none/merged/conflicted/discarded
     merge_commit: str = ""
+    # 首屏变更摘要的文件数（PRD prd-workbench-phase2 §3.1）：收口核验那一次 git
+    # 统计后落账；0 = 无记录，前端只显示状态词、不带数字（不猜）。
+    changed_files: int = 0
     disposition: dict | None = None  # {id, action, candidate, status, detail, at}，幂等依据
     # ---- R2/R3 验收契约（p1-spec-acceptance-verifier）----
     acceptance: dict | None = None   # {"version": 1, "items": [...]}；None=无契约（兼容）
@@ -232,6 +235,7 @@ def to_dict(task: Task) -> dict:
         "verifications": task.verifications,
         "merge_status": task.merge_status,
         "merge_commit": task.merge_commit,
+        "changed_files": task.changed_files,
         "disposition": task.disposition,
         # R2/R3：验收面（契约 + 判定结果 + 风险档 + 结果责任标注）。
         # 无契约任务保持空串（未设置验收），不补报 legacy_unverified：

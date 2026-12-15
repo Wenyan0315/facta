@@ -353,6 +353,8 @@ def test_to_dict_shape(tmp_path):
         # P0 工作区绑定 + 产物收口（S1-1/S1-3 契约新增，空=无绑定存量任务）
         "target_branch", "baseline", "worktree_branch", "candidate",
         "verifications", "merge_status", "merge_commit", "disposition",
+        # PRD prd-workbench-phase2 §3.1：收口核验时统计的文件数（0=无记录）
+        "changed_files",
         "budget",   # Spec 4 2.3：任务预算上限（None=不限），有意的契约新增
         # R2/R3 验收面（p1-spec-acceptance-verifier：契约/判定结果/风险档/结果责任）
         "acceptance", "acceptance_results", "risk_level", "outcome_evidence",

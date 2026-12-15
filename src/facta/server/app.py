@@ -1274,6 +1274,10 @@ def _run_worker(
             approval_id = flow.track(type_, data)   # P1 2.5：结果只回填该 ID 的审批项
             _verify_track(type_, data, approval_id)  # S2-4：验证登记先于外发（同一执行点同一快照）
             writer.on_event(type_, data)        # 先落盘再外发：客户端看见的事实必然已在盘上
+            if type_ == "tool_started":
+                # 首屏进度行只读展示（PRD prd-workbench-phase2 §3.1）：只记工具名
+                # 与时间，不记参数与返回；下一次元快照落盘顺带持久化。
+                run.last_action = {"tool": str(data.get("name") or ""), "at": time.time()}
             if type_ == "steer.applied":
                 # ADR 122 §7：纠偏已随底片落盘 → 清租约（此前崩溃会重送一次，允许）
                 run.confirm_steer()
@@ -1862,6 +1866,29 @@ def _ensure_task_worktree(tasks: TaskStore, task: Task) -> tuple[Path | None, bo
     return wt_dir, True
 
 
+def _changed_file_count(task: Task, wt: Path) -> int:
+    """收口核验时一次 git 统计：已提交段 + 工作区改动去重后的文件数。
+
+    只给首屏变更摘要用（PRD prd-workbench-phase2 §3.1）：不逐卡拉 worktree diff，
+    在这里统计一次随任务落账；统计失败返回 0（无记录），前端只显示状态词。
+    `core.quotepath=off` 让非 ASCII 路径按原样输出，避免同一文件两种写法重复计数。
+    """
+    base = ["-c", "core.quotepath=off"]
+    paths: set[str] = set()
+    if task.baseline:
+        code, out = _git([*base, "diff", "--name-only", f"{task.baseline}...HEAD"], wt)
+        if code == 0:
+            paths.update(line.strip() for line in out.splitlines() if line.strip())
+    # 工作区改动 = 已暂存 + 未暂存（相对 HEAD 的一份清单，天然去重）
+    code, out = _git([*base, "diff", "--name-only", "HEAD"], wt)
+    if code == 0:
+        paths.update(line.strip() for line in out.splitlines() if line.strip())
+    code, out = _git([*base, "ls-files", "--others", "--exclude-standard"], wt)
+    if code == 0:
+        paths.update(line.strip() for line in out.splitlines() if line.strip())
+    return len(paths)
+
+
 def _task_sandbox_closeout(tasks: TaskStore, task: Task, wt: Path | None) -> None:
     """线五①：worker 退出时的沙箱收口（P0 四段判定，S2-1 收口侧）。
 
@@ -1883,6 +1910,10 @@ def _task_sandbox_closeout(tasks: TaskStore, task: Task, wt: Path | None) -> Non
         return
     changes = worktree_changes(wt, task.baseline, task.target_branch)
     if changes.any():
+        # 收口核验那一次做 git 统计、随任务落账（PRD prd-workbench-phase2 §3.1）：
+        # 「有改动 → 保留待收口」这条分支正是首屏「改动待收口 · N 个文件」的真值点。
+        task.changed_files = _changed_file_count(task, wt)
+        tasks.save(task)
         return
     if binding is not None:
         discard_worktree(wt, repo_root=binding.repo_root, branch=task.worktree_branch or None)
@@ -2581,6 +2612,8 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
                 "status": run.status,
                 "title": run.title,
                 "preview": run.preview,
+                # 与 /api/runs 同形：前端按 run_id 整条替换，字段缺了会被写空
+                "last_action": run.last_action,
             })
         elif ev.type in ("confirm.request", "confirm.resolved") and run.task_id:
             task = task_store.get(run.task_id)
@@ -3222,6 +3255,8 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
                 # 详情页进度流水按真实时间排序（PRD prd-task-detail-workbench §2）：
                 # 时间戳是 Run 自身的创建事实，只读暴露，不改排序与状态语义
                 "created_at": r.created_at,
+                # 首屏进度行的最近动作（PRD prd-workbench-phase2 §3.1）
+                "last_action": r.last_action,
                 # ADR 122：恢复关系与放弃原因（刷新页面后据此复原系统说明，
                 # 不依赖事件重放）
                 "resumed_from": r.resumed_from,
@@ -3556,6 +3591,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
                         "title": r.title,
                         "preview": r.preview,
                         "created_at": r.created_at,
+                        "last_action": r.last_action,
                     }
                     for r in store.list_runs()
                 ],

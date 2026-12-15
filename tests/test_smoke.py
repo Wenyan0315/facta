@@ -158,6 +158,26 @@ def test_smoke_event_contract_through_sse():
 # ---------- 2. plan 生命周期：plan.* 事件通过 SSE 端到端 ----------
 
 
+def test_run_last_action_tracks_last_tool_started():
+    """首屏进度行的「最近动作」（PRD prd-workbench-phase2 §3.1）：只记工具名与时间。"""
+    main_llm = ScriptedLLM([
+        Message(role="assistant", content="", tool_calls=[
+            _call("search_notes", {"query": "Facta"}),
+        ]),
+        Message(role="assistant", content="查完了"),
+    ])
+    ctx = _make_ctx(main_llm, with_spawn=True)
+    client = TestClient(create_app(ctx))
+
+    run_id = client.post("/api/runs", json={"text": "查一下"}).json()["run_id"]
+    _read_events(client, run_id)
+
+    run = next(r for r in client.get("/api/runs").json() if r["run_id"] == run_id)
+    assert run["last_action"]["tool"] == "search_notes"
+    assert run["last_action"]["at"] > 0
+    assert set(run["last_action"]) == {"tool", "at"}   # 不记参数与返回
+
+
 def test_smoke_plan_lifecycle_through_sse():
     """make_plan → update_plan_step → finish_plan 的 plan.* 事件经 SSE 流出。
 

@@ -1,9 +1,10 @@
 // The legacy chat shell and Preact pages share ordinary same-origin links.
 // ADR 121：Coding 入口是默认场景（第一条），对话壳平移到 /chat，其余入口不动。
+// 工作台化二期（PRD prd-workbench-phase2 §3.3）：「对话」不再占一级入口，
+// /chat 保留为「快速问答」，入口在任务页头。
 const mainLinks = [
   ["code", "/", "代码交付"],
   ["tasks", "/tasks", "任务"],
-  ["chat", "/chat", "对话"],
   ["projects", "/projects", "项目"],
 ];
 
