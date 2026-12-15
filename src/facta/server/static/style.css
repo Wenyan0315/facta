@@ -1123,3 +1123,21 @@ body {
   .tc-hero { align-items: flex-start; flex-direction: column; }
   .tc-new-task { align-self: stretch; }
 }
+
+/* /compose 独立委派页形态（PRD web-ia-cleanup / UED §5）：隐藏对话专属区，
+   只留导航与委派表单；环境徽章保留在侧栏（产品评审 P0：全页面持续可见）。 */
+body.compose-only #new-session,
+body.compose-only #session-list,
+body.compose-only #todo-panel,
+body.compose-only .composer-modes,
+body.compose-only #convert-task {
+  display: none;
+}
+
+/* 委派页顶部「返回」：有来源回来源页，无来源回任务面板（目标由 app.js 决定）。
+   :not([hidden]) 不能省——否则 display 会压过 [hidden]，对话页也冒出返回链接。 */
+#compose-back:not([hidden]) {
+  display: inline-block;
+  margin: 10px 12px 0;
+  font-size: 13px;
+}

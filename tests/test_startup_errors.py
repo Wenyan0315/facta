@@ -16,14 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def _run(args: list[str], cwd: Path, **overrides: str) -> subprocess.CompletedProcess[str]:
     env = {**os.environ}
-    for key in (
-        "DEEPSEEK_API_KEY",
-        "OPENAI_API_KEY",
-        "SILICONFLOW_API_KEY",
-        "FACTA_PROVIDER",
-        "AGENT_PROVIDER",
-        "FACTA_SERVER_PORT",
-    ):
+    for key in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "SILICONFLOW_API_KEY"):
+        # 置空而非删除：assemble.load_dotenv() 从源码向上找到仓库 .env（override=False），
+        # 删除会「复活」真 key；已存在的空值不被覆盖，而 key 检查按真值判缺。
+        env[key] = ""
+    for key in ("FACTA_PROVIDER", "AGENT_PROVIDER", "FACTA_SERVER_PORT"):
         env.pop(key, None)
     env["PYTHONPATH"] = str(ROOT / "src")
     env.update(overrides)

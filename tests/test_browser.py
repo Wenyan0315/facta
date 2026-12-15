@@ -2861,6 +2861,19 @@ def test_demo_first_task_reaches_done(demo_server, browser):
     page.close()
 
 
+def test_compose_page_hides_chat_shell_and_shows_back(server, browser):
+    """独立委派页形态（PRD web-ia-cleanup / UED 走查表）：委派模式、隐藏会话区、顶部返回。"""
+    page = browser.new_page()
+    page.goto(f"{server}/compose")
+    page.wait_for_selector("#composer.is-task")
+    assert page.locator("#compose-back").is_visible()
+    assert page.locator("#session-list").is_hidden()
+    assert page.locator("#todo-panel").is_hidden()
+    assert page.locator(".composer-modes").is_hidden()
+    # 无来源：返回目标是任务面板（有来源回来源页由浏览器 referrer 决定）
+    assert page.locator("#compose-back").get_attribute("href") == "/tasks"
+
+
 @pytest.mark.parametrize("task_server", ["installed"], indirect=True)
 def test_skills_page_zip_preview_install_and_create_task(task_server, browser):
     """Spec C/D 浏览器闭环：ZIP → 预览 → 安装启用 → 用技能发起只读到 references。"""
@@ -2887,7 +2900,7 @@ def test_skills_page_zip_preview_install_and_create_task(task_server, browser):
 
     with page.expect_navigation():
         installed_row.first.locator('[data-action="create-task"]').click()
-    assert "compose=task" in page.url and "preset=sk_" in page.url
+    assert "/compose" in page.url and "preset=sk_" in page.url
     page.wait_for_function("document.getElementById('task-preset').value.startsWith('sk_')")
     assert "第三方技能" in page.locator("#task-scope").inner_text()
 

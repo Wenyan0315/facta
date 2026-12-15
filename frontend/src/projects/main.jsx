@@ -67,7 +67,7 @@ function Projects() {
     <div class="project-workbench">
       <header>
         <h1>项目</h1>
-        <p>登记常用的本地仓库作为工作区。委派时可直接选择该项目，并沿用它的项目记忆。</p>
+        <p>项目 = 本地 Git 仓库的登记名。任务在它的沙箱分支里干活，记忆按项目分开。登记后委派时可直接选择该项目，并沿用它的项目记忆。</p>
       </header>
 
       {loadError ? (

@@ -56,11 +56,10 @@ export default function App() {
   const detailId = params.get("task");
   const projectName = params.get("project") || "";
   const listHref = projectName ? "/tasks?" + new URLSearchParams({ project: projectName }) : "/tasks";
-  // ADR 121：对话壳平移到 /chat；任务页的「新任务」仍进对话页的委派表单。
-  const composeHref = "/chat?" + new URLSearchParams({
-    compose: "task",
-    ...(projectName && { project: projectName }),
-  });
+  // 独立委派页（PRD web-ia-cleanup）：委派表单有自己的地址；旧 /chat?compose=task 深链由服务端重定向。
+  const composeHref = "/compose" + (projectName
+    ? "?" + new URLSearchParams({ project: projectName })
+    : "");
   const [tasks, setTasks] = useState(null);
   const [runs, setRuns] = useState([]);
   const [summaries, setSummaries] = useState(null);
@@ -357,8 +356,11 @@ export default function App() {
     .map((name) => readonlySkills.find((skill) => skill.name === name))
     .find(Boolean) || readonlySkills[0];
   const suggestionHref = suggested
-    ? `${composeHref}&preset=${encodeURIComponent(suggested.id || suggested.name)}`
-      + (projectName ? "" : "&project=default")
+    // 用 URLSearchParams 正规拼参：composeHref 无项目时是裸 /compose，不能再按「恒有 ?」拼 &。
+    ? "/compose?" + new URLSearchParams({
+      ...(projectName ? { project: projectName } : { project: "default" }),
+      preset: suggested.id || suggested.name,
+    })
     : composeHref;
 
   return (
@@ -373,7 +375,7 @@ export default function App() {
             </div>
           ) : null}
         </div>
-        <a class="tp-btn tp-btn-primary tc-new-task" href={projectError ? "/chat?compose=task" : composeHref}>
+        <a class="tp-btn tp-btn-primary tc-new-task" href={projectError ? "/compose" : composeHref}>
           <span aria-hidden="true">＋</span>
           委派任务
         </a>

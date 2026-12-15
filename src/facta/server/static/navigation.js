@@ -4,7 +4,6 @@ const mainLinks = [
   ["code", "/", "代码交付"],
   ["tasks", "/tasks", "任务"],
   ["chat", "/chat", "对话"],
-  ["skills", "/skills", "技能"],
   ["projects", "/projects", "项目"],
 ];
 
@@ -31,10 +30,10 @@ class FactaNavigation extends HTMLElement {
     this.innerHTML = `
       <a class="facta-nav__brand" href="/"><span aria-hidden="true">F</span> Facta</a>
       <nav class="facta-nav__links" aria-label="Facta 主导航">
-        <a class="facta-nav__delegate" data-facta-delegate href="/">＋ 委派任务</a>
+        <a class="facta-nav__delegate" href="/compose">＋ 委派任务</a>
         ${mainLinks.map(link).join("")}
         ${group("知识", knowledgeLinks)}
-        ${group("设置", [["mcp", "/mcp", "工具连接"]])}
+        ${group("设置", [["skills", "/skills", "技能"], ["mcp", "/mcp", "工具连接"]])}
       </nav>
       <div class="facta-nav__mode" data-testid="mock-badge" hidden></div>`;
     this._loadModeBadge();

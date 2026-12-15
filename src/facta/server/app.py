@@ -31,7 +31,13 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -4273,16 +4279,28 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     # 不动，只把 URL 平移到 /chat；入口页创建任务复用 POST /api/tasks，不新增执行链路。
     # 演示模式例外：`facta demo` 的演示工作区不是 Git 仓库，默认仍落对话页。
     @app.get("/")
-    def code_entry_page():
+    def code_entry_page(request: Request):
+        # 旧深链 /?compose=task 平移到独立委派页（PRD web-ia-cleanup）；query 原样带走。
+        if request.query_params.get("compose") == "task":
+            return RedirectResponse(f"/compose?{request.url.query}")
         demo = os.environ.get("FACTA_DEMO") == "1"
         page = static_dir / ("index.html" if demo else "fw/code.html")
         return FileResponse(page, headers={"Cache-Control": "no-cache"})
 
     @app.get("/chat")
-    def chat_shell():
+    def chat_shell(request: Request):
+        # 旧深链 /chat?compose=task 同样平移到 /compose，外部链接与旧用例不烂。
+        if request.query_params.get("compose") == "task":
+            return RedirectResponse(f"/compose?{request.url.query}")
         return FileResponse(
             static_dir / "index.html", headers={"Cache-Control": "no-cache"}
         )
+
+    # 独立委派页（PRD web-ia-cleanup）：复用对话壳 DOM 与 composer.js，前端按 pathname
+    # 切形态（隐藏会话区、置委派模式、显示返回）。路由注册在 NoCacheStatic mount 之前。
+    @app.get("/compose")
+    def compose_page():
+        return FileResponse(static_dir / "index.html", headers={"Cache-Control": "no-cache"})
 
     # 任务视图（S2 双视图的另一半）：FW 站 v2（Preact，021 裁定）——
     # 源码 frontend/，构建产物 static/fw/（进 git）；v1 vanilla 版已删（git 史可查）

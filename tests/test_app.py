@@ -1797,6 +1797,25 @@ def test_demo_mode_keeps_chat_as_default_entry(monkeypatch):
     assert 'id="composer"' in _make_client().get("/").text
 
 
+def test_compose_page_serves_delegation_shell():
+    """独立委派页（PRD web-ia-cleanup）：/compose 复用对话壳，委派形态由前端按 pathname 切。"""
+    resp = _make_client().get("/compose")
+    assert resp.status_code == 200
+    assert 'id="composer"' in resp.text
+    assert 'id="compose-back"' in resp.text
+    assert resp.headers["cache-control"] == "no-cache"
+
+
+def test_old_compose_deep_links_redirect_to_compose_page():
+    """旧深链 /?compose=task、/chat?compose=task 307 到 /compose，query 原样带走不烂链。"""
+    client = _make_client()
+    for path in ("/", "/chat"):
+        resp = client.get(f"{path}?compose=task&preset=review", follow_redirects=False)
+        assert resp.status_code == 307
+        assert resp.headers["location"] == "/compose?compose=task&preset=review"
+    assert client.get("/chat").status_code == 200  # 不带 compose 参数不受影响
+
+
 def test_skill_sample_zip_is_a_downloadable_zip():
     """随包样例可直接下载：前端「下载样例」按钮背后就是这行。"""
     resp = _make_client().get("/api/skills/sample.zip")

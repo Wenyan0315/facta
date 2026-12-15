@@ -757,19 +757,6 @@ document.getElementById("composer").addEventListener("submit", (e) => {
   } else send();
 });
 
-document.addEventListener("click", (e) => {
-  const link = e.target.closest("a[data-facta-delegate]");
-  if (!link || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-  const url = new URL(link.href);
-  if (url.origin !== window.location.origin || url.pathname !== "/") return;
-  e.preventDefault();
-  taskComposer.open("task", {
-    project: url.searchParams.get("project") || "",
-    preset: url.searchParams.get("preset") || "",
-  });
-  inputEl.focus();
-});
-
 cancelEl.addEventListener("click", async () => {
   if (!currentRunId) return;
   cancelEl.disabled = true;          // 即时反馈：不等下一个检查点，按钮先变
@@ -861,7 +848,18 @@ window.addEventListener("focus", loadIdeContext);
 (async function init() {
   const query = new URLSearchParams(window.location.search);
   const requested = query.get("session");
-  const startsTask = query.get("compose") === "task";
+  // 独立委派页（PRD web-ia-cleanup）：/compose 与对话壳共用 DOM，按 pathname 切形态——
+  // 隐藏会话区（CSS），表单置委派模式，顶部给「返回」；旧深链由服务端 307 到此。
+  const isComposePage = window.location.pathname === "/compose";
+  const startsTask = isComposePage || query.get("compose") === "task";
+  if (isComposePage) {
+    document.body.classList.add("compose-only");
+    const back = document.getElementById("compose-back");
+    back.hidden = false;
+    const referrer = document.referrer ? new URL(document.referrer) : null;
+    back.href = referrer && referrer.origin === window.location.origin
+      && referrer.pathname !== "/compose" ? referrer.href : "/tasks";
+  }
   taskComposer.open(startsTask ? "task" : "chat", {
     project: query.get("project") || "",
     preset: query.get("preset") || "",

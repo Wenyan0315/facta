@@ -26,6 +26,7 @@
   </aside>
 
   <main id="chat">
+    <a id="compose-back" class="tc-back" href="/tasks" hidden>返回</a>
     <div id="chat-task-context" class="chat-task-context" hidden>
       <a id="back-to-task" href="/tasks">返回任务详情</a>
     </div>
@@ -53,6 +54,7 @@
         </div>
         <div class="task-field-grid">
           <label for="task-project">项目
+            <span class="composer-secondary">项目 = 本地 Git 仓库的登记名。任务在它的沙箱分支里干活，记忆按项目分开。</span>
             <select id="task-project">
               <option value="">选择执行位置</option>
               <option value="default">Facta 默认工作区（自身仓库）</option>
