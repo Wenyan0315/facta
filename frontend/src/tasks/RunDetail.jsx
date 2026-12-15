@@ -57,6 +57,7 @@ export default function RunDetail({ runId }) {
   useEffect(() => {
     // alive 竞态守卫（同 App.jsx 轮询模式）：卸载后的迟到事件不再 setState
     let alive = true;
+    let terminal = false;
     const events = [];
     const apply = () => {
       if (alive) setState({ plan: foldPlan(events), hasEvents: events.length > 0 });
@@ -88,9 +89,15 @@ export default function RunDetail({ runId }) {
       "tool.started", "tool.result", "run.completed", "run.failed", "run.cancelled",
     ];
     TYPES.forEach((t) => es.addEventListener(t, onEvent));
+    // 终态 Run 的流在重放后收口；不主动关掉，EventSource 会无休止重连
+    // （历史 Run 与已收口的 Run 都会落到这条路径）。
+    ["run.completed", "run.failed", "run.cancelled"].forEach((t) =>
+      es.addEventListener(t, () => { terminal = true; es.close(); }));
     es.onerror = () => {
-      // EventSource 自带重连；这里只负责初次连接后的兜底文案
+      // EventSource 自带重连；这里只负责初次连接后的兜底文案，并在没有可等
+      // 的事件（历史 Run 重放为空）时收手。
       if (alive && events.length === 0) setState({ connecting: false, noStream: true });
+      if (terminal || events.length === 0) es.close();
     };
 
     return () => {

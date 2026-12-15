@@ -3219,6 +3219,9 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
                 "status": r.status,
                 "title": r.title,
                 "preview": r.preview,
+                # 详情页进度流水按真实时间排序（PRD prd-task-detail-workbench §2）：
+                # 时间戳是 Run 自身的创建事实，只读暴露，不改排序与状态语义
+                "created_at": r.created_at,
                 # ADR 122：恢复关系与放弃原因（刷新页面后据此复原系统说明，
                 # 不依赖事件重放）
                 "resumed_from": r.resumed_from,
@@ -3552,6 +3555,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
                         "status": r.status,
                         "title": r.title,
                         "preview": r.preview,
+                        "created_at": r.created_at,
                     }
                     for r in store.list_runs()
                 ],

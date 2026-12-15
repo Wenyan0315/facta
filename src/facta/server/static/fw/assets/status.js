@@ -1,1 +1,1 @@
-const i=e=>e.status==="done"&&e.outcome_evidence==="verified";function n(e){return i(e)?"已验收":e.authorization==="readonly"?"执行结束（只读）":"执行结束（未验收）"}export{n as d,i};
+const i={queued:"排队中",running:"执行中","waiting-approval":"待你处理","waiting-steer":"待补充",blocked:"需要你",done:"完成",failed:"执行中断",cancelled:"已取消"},n=e=>e.status==="done"&&e.outcome_evidence==="verified";function o(e){return n(e)?"已验收":e.authorization==="readonly"?"执行结束（只读）":"执行结束（未验收）"}export{i as S,o as d,n as i};

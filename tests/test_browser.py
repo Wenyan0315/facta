@@ -1995,6 +1995,8 @@ def test_task_summary_renders_markdown_and_strips_unsafe_html(task_server, brows
 
     page = browser.new_page()
     page.goto(f"{base}/tasks?task={task_id}")
+    # PRD prd-task-detail-workbench：运行输出在「对话」页签里回看。
+    page.get_by_test_id("task-tab-log").click()
     page.locator(".task-result h2").wait_for()
     assert page.locator(".task-result h2").inner_text() == "交付摘要"
     assert "已完成" in page.locator(".task-result .task-markdown strong").inner_text()
@@ -2186,14 +2188,12 @@ def test_task_detail_coding_context_and_permission_hint(task_server, browser):
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
 def test_task_detail_primary_action_targets_section(task_server, browser):
-    """P0-05 第二批：详情首屏只有一个主行动，href 指向既有区块（不新增写路径）。"""
+    """P0-05 第二批：详情首屏只有一个主行动，指向既有区块（不新增写路径）。"""
     base, repo = task_server
     contract = {
         "items": [{"id": "AC1", "statement": "可核对", "required": True, "evidence": {"kind": "human"}}],
     }
     cases = [
-        (_seed_task(repo.parent, "待确认的主行动", status="waiting-approval"),
-         "去确认", "#task-pending"),
         (_seed_task(
             repo.parent, "待验收的主行动", status="waiting-steer", acceptance=contract,
             outcome_evidence="unverified:incomplete",
@@ -2211,6 +2211,15 @@ def test_task_detail_primary_action_targets_section(task_server, browser):
         assert primary.inner_text() == label
         assert primary.get_attribute("href") == target
         assert page.locator(".task-actions-main a.tp-btn-primary").count() == 1
+    # 待审批：审批卡在工作台「审批」页签里，主行动直接切页签（不再是页内锚点）。
+    approval_id = _seed_task(repo.parent, "待确认的主行动", status="waiting-approval")
+    page.goto(f"{base}/tasks?task={approval_id}")
+    primary = page.get_by_test_id("task-primary-action")
+    primary.wait_for()
+    assert primary.inner_text() == "去确认"
+    primary.click()
+    assert page.get_by_test_id("task-tab-approval").get_attribute("aria-selected") == "true"
+    page.wait_for_selector('[data-testid="approval-panel"]')
     page.close()
 
 
@@ -2313,7 +2322,7 @@ def test_task_change_panel_loads_segments_and_warns(task_server, browser):
     page.goto(f"{base}/tasks?task={task_id}")
     page.get_by_test_id("task-changes").wait_for()
     # 未加载前合入禁用：先看 diff 再决定，避免空候选直接 409
-    assert page.get_by_role("button", name="合并入库").is_disabled()
+    assert page.get_by_role("button", name="批准合入").is_disabled()
     page.get_by_role("button", name="查看文件变更").click()
     diff = page.get_by_test_id("task-diff")
     diff.wait_for()
@@ -2322,15 +2331,15 @@ def test_task_change_panel_loads_segments_and_warns(task_server, browser):
         assert label in text
     assert "基线为推断值" in text
     assert page.get_by_test_id("diff-file").count() == 2
-    assert page.get_by_role("button", name="合并入库").is_enabled()
+    assert page.get_by_role("button", name="批准合入").is_enabled()
     # 合入与丢弃和 diff 同处一块
     panel = page.get_by_test_id("task-changes")
-    assert panel.get_by_role("button", name="丢弃改动").count() == 1
+    assert panel.get_by_role("button", name="丢弃变更").count() == 1
     # 窄屏：diff 自身滚动，页面不横向溢出，收口按钮不被遮挡
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-    assert panel.get_by_role("button", name="丢弃改动").is_visible()
-    assert panel.get_by_role("button", name="合并入库").is_visible()
+    assert panel.get_by_role("button", name="丢弃变更").is_visible()
+    assert panel.get_by_role("button", name="批准合入").is_visible()
     page.close()
 
 
@@ -2385,11 +2394,11 @@ def test_task_change_panel_retries_failed_preview_and_stale_candidate(task_serve
     failure.get_by_role("button", name="重试").click()
     page.get_by_test_id("task-diff").wait_for()
 
-    page.get_by_role("button", name="合并入库").click()
+    page.get_by_role("button", name="批准合入").click()
     stale = page.get_by_test_id("change-stale")
     stale.wait_for()
     assert "产物已变化，请重新核验" in stale.inner_text()
-    assert page.get_by_role("button", name="合并入库").count() == 0
+    assert page.get_by_role("button", name="批准合入").count() == 0
     calls_before = calls["get"]
     stale.get_by_role("button", name="重新核验").click()
     page.get_by_test_id("task-diff").wait_for()
@@ -2399,97 +2408,204 @@ def test_task_change_panel_retries_failed_preview_and_stale_candidate(task_serve
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
-def test_collaboration_collapsed_by_default_and_expands(task_server, browser):
-    """协作区默认一行摘要且不拉明细；展开后出现分工卡（复审 §6.2）。"""
+def test_task_flow_groups_subtasks_by_batch_and_opens_output(task_server, browser):
+    """子任务降级为流水步骤：按批归组，点步骤在「对话」页签回看这张卡。"""
     base, repo = task_server
-    task_id = _seed_task(repo.parent, "协作区渐进披露")
+    task_id = _seed_task(repo.parent, "流水里的分工")
     _seed_subtask(repo.parent, task_id, 1, "completed")
     _seed_subtask(repo.parent, task_id, 2, "failed")
 
     page = browser.new_page()
     page.goto(f"{base}/tasks?task={task_id}")
-    toggle = page.locator('[data-testid="collab-toggle"]')
-    toggle.wait_for()
-    assert toggle.get_attribute("aria-expanded") == "false"
-    assert page.locator('[data-testid="subtask-card"]').count() == 0
-    summary = page.locator('[data-testid="collaboration-summary"]').inner_text()
-    assert "2 个子任务" in summary and "需要处理" in summary
+    batch = page.get_by_test_id("flow-batch")
+    batch.first.wait_for()
+    assert "第 1 批分工" in batch.first.inner_text()
+    steps = page.locator('[data-testid="flow-step"][data-kind="subtask"]')
+    assert steps.count() == 2
+    # 默认在「变更 diff」页签：输出面板在 DOM 里但不可见
+    card = page.locator('[data-testid="subtask-output"] [data-testid="subtask-card"]')
+    assert not card.is_visible()
 
-    toggle.click()
-    page.wait_for_selector('[data-testid="subtask-card"]')
-    assert toggle.get_attribute("aria-expanded") == "true"
-    assert page.locator('[data-testid="subtask-card"]').count() == 2
-    # 桌面维持现状：没有逐卡开关，异常项原因直接可见
-    assert page.locator('[data-testid="subtask-toggle"]').count() == 0
-    assert page.locator('[data-testid="subtask-error"]').count() == 1
+    steps.nth(1).click()
+    assert page.get_by_test_id("task-tab-log").get_attribute("aria-selected") == "true"
+    card.wait_for(state="visible")
+    assert card.get_attribute("data-status") == "failed"
+    assert page.locator('[data-testid="subtask-error"]').is_visible()
+    # 继续 / 重试入口跟着卡走（不再有独立的协作面板）
+    assert page.get_by_test_id("subtask-retry").is_visible()
     page.close()
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
-def test_collaboration_without_subtasks_is_single_line(task_server, browser):
-    """无子任务时协作区收敛为一行，不保留大型空面板（复审 §6.2）。"""
+def test_task_flow_without_activity_is_single_line(task_server, browser):
+    """无运行也无分工：流水只留「任务已提交」，给一句下一步说明。"""
     base, repo = task_server
-    task_id = _seed_task(repo.parent, "无分工时协作区收敛")
+    task_id = _seed_task(repo.parent, "无活动时流水收敛")
     page = browser.new_page()
     page.goto(f"{base}/tasks?task={task_id}")
-    empty = page.locator('[data-testid="subtask-empty"]')
+    empty = page.get_by_test_id("flow-empty")
     empty.wait_for()
-    assert "由主 Agent 独立处理" in empty.inner_text()
-    assert page.locator('[data-testid="collab-toggle"]').count() == 0
-    assert page.locator('[data-testid="main-agent-node"]').count() == 0
+    assert "任务开始执行后" in empty.inner_text()
+    assert page.locator('[data-testid="flow-batch"]').count() == 0
+    assert page.locator('[data-testid="flow-step"]').count() == 1
     page.close()
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
-def test_mobile_subtasks_expand_independently(task_server, browser):
-    """390px 下每个子任务卡单独展开，互不影响；无横向滚动（复审 §6.3）。"""
+def test_workbench_stacks_on_mobile_and_keeps_step_lookback(task_server, browser):
+    """390px：流水与页签面板纵向堆叠，点分工步骤仍能回看输出，无横向滚动。"""
     base, repo = task_server
-    task_id = _seed_task(repo.parent, "手机端子任务单项展开")
+    task_id = _seed_task(repo.parent, "手机端工作台")
     _seed_subtask(repo.parent, task_id, 1, "completed")
     _seed_subtask(repo.parent, task_id, 2, "completed")
 
     page = browser.new_page(viewport={"width": 390, "height": 844})
     page.goto(f"{base}/tasks?task={task_id}")
-    page.locator('[data-testid="collab-toggle"]').click()
-    page.wait_for_selector('[data-testid="subtask-card"]')
-    toggles = page.locator('[data-testid="subtask-toggle"]')
-    assert toggles.count() == 2
-    # 默认全部收起：明细不渲染，只留一行分工摘要
-    assert page.locator('[data-testid="subtask-body"]').count() == 0
-    assert toggles.nth(0).get_attribute("aria-expanded") == "false"
-    assert toggles.nth(1).get_attribute("aria-expanded") == "false"
+    steps = page.locator('[data-testid="flow-step"][data-kind="subtask"]')
+    steps.first.wait_for()
+    assert steps.count() == 2
+    flow = page.get_by_test_id("task-flow").bounding_box()
+    panel = page.locator("#task-workbench-panel").bounding_box()
+    assert panel["y"] > flow["y"]        # 单列堆叠：面板在流水下方
 
-    toggles.nth(0).click()
-    assert toggles.nth(0).get_attribute("aria-expanded") == "true"
-    assert page.locator('[data-testid="subtask-body"]').count() == 1
-    # 第一张展开不影响第二张
-    assert toggles.nth(1).get_attribute("aria-expanded") == "false"
+    steps.nth(0).click()
+    page.locator('[data-testid="subtask-output"] [data-testid="subtask-card"]').wait_for(state="visible")
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     page.close()
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
-def test_steer_panel_collapsed_until_expanded(task_server, browser):
-    """调整方向 / 补充说明默认收起为一行，真实按钮展开后才渲染输入区（复审 §6.1）。"""
+def test_task_workbench_tabs_switch_panels_without_leaving_page(task_server, browser):
+    """三页签同页切换：变更 diff（默认）/ 对话 / 审批，各有独立面板。"""
     base, repo = task_server
-    task_id = _seed_task(repo.parent, "调整方向按需展开", status="waiting-steer")
+    task_id = _seed_task(repo.parent, "工作台三页签")
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={task_id}")
+    tabs = page.locator('[role="tab"]')
+    tabs.first.wait_for()
+    assert [tabs.nth(i).inner_text() for i in range(tabs.count())] == ["变更 diff", "对话", "审批"]
+    assert page.get_by_test_id("task-tab-diff").get_attribute("aria-selected") == "true"
+    assert page.get_by_test_id("task-changes").is_visible()
+
+    page.get_by_test_id("task-tab-log").click()
+    assert page.get_by_test_id("task-tab-log").get_attribute("aria-selected") == "true"
+    assert page.locator("#task-tabpanel-log").is_visible()
+    assert not page.locator("#task-tabpanel-diff").is_visible()
+    assert page.get_by_test_id("task-output").is_visible()
+
+    page.get_by_test_id("task-tab-approval").click()
+    page.wait_for_selector('[data-testid="approval-panel"]')
+    assert page.get_by_test_id("approval-empty").is_visible()
+    assert not page.locator("#task-tabpanel-log").is_visible()
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_flow_subtask_error_is_recoverable(task_server, browser):
+    """流水四态之失败：分工读不到时报错并可重试，不遮挡其余事实。"""
+    base, repo = task_server
+    task_id = _seed_task(repo.parent, "流水分工读取失败")
+    calls = {"n": 0}
+
+    def handler(route):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            route.fulfill(status=503, content_type="application/json",
+                          body=json.dumps({"detail": "服务暂时不可用"}))
+            return
+        route.continue_()
+
+    page = browser.new_page()
+    page.route(f"**/api/tasks/{task_id}/subtasks", handler)
+    page.goto(f"{base}/tasks?task={task_id}")
+    failure = page.get_by_test_id("flow-subtask-error")
+    failure.wait_for()
+    assert "分工读取失败" in failure.inner_text() and "服务暂时不可用" in failure.inner_text()
+    # 流水本身不因分工读取失败而消失
+    assert page.get_by_test_id("flow-step").count() >= 1
+    failure.get_by_role("button", name="重试").click()
+    page.wait_for_function(
+        "() => document.querySelectorAll('[data-testid=flow-subtask-error]').length === 0")
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_steer_bar_is_always_visible(task_server, browser):
+    """底部纠偏输入常驻：不需要先展开一行标题，直接可写（PRD §2）。"""
+    base, repo = task_server
+    task_id = _seed_task(repo.parent, "底部补充说明", status="waiting-steer")
 
     page = browser.new_page()
     page.goto(f"{base}/tasks?task={task_id}")
-    toggle = page.locator('[data-testid="steer-toggle"]')
-    toggle.wait_for()
-    assert toggle.get_attribute("aria-expanded") == "false"
-    assert "补充说明" in toggle.inner_text()
-    # 收起态不渲染输入框：整块只有一行标题与说明
-    assert page.get_by_test_id("task-instruction").count() == 0
-
-    toggle.click()
-    assert toggle.get_attribute("aria-expanded") == "true"
-    page.get_by_test_id("task-instruction").wait_for()
+    bar = page.get_by_test_id("task-steer")
+    bar.wait_for()
+    assert "补充说明" in bar.inner_text()
+    field = page.get_by_test_id("task-instruction")
+    assert field.is_visible()
+    assert field.get_attribute("placeholder").startswith("补充说明后任务重新排队")
+    assert "直接继续" in bar.inner_text()
 
     # 390px 展开后仍无横向滚动（输入区与按钮纵向堆叠）。
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_running_task_accepts_append_steer_in_bottom_bar(task_server, browser):
+    """运行中追加一句话纠偏：底部输入直达活动 Run；失败留在输入框可就地重试。
+
+    Run 状态与纠偏回执在浏览器层打桩：真值端点（422/409 语义）由路由层用例
+    覆盖，这里钉的是「输入 → 活动 Run → 回执/错误」这条界面链路。
+    """
+    base, repo = task_server
+    run_id = uuid.uuid4().hex
+    task_id = _seed_task(repo.parent, "运行中追加纠偏", status="running", run_ids=[run_id])
+    _seed_run(repo.parent, run_id, task_id, "", status="running")
+    calls = {"steer": 0, "bodies": []}
+
+    def steer_handler(route):
+        calls["steer"] += 1
+        calls["bodies"].append(route.request.post_data)
+        if calls["steer"] == 1:
+            route.fulfill(status=202, content_type="application/json",
+                          body=json.dumps({"status": "queued"}))
+        else:
+            route.fulfill(status=409, content_type="application/json",
+                          body=json.dumps({"detail": "Run 已结束，无法纠偏"}))
+    page = browser.new_page()
+    page.route(f"**/api/runs/{run_id}/steer", steer_handler)
+    page.route("**/api/tasks/events", lambda route: route.abort())
+    page.route("**/api/runs", lambda route: route.fulfill(
+        status=200, content_type="application/json",
+        body=json.dumps([{
+            "run_id": run_id, "session_id": "", "status": "running",
+            "title": "运行中的 Run", "preview": "", "created_at": time.time(),
+        }], ensure_ascii=False),
+    ))
+    page.goto(f"{base}/tasks?task={task_id}")
+    field = page.get_by_test_id("task-instruction")
+    field.wait_for()
+    assert field.get_attribute("placeholder") == "追加一句话纠偏（运行中发送，下一动作前生效）"
+    field.fill("测试覆盖 auth 分支")
+    with page.expect_response(
+        lambda res: res.url.endswith(f"/api/runs/{run_id}/steer") and res.request.method == "POST"
+    ) as sent:
+        page.get_by_role("button", name="发送指令").click()
+    assert sent.value.status == 202
+    assert json.loads(calls["bodies"][0])["text"] == "测试覆盖 auth 分支"
+    note = page.get_by_test_id("task-steer-note")
+    note.wait_for()
+    assert "下一次模型调用前生效" in note.inner_text()
+    assert field.input_value() == ""
+
+    # 失败：就地报错、输入不丢（PRD §6）
+    field.fill("再试一次")
+    page.get_by_role("button", name="发送指令").click()
+    err = page.get_by_test_id("task-steer-error")
+    err.wait_for()
+    assert "Run 已结束" in err.inner_text()
+    assert field.input_value() == "再试一次"
     page.close()
 
 
@@ -2579,11 +2695,11 @@ def test_acceptance_rows_follow_server_order(task_server, browser):
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
-def test_blocked_reason_and_action_error_share_one_hint(task_server, browser):
-    """冲突/失败时只有一处红色提示（IR-20261201-16）。
+def test_blocked_reason_and_action_error_stay_in_their_own_places(task_server, browser):
+    """服务端原因与本次操作错误各归其位（IR-20261201-16 / PRD §6）。
 
-    blocked_reason（服务端、带位置）与本次操作错误不同时并列两条红字；
-    合并后仍保留服务端那条，操作错误进同一块的括号里。
+    顶部红字只陈述 blocked_reason（服务端、带位置）；本次操作的错误就地显示在
+    纠偏输入旁（PRD：失败保留输入、就地报错），不再把两件事塞进同一块红字。
     """
     base, repo = task_server
     task_id = _seed_task(
@@ -2599,17 +2715,16 @@ def test_blocked_reason_and_action_error_share_one_hint(task_server, browser):
     assert "归属冲突" in hint.inner_text()
 
     # 制造一次操作错误：该快照没有会话，点「补充说明并继续」会失败（404）
-    page.get_by_test_id("steer-toggle").click()
     page.get_by_test_id("task-instruction").fill("继续处理")
     page.get_by_role("button", name="补充说明并继续").click()
-    page.wait_for_function(
-        "() => (document.querySelector('[data-testid=task-red-hint]')?.textContent || '').includes('本次操作')"
-    )
-    assert page.locator('[data-testid="task-red-hint"]').count() == 1
-    card = page.locator(f'[data-testid="task-card"][data-task-id="{task_id}"]')
-    assert card.locator('[role="alert"]').count() == 1
+    failure = page.get_by_test_id("task-steer-error")
+    failure.wait_for()
+    assert failure.inner_text().strip()
+    # 输入不丢，可就地重试
+    assert page.get_by_test_id("task-instruction").input_value() == "继续处理"
+    # 顶部仍只有服务端那条原因，不重复「本次操作」
     text = page.get_by_test_id("task-red-hint").inner_text()
-    assert "归属冲突" in text and "本次操作" in text
+    assert "归属冲突" in text and "本次操作" not in text
     page.close()
 
 
@@ -3204,8 +3319,7 @@ def test_review_workbench_project_template_and_human_acceptance(task_server, bro
     _click_action(page, "标记未通过")
     page.wait_for_selector('[data-testid="acceptance-row"][data-status="failed"]')
     assert page.request.get(detail_path).json()["outcome_evidence"] == "unverified:failed"
-    # 调整方向面板默认收起：先展开再填说明（复审第二批 §6.1）。
-    page.get_by_test_id("steer-toggle").click()
+    # 底部纠偏输入常驻：直接填说明（PRD 一期）
     page.get_by_test_id("task-instruction").fill("请补充来源")
     previous_run_id = page.request.get(detail_path).json()["run_ids"][-1]
     with page.expect_response(lambda res: res.url.endswith(f"/{task_id}/resume") and res.request.method == "POST"):
@@ -3215,6 +3329,8 @@ def test_review_workbench_project_template_and_human_acceptance(task_server, bro
     # 断言内容不降级，只是不再把交付押在单次 SSE 事件上。
     _wait_task_run_terminal(base, task_id, previous_run_id)
     page.reload()
+    # 运行输出在「对话」页签里回看（PRD prd-task-detail-workbench）
+    page.get_by_test_id("task-tab-log").click()
     try:
         page.get_by_text("修订评审：已附 README.md:1 为依据。", exact=True).first.wait_for(timeout=15000)
     except PlaywrightTimeout:
@@ -3461,6 +3577,7 @@ def test_task_summary_links_keep_external_target_in_new_tab(task_server, browser
 
     page = browser.new_page(viewport={"width": 390, "height": 844})
     page.goto(f"{base}/tasks?task={task_id}")
+    page.get_by_test_id("task-tab-log").click()
     page.locator(".task-result .task-markdown a").first.wait_for()
 
     external = page.locator('.task-result a[href="https://example.com/doc"]')
@@ -3608,7 +3725,7 @@ def test_coding_entry_to_merge_chain(task_server, browser):
     diff = page.get_by_test_id("task-diff")
     diff.wait_for()
     assert "feat.py" in diff.inner_text()
-    page.get_by_role("button", name="合并入库").click()
+    page.get_by_role("button", name="批准合入").click()
     settled = page.get_by_test_id("change-settled")
     settled.wait_for()
 

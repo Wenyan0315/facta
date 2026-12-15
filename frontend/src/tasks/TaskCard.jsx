@@ -1,31 +1,10 @@
-import { useState } from "preact/hooks";
-import {
-  archiveTask,
-  cancelTask,
-  fetchTaskBilling,
-  restoreTask,
-  resumeTask,
-  steerRun,
-} from "./api.js";
-import ApprovalPanel from "./ApprovalPanel.jsx";
+import { useEffect, useState } from "preact/hooks";
+import { archiveTask, cancelTask, fetchTaskBilling, restoreTask } from "./api.js";
 import AcceptancePanel, { acceptanceChip, awaitingAcceptance } from "./AcceptancePanel.jsx";
-import ChangePanel from "./ChangePanel.jsx";
 import ChecksPanel from "./ChecksPanel.jsx";
-import Markdown from "./Markdown.jsx";
-import RunDetail from "./RunDetail.jsx";
-import SubtaskPanel from "./SubtaskPanel.jsx";
-import { doneStatusLabel, isVerifiedDone } from "./status.js";
+import TaskWorkbench from "./TaskWorkbench.jsx";
+import { STATUS_ZH, doneStatusLabel, isVerifiedDone } from "./status.js";
 
-const STATUS_ZH = {
-  queued: "排队中",
-  running: "执行中",
-  "waiting-approval": "待你处理",
-  "waiting-steer": "待补充",
-  blocked: "需要你",
-  done: "完成",
-  failed: "执行中断",
-  cancelled: "已取消",
-};
 const NEXT_ACTION = {
   queued: "已进入队列，等待执行资源",
   running: "Facta 正在推进任务",
@@ -81,27 +60,31 @@ export default function TaskCard({
 }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
-  const [steerText, setSteerText] = useState("");
   const [billing, setBilling] = useState(null);
-  const [openRun, setOpenRun] = useState(null);
-  // 调整方向 / 补充说明默认收起为一行（复审 §6.1）：用户主动展开才渲染输入区，
-  // 避免每次打开详情都铺一块输入面板；默认焦点仍留在当前进展上。
-  const [steerOpen, setSteerOpen] = useState(false);
+  // 工作台页签由卡片持有：首屏主行动要能把用户送到对应页签（如「去确认」→ 审批）。
+  // 待审批任务直接落在「审批」页签——用户点开就是为了处理那一下确认；页面上
+  // 等到审批挂起时也自动切过去（用户自己点过页签就不再抢）。
+  const [tab, setTab] = useState(() => (task.status === "waiting-approval" ? "approval" : "diff"));
+  const [tabPicked, setTabPicked] = useState(false);
+  useEffect(() => {
+    if (!tabPicked && task.status === "waiting-approval") setTab("approval");
+  }, [task.status, tabPicked]);
+  const pickTab = (next) => {
+    setTabPicked(true);
+    setTab(next);
+  };
 
   const taskHref = "/tasks?" + new URLSearchParams({
     task: task.task_id,
     ...(projectName && { project: projectName }),
   });
-  const lastRunId = task.run_ids?.[task.run_ids.length - 1] || null;
   const myRuns = (runs || []).filter((run) => task.run_ids?.includes(run.run_id));
-  const lastRun = myRuns.find((run) => run.run_id === lastRunId);
-  const recentResult = myRuns.find((run) => run.preview);
   const cancelling = task.cancel_requested && !TERMINAL.includes(task.status);
-  const steerable = task.status === "running" && lastRun?.status === "running" && !cancelling;
   const resumable = ["waiting-steer", "blocked"].includes(task.status) && !cancelling;
   const stopAllowed = !TERMINAL.includes(task.status) && !cancelling;
   const waitingApproval = task.status === "waiting-approval" && !cancelling;
   const needsAction = ["waiting-approval", "waiting-steer", "blocked", "failed"].includes(task.status);
+  const hasRuns = myRuns.length > 0;
 
   const act = async (fn) => {
     if (busy) return;
@@ -140,14 +123,11 @@ export default function TaskCard({
       throw error;
     }
   });
-  const sendInstruction = (event) => {
-    event.preventDefault();
-    const text = steerText.trim();
-    if (!text || (!resumable && !steerable)) return;
-    act(async () => {
-      if (resumable) await resumeTask(task.task_id, text);
-      else await steerRun(lastRunId, text);
-      setSteerText("");
+  // 页签跳转：主行动指向的区块若在非活动页签里，先把页签切过去再滚到面板。
+  const focusTab = (next) => {
+    pickTab(next);
+    requestAnimationFrame(() => {
+      document.getElementById("task-workbench-panel")?.scrollIntoView({ block: "start" });
     });
   };
 
@@ -160,7 +140,6 @@ export default function TaskCard({
   const hasMergeState = mergeStatus !== "none" || cleanupFailed || (task.worktree && canSettle);
   const acceptance = acceptanceChip(task);
   const needsAcceptance = awaitingAcceptance(task);
-  const hasRuns = myRuns.length > 0;
   // 状态网格只留「需要关注」的信号；检查与验收事实由交付主列的两个面板承担，
   // 这里不再重复一句话摘要（P0-06）。合入这类执行结果仍留一行摘要。
   const stateChips = [];
@@ -196,30 +175,30 @@ export default function TaskCard({
     : task.authorized_write
       ? "本任务的写操作已获授权，后续写入不再逐次确认；改动仍可在「文件变更」里核对、合入或丢弃。"
       : "写入前会逐个操作向你确认；产生的改动可在「文件变更」里核对、合入或丢弃。";
-  const primaryLabel = waitingApproval ? "去确认"
-    : task.status === "done" ? "查看结果"
-      : task.status === "failed" ? "查看问题"
-        : needsAcceptance ? "核对并确认"
-          : resumable ? "继续处理"
-          : task.status === "running" ? "查看进展" : "查看任务";
+  // 主行动指向既有区块：页签内的目标（审批 / 对话）用按钮切换页签，
+  // 页面常驻的区块（交付、红字原因、底部纠偏）沿用页内锚点。
+  const primary = waitingApproval ? { label: "去确认", onClick: () => focusTab("approval") }
+    : task.status === "done" ? { label: "查看结果", href: "#task-delivery" }
+      : task.status === "failed"
+        ? (redHintText(task, err) ? { label: "查看问题", href: "#task-red-hint" }
+          : hasRuns ? { label: "查看问题", onClick: () => focusTab("log") } : null)
+        : needsAcceptance ? { label: "核对并确认", href: "#task-delivery" }
+          : resumable ? { label: "继续处理", href: "#task-steer" }
+            : task.status === "running" && hasRuns
+              ? { label: "查看进展", onClick: () => focusTab("log") } : null;
   // IR-20261201-16：「调整方向」折叠成一行后，提示区与主按钮相邻，服务端的
   // blocked_reason 与本次操作错误会并排成两条红字。合并成一处：blocked_reason
   // 来自服务端、带具体位置与归属信息，优先保留；操作错误只在它缺席时补位，
   // 两者内容不同才附在同一块的括号里，同一事实不重复说两遍。
-  const redHint = (() => {
-    const blocked = (task.blocked_reason || "").trim();
-    const failure = (err || "").trim();
-    if (!blocked) return failure;
-    if (!failure || blocked.includes(failure) || failure.includes(blocked)) return blocked;
-    return `${blocked}（本次操作：${failure}）`;
-  })();
-  // 唯一主行动只做页内跳转，落到既有区块；对应区块不存在时不渲染空链接。
-  const primaryHref = waitingApproval ? "#task-pending"
-    : needsAcceptance ? "#task-delivery"
-      : task.status === "done" ? "#task-delivery"
-        : task.status === "failed" ? (redHint ? "#task-red-hint" : hasRuns ? "#task-runs" : "")
-          : resumable ? "#task-steer"
-            : hasRuns ? "#task-runs" : "";
+  const redHint = redHintText(task, err);
+  // 列表卡的主按钮文案保持原口径（详情的「查看问题」在没有红字与运行时无处可去，
+  // 列表卡仍给出统一的入口）。
+  const listLabel = waitingApproval ? "去确认"
+    : task.status === "done" ? "查看结果"
+      : task.status === "failed" ? "查看问题"
+        : needsAcceptance ? "核对并确认"
+          : resumable ? "继续处理"
+            : task.status === "running" ? "查看进展" : "查看任务";
   const Heading = detail ? "div" : "a";
   const Title = detail ? "h1" : "span";
   const TitleWrap = detail ? "div" : "span";
@@ -300,15 +279,26 @@ export default function TaskCard({
         <div class="tp-err task-blocked" id="task-red-hint" data-testid="task-red-hint" role={err ? "alert" : undefined}>{redHint}</div>
       ) : null}
       <div class="task-actions-main">
-        {!detail ? <a class="tp-btn tp-btn-primary" href={taskHref}>{primaryLabel}</a> : null}
-        {detail && primaryHref ? (
-          <a class="tp-btn tp-btn-primary" data-testid="task-primary-action" href={primaryHref}>{primaryLabel}</a>
+        {!detail ? <a class="tp-btn tp-btn-primary" href={taskHref}>{listLabel}</a> : null}
+        {detail && primary ? (
+          primary.href ? (
+            <a class="tp-btn tp-btn-primary" data-testid="task-primary-action" href={primary.href}>{primary.label}</a>
+          ) : (
+            <button type="button" class="tp-btn tp-btn-primary" data-testid="task-primary-action"
+              onClick={primary.onClick}>{primary.label}</button>
+          )
         ) : null}
         {detail && task.session_id ? (
           <a class="tp-btn" href={`/chat?${new URLSearchParams({ session: task.session_id, task: task.task_id })}`}>查看执行对话</a>
         ) : null}
         {detail && task.source_session_id && task.source_session_id !== task.session_id ? (
           <a class="tp-btn" href={`/chat?session=${encodeURIComponent(task.source_session_id)}`}>查看原对话</a>
+        ) : null}
+        {detail && stopAllowed ? (
+          <button type="button" class="tp-btn task-stop-button" data-testid="task-cancel"
+            disabled={busy} onClick={() => act(() => cancelTask(task.task_id))}>
+            取消任务
+          </button>
         ) : null}
         {TERMINAL.includes(task.status) ? (
           task.archived_at ? (
@@ -323,101 +313,24 @@ export default function TaskCard({
 
       {detail ? (
         <div class="tp-detail task-detail">
-          {steerable || resumable ? (
-            <section class="task-steer" data-testid="task-steer" id="task-steer">
-              <button
-                type="button"
-                class="task-steer__toggle"
-                aria-expanded={steerOpen}
-                aria-controls={steerOpen ? `steer-panel-${task.task_id}` : undefined}
-                data-testid="steer-toggle"
-                onClick={() => setSteerOpen(!steerOpen)}
-              >
-                <span class="task-steer__toggle-main">
-                  <strong>{resumable ? "补充说明" : "调整方向"}</strong>
-                  <small>{resumable ? "任务将带着这条说明重新排队。" : "指令将在下一次模型调用前生效。"}</small>
-                </span>
-                <span class="task-caret" aria-hidden="true">{steerOpen ? "▾" : "▸"}</span>
-              </button>
-              {steerOpen ? (
-                <form class="task-steer-panel" id={`steer-panel-${task.task_id}`} onSubmit={sendInstruction}>
-                  <label class="task-steer-panel__label" for={`instruction-${task.task_id}`}>说明内容</label>
-                  <div class="task-steer-panel__controls">
-                    <input
-                      id={`instruction-${task.task_id}`}
-                      class="tp-steer"
-                      data-testid="task-instruction"
-                      placeholder="例如：优先检查恢复回执是否落盘"
-                      value={steerText}
-                      disabled={busy}
-                      onInput={(event) => setSteerText(event.target.value)}
-                    />
-                    <button type="submit" class="tp-btn tp-btn-primary" disabled={busy || !steerText.trim()}>
-                      {resumable ? "补充说明并继续" : "发送指令"}
-                    </button>
-                  </div>
-                  {resumable ? (
-                    <button type="button" class="tp-btn tp-btn-mini" disabled={busy || !!steerText.trim()}
-                      onClick={() => act(() => resumeTask(task.task_id))}>直接继续</button>
-                  ) : null}
-                </form>
-              ) : null}
-            </section>
-          ) : null}
-
-          <ApprovalPanel task={task} legacyRunId={waitingApproval ? lastRunId : null} onDecided={onChanged} />
-          {recentResult ? (
-            <section class="task-result" aria-label="最近运行摘要">
-              <strong>最近运行摘要</strong>
-              <Markdown text={recentResult.preview} />
-            </section>
-          ) : null}
-
-          {/* 交付主列（P0-06）：变更 → 检查 → 验收按顺序铺开，不再收进折叠区。
-              每个面板自己承担空／加载／失败／写入受限四态，不拿空面板充数。 */}
-          <div class="task-delivery" id="task-delivery" data-testid="task-detail-delivery">
-            <ChangePanel
-              task={task}
-              canSettle={canSettle}
-              readonly={permission === "只读"}
-              onChanged={onChanged}
-            />
-            <ChecksPanel task={task} hasRuns={hasRuns} />
-            <AcceptancePanel task={task} onChanged={onChanged} />
-          </div>
-
-          <SubtaskPanel
-            taskId={task.task_id}
-            goal={task.goal}
-            parentStatus={task.status}
-            summary={subtaskSummary}
-            updatedAt={`${task.updated_at}-${subtaskSummary?.updated_at || 0}`}
+          <TaskWorkbench
+            task={task}
+            runs={runs}
+            subtaskSummary={subtaskSummary}
+            canSettle={canSettle}
+            readonly={permission === "只读"}
+            tab={tab}
+            onTab={pickTab}
             onChanged={onChanged}
           />
 
-          {hasRuns ? (
-          <details class="task-detail-section" data-testid="task-detail-runs" id="task-runs">
-            <summary>
-              <span><strong>运行记录</strong><small>查看主 Agent 的 Run、计划与过程事件</small></span>
-              <span>{myRuns.length} 条</span>
-            </summary>
-            <div class="task-detail-section__body">
-              {myRuns.map((run) => (
-                <div class="tp-run" key={run.run_id}>
-                  <button class="task-run-head" onClick={() => setOpenRun(openRun === run.run_id ? null : run.run_id)}>
-                    <span class={`task-badge ${run.status}`}>{run.status}</span>
-                    <span class="task-title">{run.title || "(无标题)"}</span>
-                    <span class="task-caret">{openRun === run.run_id ? "▾" : "▸"}</span>
-                  </button>
-                  <div class="task-preview">
-                    {run.preview ? <Markdown text={run.preview} /> : "（无交付摘要）"}
-                  </div>
-                  {openRun === run.run_id ? <RunDetail runId={run.run_id} /> : null}
-                </div>
-              ))}
-            </div>
-          </details>
-          ) : null}
+          {/* 交付主列（P0-06）：检查 → 验收按顺序铺开，不随页签切换消失——
+              签收是终局动作，不能藏在工作台某页里。每个面板自己承担空／加载／
+              失败／写入受限四态，不拿空面板充数。 */}
+          <div class="task-delivery" id="task-delivery" data-testid="task-detail-delivery">
+            <ChecksPanel task={task} hasRuns={hasRuns} />
+            <AcceptancePanel task={task} onChanged={onChanged} />
+          </div>
 
           <details class="task-detail-section">
             <summary>
@@ -453,18 +366,18 @@ export default function TaskCard({
               ) : null}
             </div>
           </details>
-          {stopAllowed ? (
-            <div class="task-stop">
-              <button type="button" class="tp-btn task-stop-button" disabled={busy} onClick={() => act(() => cancelTask(task.task_id))}>
-                取消任务
-              </button>
-              <span>{steerable || waitingApproval ? "等待当前操作停止。已产生的结果仍可查看。" : "已产生的结果仍可查看。"}</span>
-            </div>
-          ) : null}
         </div>
       ) : null}
     </article>
   );
+}
+
+function redHintText(task, err) {
+  const blocked = (task.blocked_reason || "").trim();
+  const failure = (err || "").trim();
+  if (!blocked) return failure;
+  if (!failure || blocked.includes(failure) || failure.includes(blocked)) return blocked;
+  return `${blocked}（本次操作：${failure}）`;
 }
 
 function accClass(value) {

@@ -32,12 +32,36 @@ function fileChunks(text) {
   return chunks;
 }
 
+// 行内批注（PRD prd-task-detail-workbench 一期）：只记在本页面，不落盘、
+// 不进验收证据（二期再议）；刷新即失，不假装是评审结论。
+function FileNote({ index }) {
+  const [text, setText] = useState("");
+  const id = `diff-note-${index}`;
+  return (
+    <div class="task-annotation">
+      <label class="detail-muted" for={id}>本地批注（只在本页记录，不进入验收证据）</label>
+      <input
+        id={id}
+        class="tp-steer"
+        data-testid="diff-note"
+        placeholder="对这段变更记一句话……"
+        value={text}
+        onInput={(event) => setText(event.target.value)}
+      />
+    </div>
+  );
+}
+
 export function DiffView({ wt }) {
   if (!wt.segments) return <pre class="tp-changes">{wt.changes || "（无改动）"}</pre>;
+  const empty = !SEGMENTS.some(([key]) => (wt.segments[key] || "").trim());
   return (
     <div data-testid="task-diff">
       {wt.baseline_inferred ? <div class="tp-warn" data-testid="diff-baseline-inferred">基线为推断值</div> : null}
-      {SEGMENTS.map(([key, label]) => {
+      {empty ? (
+        // PRD prd-task-detail-workbench §4：diff 空态说事实，不给空白面板。
+        <p class="task-panel__empty" data-testid="diff-empty">任务还没有产出变更。</p>
+      ) : SEGMENTS.map(([key, label]) => {
         const text = wt.segments[key] || "";
         if (!text) return <div class="detail-muted muted" key={key}>{label}：（无）</div>;
         return (
@@ -48,6 +72,7 @@ export function DiffView({ wt }) {
                 <details key={index} data-testid="diff-file">
                   <summary class="tp-chip">{chunk.name}</summary>
                   <pre class="tp-changes">{chunk.lines.join("\n")}</pre>
+                  <FileNote index={`${key}-${index}`} />
                 </details>
               ) : (
                 <pre class="tp-changes" key={index}>{chunk.lines.join("\n")}</pre>
@@ -223,11 +248,11 @@ export default function ChangePanel({ task, canSettle, readonly, onChanged }) {
                 <button class="tp-btn tp-btn-primary" disabled={busy || !canSettle || wt === null}
                   title={wt === null ? "先查看文件变更，再决定合入。" : undefined}
                   onClick={() => settle("merge")}>
-                  {settleR?.status === "conflict" ? "重试合入" : "合并入库"}
+                  {settleR?.status === "conflict" ? "重试合入" : "批准合入"}
                 </button>
               )}
               <button class="tp-btn tp-btn-danger" disabled={busy || !canSettle}
-                onClick={() => settle("discard")}>丢弃改动</button>
+                onClick={() => settle("discard")}>丢弃变更</button>
               {cleanupFailed ? (
                 <button class="tp-btn" disabled={busy} onClick={() => settle("merge")}>重试清理</button>
               ) : null}

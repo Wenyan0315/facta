@@ -1419,6 +1419,7 @@ def test_runs_response_fields_snapshot():
 
     ADR 122 加法两键：resumed_from（由哪次恢复而来）与 resume
     （{attempt, reason}）——刷新页面后据此复原系统说明，不依赖事件重放。
+    PRD prd-task-detail-workbench 加法一键：created_at（进度流水按真实时间排序）。
     """
     client = _make_client()
     _, done = _make_done_task(client)
@@ -1426,7 +1427,7 @@ def test_runs_response_fields_snapshot():
     assert rows
     for row in rows:
         assert set(row) == {"run_id", "session_id", "status", "title", "preview",
-                            "resumed_from", "resume"}
+                            "created_at", "resumed_from", "resume"}
         assert row["resumed_from"] == ""
         assert set(row["resume"]) == {"attempt", "reason"}
 

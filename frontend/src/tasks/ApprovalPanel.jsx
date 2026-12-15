@@ -157,7 +157,7 @@ export function ApprovalRow({ item, busy, editing, onEdit, onCancelEdit, onDecid
   );
 }
 
-export default function ApprovalPanel({ task, legacyRunId, onDecided }) {
+export default function ApprovalPanel({ task, legacyRunId, onDecided, onLoaded }) {
   const [items, setItems] = useState(null);   // null = 未拉取
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
@@ -172,6 +172,9 @@ export default function ApprovalPanel({ task, legacyRunId, onDecided }) {
       if (sequence !== request.current) return;
       setItems(r.approvals || []);
       setErr(null);
+      // 进度流水要把审批请求汇进时间线：列表由本面板统一拉取，外层只接收
+      // 同一份快照（不重复请求审批端点）。
+      onLoaded?.(r.approvals || []);
     } catch (e) {
       if (sequence !== request.current) return;
       setItems((prev) => prev ?? []);   // 拉取失败不崩、不留 loading 态，错误如实报一行
@@ -212,8 +215,6 @@ export default function ApprovalPanel({ task, legacyRunId, onDecided }) {
     ? <ConfirmCard key={legacyRunId} runId={legacyRunId} onDecided={onDecided} />
     : null;
 
-  if (items !== null && list.length === 0 && !err) return legacy;
-
   return (
     <div class="tp-billing" data-testid="approval-panel" id="task-pending">
       <div class="detail-muted">审批与裁决</div>
@@ -222,7 +223,12 @@ export default function ApprovalPanel({ task, legacyRunId, onDecided }) {
       {items === null ? (
         <p class="muted detail-muted">加载中…</p>
       ) : active.length === 0 ? (
-        <p class="muted detail-muted" data-testid="approval-empty">无待审批</p>
+        // 空态也是一等状态（PRD prd-task-detail-workbench §8）：审批页签不能空白一片。
+        legacy || (
+          <p class="muted detail-muted" data-testid="approval-empty">
+            无待审批。任务需要你确认操作时，会出现在这里。
+          </p>
+        )
       ) : (
         active.map((item) => (
           <ApprovalRow
@@ -238,7 +244,7 @@ export default function ApprovalPanel({ task, legacyRunId, onDecided }) {
           />
         ))
       )}
-      {legacy}
+      {active.length ? legacy : null}
       {history.length ? (
         <details data-testid="approval-history">
           <summary class="detail-muted">
