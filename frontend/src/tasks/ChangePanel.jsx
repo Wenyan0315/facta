@@ -92,6 +92,8 @@ export default function ChangePanel({ task, canSettle, readonly, onChanged }) {
   const [stale, setStale] = useState(false);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
+  // 丢弃是不可恢复动作：单击只展开行内确认，确认后才调用收口接口。
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
 
   const mergeStatus = task.merge_status || "none";
   const mergeLabel = mergeStatus === "merged"
@@ -159,6 +161,7 @@ export default function ChangePanel({ task, canSettle, readonly, onChanged }) {
       setSettleR(result);
       setStale(false);
       setWt(null);
+      setConfirmingDiscard(false);
       onChanged?.();
     } catch (error) {
       if (/重新核验|重新生成预览|确认版本/.test(error.message)
@@ -251,12 +254,28 @@ export default function ChangePanel({ task, canSettle, readonly, onChanged }) {
                   {settleR?.status === "conflict" ? "重试合入" : "批准合入"}
                 </button>
               )}
-              <button class="tp-btn tp-btn-danger" disabled={busy || !canSettle}
-                onClick={() => settle("discard")}>丢弃变更</button>
+              {!confirmingDiscard ? (
+                <button class="tp-btn tp-btn-danger" disabled={busy || !canSettle}
+                  onClick={() => setConfirmingDiscard(true)}>丢弃变更</button>
+              ) : null}
               {cleanupFailed ? (
                 <button class="tp-btn" disabled={busy} onClick={() => settle("merge")}>重试清理</button>
               ) : null}
             </div>
+            {confirmingDiscard ? (
+              <div class="tp-confirm-row" data-testid="discard-confirm">
+                <div class="tp-warn">丢弃后沙箱改动不可恢复，确认丢弃？</div>
+                <div class="tp-actions">
+                  <button class="tp-btn" disabled={busy} onClick={() => setConfirmingDiscard(false)}>
+                    算了
+                  </button>
+                  <button class="tp-btn tp-btn-danger" disabled={busy}
+                    onClick={() => settle("discard")}>
+                    {busy ? "丢弃中…" : "确认丢弃"}
+                  </button>
+                </div>
+              </div>
+            ) : null}
             {!canSettle ? (
               <p class="detail-muted">任务停止后可核对和收口沙箱改动。</p>
             ) : wt === null && !loading ? (

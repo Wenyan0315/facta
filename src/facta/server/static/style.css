@@ -994,6 +994,8 @@ body {
 .task-check-row > span:nth-child(2) { overflow-wrap: anywhere; }
 /* diff 自身滚动：窄屏不把整页撑出横向滚动（P0-06 验收）。 */
 .task-panel .tp-changes { max-width: 100%; overflow-x: auto; white-space: pre; }
+/* S3：diff 文件路径可能很长；在卡片内换行，不能靠外层 overflow:hidden 裁掉。 */
+.task-panel details > summary.tp-chip { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
 .task-section-empty { margin: 0; padding: 13px; color: #667085; background: #f8fafc; border-radius: 7px; font-size: 12px; }
 .task-run-head { display: flex; align-items: center; width: 100%; gap: 8px; padding: 8px 0; color: inherit; background: transparent; border: 0; cursor: pointer; text-align: left; }
 .task-run-head .task-title { flex: 1; font-size: 12px; }
