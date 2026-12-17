@@ -766,3 +766,33 @@ def test_b17_write_skill_blocked_when_checkout_drifts(git_repo):
     wt, ok = app_mod._ensure_task_worktree(store, task)
     assert wt is None and ok is False
     assert task.status == TASK_BLOCKED and "main" in task.blocked_reason
+# ---- B18：列表按分支去重（外评 08）----
+
+
+def test_b18_list_reads_each_branch_head_once(git_repo, monkeypatch):
+    """100 条同仓同分支的归档任务：一次列表请求只读一次分支头。"""
+    baseline = _git(git_repo, "rev-parse", "HEAD")
+    branch = _git(git_repo, "branch", "--show-current")
+    root = _git(git_repo, "rev-parse", "--show-toplevel")
+    store = TaskStore()
+    for i in range(100):
+        task = store.create(
+            f"归档任务 {i}", repo_root=root, target_branch=branch, baseline=baseline,
+        )
+        task.status = TASK_DONE
+        task.archived_at = time.time()
+        store.save(task)
+
+    client = _client(monkeypatch)
+    calls: list[tuple[str, ...]] = []
+    real = app_mod._git
+
+    def counting(args, cwd):
+        if args == ["rev-parse", f"refs/heads/{branch}"] and Path(cwd).resolve() == git_repo.resolve():
+            calls.append(tuple(args))
+        return real(args, cwd)
+
+    monkeypatch.setattr(app_mod, "_git", counting)
+    resp = client.get("/api/tasks")
+    assert resp.status_code == 200 and len(resp.json()) >= 100
+    assert len(calls) == 1

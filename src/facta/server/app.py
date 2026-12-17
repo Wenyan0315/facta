@@ -1804,13 +1804,27 @@ def _branch_candidate(repo: Path, branch: str, binding: WorkspaceBinding | None 
     return f"{head[:12]}.{fp}"
 
 
-def _target_moved(task: Task) -> bool:
-    """目标已前进（Spec 1 §2.6）：target_branch 头 ≠ 钉死 baseline。"""
+def _target_moved(
+    task: Task, head_cache: dict[tuple[str, str], str | None] | None = None,
+) -> bool:
+    """目标已前进（Spec 1 §2.6）：target_branch 头 ≠ 钉死 baseline。
+
+    head_cache（外评 08）：列表接口逐条任务都问一次同一仓库同一分支的头，
+    100 条任务就是 100 次子进程。单次请求内按 (仓库, 分支) 共享一次查询——
+    缓存的是「当前分支头」，与各任务自己的 baseline 比较仍在调用方完成。
+    """
     binding = _task_binding(task)
     if binding is None:
         return False
-    code, head = _git(["rev-parse", f"refs/heads/{binding.target_branch}"], binding.repo_root)
-    return code == 0 and head != binding.baseline
+    key = (str(binding.repo_root), binding.target_branch)
+    if head_cache is not None and key in head_cache:
+        head = head_cache[key]
+    else:
+        code, out = _git(["rev-parse", f"refs/heads/{binding.target_branch}"], binding.repo_root)
+        head = out if code == 0 else None
+        if head_cache is not None:
+            head_cache[key] = head
+    return head is not None and head != binding.baseline
 
 
 def _skill_task_start(
@@ -2616,13 +2630,17 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
     run_obs_started: dict[str, float] = {}
     task_status_seen: dict[str, str] = {}
 
-    def _task_view(task: Task) -> dict:
+    def _task_view(
+        task: Task, head_cache: dict[tuple[str, str], str | None] | None = None,
+    ) -> dict:
         """Task 视图：序列化 + waiting-approval 派生映射（§1：不落 Task 字段）。
 
         在飞 Run 挂在 L2 确认上时把状态显示成 waiting-approval——那是 Run
         的状态，Task 真值仍是 running；映射只在读侧现推，不双写状态机。
         M5：定义从端点段上移——外发缝（_bus_forward/_task_updated）在启动
         期就要用它，放端点段会踩「worker 先于定义跑起来」的 NameError 竞态。
+        head_cache：列表/快照逐条渲染时共享同一仓库分支头查询（外评 08），
+        单条视图传 None 即可。
         """
         d = task_to_dict(task)
         active = store.active_run(task.session_id)
@@ -2639,7 +2657,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             "direct" if task.skill
             else ("sandbox" if (task.worktree and _task_binding(task)) else "default")
         )
-        d["target_moved"] = _target_moved(task)
+        d["target_moved"] = _target_moved(task, head_cache)
         return d
 
     def _bus_forward(run: Run, ev: RunEvent) -> None:
@@ -3605,8 +3623,9 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         return {"task_id": task.task_id, "session_id": sid}
 
     @app.get("/api/tasks")
-    def list_tasks():
-        return [_task_view(t) for t in task_store.list()]
+    def list_tasks() -> list[dict]:
+        head_cache: dict[tuple[str, str], str | None] = {}
+        return [_task_view(t, head_cache) for t in task_store.list()]
 
     @app.get("/api/subtask-summaries")
     def list_subtask_summaries():
@@ -3627,8 +3646,9 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         cursor = request.headers.get("last-event-id") or None
 
         def _snapshot() -> dict:
+            head_cache: dict[tuple[str, str], str | None] = {}
             return {
-                "tasks": [_task_view(t) for t in task_store.list()],
+                "tasks": [_task_view(t, head_cache) for t in task_store.list()],
                 "runs": [
                     {
                         "run_id": r.run_id,
