@@ -1782,16 +1782,17 @@ def test_static_assets_carry_no_cache_header():
         assert resp.headers["cache-control"] == "no-cache"
 
 
-def test_default_entry_is_coding_and_chat_keeps_its_shell():
-    """ADR 121 第一批：默认落到 Coding 入口；对话壳内容不动，URL 平移到 /chat。"""
+def test_default_entry_is_task_workbench_and_chat_keeps_its_shell():
+    """信息架构第二批：/ 是任务工作台（/tasks 同款），对话壳内容不动、URL 仍是 /chat。"""
     client = _make_client()
     entry = client.get("/")
     assert entry.status_code == 200
-    assert "代码交付" in entry.text
+    assert "任务" in entry.text and 'id="tasks-app"' in entry.text
+    assert 'id="tasks-app"' in client.get("/tasks").text
     chat = client.get("/chat")
     assert chat.status_code == 200
     assert 'id="composer"' in chat.text          # 仍是原来那份对话壳
-    assert "代码交付" not in chat.text
+    assert 'id="tasks-app"' not in chat.text
 
 
 def test_demo_mode_keeps_chat_as_default_entry(monkeypatch):

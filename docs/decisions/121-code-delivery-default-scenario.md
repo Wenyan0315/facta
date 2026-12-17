@@ -1,6 +1,8 @@
 # ADR 121：产品定位补全——代码交付成为默认场景（加法，不推翻 014／114）
 
 - 状态：**已裁定**（2026-12-12，用户裁定：选项 A 保留并行；第一批只做导航与入口）｜日期：2026-12-10
+  ｜2026-12-17 补记：入口层并入任务工作台——`/` 直接伺服任务列表，委派统一走 `/compose`
+  （见 [PRD §2.5](../prd-web-ia-cleanup.md)）；默认场景（代码交付）不变。
 - 上游：[014](014-product-positioning.md)（通用个人 agent 定位）、
   [110](110-product-validation-and-engineering-showcase.md)（D01 开发方案评审与 V01–V04 验证顺序）、
   [114](114-facta-2-roadmap.md)（个人多任务 agent harness、VS Code 一等宿主、架构红线）、

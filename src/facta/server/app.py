@@ -4317,14 +4317,16 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
 
     # ADR 121 第一批：默认场景落到 Coding 入口（导航层）。对话壳内容/JS/API 一律
     # 不动，只把 URL 平移到 /chat；入口页创建任务复用 POST /api/tasks，不新增执行链路。
+    # Web 信息架构整理第二批：代码交付 / 任务合并——「/」直接伺服任务工作台，
+    # 委派统一走 /compose；/tasks 保留为同一份页面的别名，深链不烂。
     # 演示模式例外：`facta demo` 的演示工作区不是 Git 仓库，默认仍落对话页。
     @app.get("/")
-    def code_entry_page(request: Request):
+    def workbench_page(request: Request):
         # 旧深链 /?compose=task 平移到独立委派页（PRD web-ia-cleanup）；query 原样带走。
         if request.query_params.get("compose") == "task":
             return RedirectResponse(f"/compose?{request.url.query}")
         demo = os.environ.get("FACTA_DEMO") == "1"
-        page = static_dir / ("index.html" if demo else "fw/code.html")
+        page = static_dir / ("index.html" if demo else "fw/tasks.html")
         return FileResponse(page, headers={"Cache-Control": "no-cache"})
 
     @app.get("/chat")

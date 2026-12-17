@@ -23,7 +23,7 @@ import uuid
 import zipfile
 from contextlib import suppress
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -309,113 +309,39 @@ def test_navigation_hides_mock_badge_for_real_provider(degraded_server, browser)
 
 
 @pytest.mark.parametrize("task_server", ["entry"], indirect=True)
-def test_coding_entry_creates_task_and_lists_change(task_server, browser):
-    """ADR 121 第一批：默认落地 Coding 入口——仓库 → 目标 → 变更。
+def test_workbench_entry_delegates_through_compose(task_server, browser):
+    """信息架构第二批：/ 直接是任务工作台；委派统一走 /compose，成功后进任务详情。
 
-    入口页只做导航层：创建任务复用 POST /api/tasks；成功后进任务详情，
-    返回 `/` 能在「最近任务」看到这条任务。状态文案沿用任务页口径，
-    不把执行结束说成已验收。独占一台 server（param=entry）：真建任务，
-    不污染共享 chat server 的脚本队列。
+    代码交付入口页已下线：仓库预检由 /compose 的项目选择与创建时的服务端校验承担。
+    独占一台 server（param=entry）：真建任务，不污染共享 chat server 的脚本队列。
     """
     base, repo = task_server
     name = f"entry-{uuid.uuid4().hex[:8]}"
     _json_request(f"{base}/api/projects", {"name": name, "repo_root": str(repo)})
     page = browser.new_page()
     page.goto(base)
-    assert page.locator("h1").inner_text() == "代码交付"
+    page.locator(".tc-hero h1").wait_for()
+    assert page.locator(".tc-hero h1").inner_text() == "任务"
+    assert page.get_by_test_id("quick-chat-entry").is_visible()
 
-    # 失败态文案（空仓库 / 空目标）必须给下一步，而不是只解释原因。
-    page.click("#code-start")
-    assert "先选择本次要改的仓库" in page.locator(".code-entry__error").inner_text()
-    page.select_option("#code-repo", name)
-    page.click("#code-start")
-    assert "说说这次要交付什么" in page.locator(".code-entry__error").inner_text()
+    page.locator(".tc-new-task").click()
+    page.wait_for_url("**/compose")
+    page.locator("#composer.is-task").wait_for()
+    option = f'#task-project option[value="registered:{name}"]'
+    page.locator(option).wait_for(state="attached")
+    page.select_option("#task-project", f"registered:{name}")
 
     goal = "读一下仓库并说明当前状态"
-    page.fill("#code-goal", goal)
-    with page.expect_navigation():
-        page.click("#code-start")
-    assert "/tasks?task=" in page.url
+    page.fill("#input", goal)
+    page.locator("#send").click()
+    page.wait_for_url("**/tasks?task=*")
     task_id = parse_qs(urlsplit(page.url).query)["task"][0]
+    detail = _json_request(f"{base}/api/tasks/{task_id}")
+    assert detail["goal"] == goal
+    assert Path(detail["repo_root"]).resolve() == repo.resolve()
 
     page.goto(base)
-    assert page.locator("#code-recent-title").inner_text() == "最近任务"
-    item = page.locator(f'[data-testid="code-recent"] li[data-task-id="{task_id}"]')
-    item.wait_for()
-    text = item.inner_text()
-    assert goal in text and name in text
-    # 状态只能来自既有口径（含「执行结束」），入口页不推断「已验收」。
-    assert any(label in text for label in (
-        "排队中", "执行中", "等你确认", "等你补充", "受阻", "失败", "已取消", "已中断", "执行结束",
-    ))
-    page.close()
-
-
-@pytest.mark.parametrize("task_server", ["entry"], indirect=True)
-def test_coding_entry_preflights_repo_and_target_branch(task_server, browser):
-    """P0-05 第三批：选仓库即预检——检查中/空/失败/只读优先四态，
-    选中的目标分支随创建请求进入既有 POST /api/tasks。"""
-    base, repo = task_server
-    # 同一仓库只能登记一次：复用本 session 已登记的项目，没有才新建。
-    existing = next(
-        (item for item in _json_request(f"{base}/api/projects")["projects"]
-         if Path(item["repo_root"]).resolve() == repo.resolve()),
-        None,
-    )
-    if existing:
-        name = existing["name"]
-    else:
-        name = f"inspect-{uuid.uuid4().hex[:8]}"
-        _json_request(f"{base}/api/projects", {"name": name, "repo_root": str(repo)})
-    subprocess.run(["git", "-C", str(repo), "branch", "-f", "alt-branch"], check=True)
-    inspected = _json_request(f"{base}/api/repos/inspect?path={quote(str(repo))}")
-
-    # 检查中：压住预检请求，页面必须说「正在检查仓库…」而不是空白
-    page = browser.new_page()
-    page.route("**/api/repos/inspect**", lambda route: None)
-    page.goto(base)
-    page.select_option("#code-repo", name)
-    loading = page.get_by_test_id("repo-check-loading")
-    loading.wait_for()
-    assert "正在检查仓库" in loading.inner_text()
-    page.close()
-
-    page = browser.new_page()
-    page.goto(base)
-    assert "还没选择仓库" in page.get_by_test_id("repo-check-empty").inner_text()
-
-    page.select_option("#code-repo", name)
-    page.get_by_test_id("repo-check-ok").wait_for()
-    assert page.locator("#code-branch").input_value() == inspected["target_branch"]
-    options = page.locator("#code-branch").locator("option").all_inner_texts()
-    assert "alt-branch" in options and inspected["target_branch"] in options
-    permission = page.get_by_test_id("repo-check-permission").inner_text()
-    assert "只读优先" in permission and "写入前" in permission
-
-    page.select_option("#code-branch", "alt-branch")
-    page.fill("#code-goal", "读一下仓库并说明当前状态")
-    with page.expect_navigation():
-        page.click("#code-start")
-    task_id = parse_qs(urlsplit(page.url).query)["task"][0]
-    assert _json_request(f"{base}/api/tasks/{task_id}")["target_branch"] == "alt-branch"
-    page.close()
-
-    # 失败态：非 Git 目录给原因 + 重试；开始任务被拦下并说明怎么继续
-    plain = repo.parent / "plain-dir"
-    plain.mkdir(exist_ok=True)
-    page = browser.new_page()
-    page.goto(base)
-    page.select_option("#code-repo", "custom")
-    page.fill("#code-repo-path", str(plain))
-    page.locator("#code-repo-path").evaluate("el => el.blur()")
-    failed = page.get_by_test_id("repo-check-failed")
-    failed.wait_for()
-    assert "不是 Git 仓库" in failed.inner_text()
-    assert page.get_by_role("button", name="重试检查").is_visible()
-
-    page.fill("#code-goal", "随便改一下")
-    page.click("#code-start")
-    assert "仓库检查未通过" in page.get_by_test_id("code-error").inner_text()
+    page.locator(f'[data-testid="task-card"][data-task-id="{task_id}"]').wait_for()
     page.close()
 
 
@@ -1498,13 +1424,20 @@ def test_composer_readonly_skill_cannot_widen(task_server, browser):
 
 
 def test_navigation_drops_chat_and_tasks_page_keeps_quick_chat(task_server, browser):
-    """PRD §3.3：一级导航不再有「对话」；/chat 由任务页头的「快速问答」进入。"""
+    """PRD §3.3 + 信息架构第二批：一级导航只剩「任务 / 项目」，/chat 由任务页头进入。"""
     base, _repo = task_server
     page = browser.new_page()
-    page.goto(f"{base}/tasks")
+    page.goto(f"{base}/")
     nav = page.locator("facta-navigation .facta-nav__links")
     nav.wait_for()
     assert nav.locator('a[href="/chat"]').count() == 0
+    # 代码交付 / 任务合并：默认落地 / 就是任务工作台，一级入口只有「任务」这一条。
+    assert nav.get_by_role("link", name="代码交付").count() == 0
+    workbench = nav.get_by_role("link", name="任务", exact=True)
+    assert workbench.count() == 1
+    assert workbench.get_attribute("href") == "/"
+    page.locator(".tc-hero h1").wait_for()
+    assert page.locator(".tc-hero h1").inner_text() == "任务"
     entry = page.get_by_test_id("quick-chat-entry")
     assert entry.inner_text() == "快速问答（不创建任务）"
     entry.click()
@@ -2304,7 +2237,7 @@ def test_task_detail_coding_context_and_permission_hint(task_server, browser):
     assert page.get_by_test_id("task-context-permission").inner_text() == "权限：只读"
     note = page.get_by_test_id("task-permission-note")
     assert "只读任务不会修改仓库文件" in note.inner_text()
-    assert note.get_by_role("link", name="去发起一次可写任务").get_attribute("href") == "/"
+    assert note.get_by_role("link", name="去发起一次可写任务").get_attribute("href") == "/compose"
     # 技术详情不再重复仓库/分支/授权：同一事实只在一处说
     technical = page.locator(".task-technical").evaluate("el => el.textContent")
     assert "目标分支" not in technical and "readonly" not in technical
@@ -2416,7 +2349,7 @@ def test_task_change_panel_never_fakes_no_changes(task_server, browser):
     # 只读任务给可执行出口，不让用户卡在一条本来就不能写的任务上
     page.goto(f"{base}/tasks?task={cases[0][0]}")
     assert page.get_by_test_id("change-readonly").get_by_role(
-        "link", name="去发起一次可写任务").get_attribute("href") == "/"
+        "link", name="去发起一次可写任务").get_attribute("href") == "/compose"
     page.close()
 
 
@@ -3824,14 +3757,15 @@ def test_archived_filter_counts_stay_in_scope_with_search(task_server, browser):
 
 
 @pytest.mark.parametrize("task_server", ["chain"], indirect=True)
-def test_coding_entry_to_merge_chain(task_server, browser):
+def test_workbench_to_merge_chain(task_server, browser):
     """P0-05 最后一跳：仓库 → 变更 → 检查 → 交付，一条真任务走到底。
 
-    此前三段各自有用例，但「入口页建任务 → 沙箱里真写出文件 → 真跑一条命令
+    此前三段各自有用例，但「工作台建任务 → 沙箱里真写出文件 → 真跑一条命令
     留下检查 → 合入仓库」从没在同一个浏览器会话里连起来过：变更/检查面板的
-    用例全部用 seed + route 假数据。本用例从 `/` 入口创建**真沙箱任务**，只在
-    「验收确认」一处按人该做的动作点击，其余事实都来自服务端（mock 档不弹
-    审批，审批链路另有 `test_delegate_task_confirm_approve_done` 钉住）。
+    用例全部用 seed + route 假数据。本用例从 `/` 工作台经「＋委派任务」进
+    `/compose` 创建**真沙箱任务**，只在「验收确认」一处按人该做的动作点击，
+    其余事实都来自服务端（mock 档不弹审批，审批链路另有
+    `test_delegate_task_confirm_approve_done` 钉住）。
     """
     base, repo = task_server
     name = f"chain-{uuid.uuid4().hex[:8]}"
@@ -3839,10 +3773,15 @@ def test_coding_entry_to_merge_chain(task_server, browser):
 
     page = browser.new_page()
     page.goto(base)
-    page.select_option("#code-repo", name)
-    page.fill("#code-goal", "在仓库里加一个 feat.py 并跑一次检查")
-    with page.expect_navigation():
-        page.click("#code-start")
+    page.locator(".tc-new-task").click()
+    page.wait_for_url("**/compose")
+    page.locator("#composer.is-task").wait_for()
+    option = f'#task-project option[value="registered:{name}"]'
+    page.locator(option).wait_for(state="attached")
+    page.select_option("#task-project", f"registered:{name}")
+    page.fill("#input", "在仓库里加一个 feat.py 并跑一次检查")
+    page.locator("#send").click()
+    page.wait_for_url("**/tasks?task=*")
     assert "/tasks?task=" in page.url
 
     # 检查段：沙箱里真跑过一条命令，通过的记录直接进交付主列。

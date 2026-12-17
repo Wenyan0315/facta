@@ -3,6 +3,9 @@
 - 日期：2026-12-12 ｜ 环境：macOS（本地）+ GitHub Actions（ubuntu-22.04 / macos-latest，py3.11–3.12）
 - 关联 PRD：[prd-code-delivery-default-entry](prd-code-delivery-default-entry.md)
 - 关联 ADR：[121-code-delivery-default-scenario](decisions/121-code-delivery-default-scenario.md)
+- 2026-12-17 补记：代码交付入口页随[信息架构整理第二批](prd-web-ia-cleanup.md)并入任务工作台
+  （`/` 即 `/tasks`，委派统一走 `/compose`）；本清单中入口页的用例已下线，对应能力由
+  `test_workbench_entry_delegates_through_compose` / `test_workbench_to_merge_chain` 与 `/compose` 用例承接。
 
 ## 1. 浏览器验收
 

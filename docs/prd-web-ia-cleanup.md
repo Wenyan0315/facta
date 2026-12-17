@@ -43,6 +43,21 @@ Facta 单机用户在浏览器里委派任务、跟进度、管知识。当前�
 - 所有钻入式视图必须有返回入口（复用 `tc-back` 样式）；列表内展开不算钻入。
 - 浏览器逐页走查：空态给下一步动作、错误给可执行动作、加载态不闪烁布局。
 
+### 5. 代码交付 / 任务入口合并（2026-12-17 拍板并实现）
+
+- 一级导航由「代码交付 / 任务 / 项目」收敛为「任务 / 项目」；`/` 直接伺服任务工作台
+  （`fw/tasks.html`，与 `/tasks` 同款，`/tasks` 保留为别名）。委派统一走 `/compose`，
+  导航「＋ 委派任务」、任务页头「委派任务」、技能详情「用此技能创建任务」三处不变。
+- 代码交付入口页（`frontend/src/code`、`fw/code.html`）下线：仓库/目标/分支/验收
+  由 `/compose` 委派表单承担；原入口页的只读仓库预检随页面退场，改由创建任务时
+  服务端校验（`POST /api/tasks` 语义不变）。
+- 只读任务里的「去发起一次可写任务」改指 `/compose`（原来指 `/`，合并后是任务列表）。
+- 深链：`/tasks?task=…` 全部不变；`/?compose=task` 仍 307 到 `/compose`；
+  演示模式（`FACTA_DEMO=1`）默认仍落对话页。
+- 验收：`test_default_entry_is_task_workbench_and_chat_keeps_its_shell`、
+  `test_navigation_drops_chat_and_tasks_page_keeps_quick_chat`、
+  `test_workbench_entry_delegates_through_compose`、`test_workbench_to_merge_chain`。
+
 ## 三、第一条成功路径
 
 新用户打开 `/tasks` → 点「＋ 委派任务」进 `/compose` → 看到项目一句话解释 →
@@ -79,6 +94,7 @@ Facta 单机用户在浏览器里委派任务、跟进度、管知识。当前�
 ## 八、怎么算完成（DoD）
 
 1. 主导航 = 任务/对话/项目，设置组含技能、工具连接。
+   （第二批后最终形态：任务/项目；`/` 即任务工作台，代码交付入口页已并入，见 §2.5。）
 2. `/compose` 独立可用、刷新还原参数；`/?compose=task` 重定向不烂链。
 3. 三处委派入口都到 `/compose`；对话页「转为任务」保留草稿与来源。
 4. 每个钻入视图有返回；浏览器逐页走查通过（空/错/加载四态）。
