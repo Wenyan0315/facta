@@ -152,6 +152,7 @@ export default function ChangePanel({ task, canSettle, readonly, onChanged }) {
   const recheck = () => run(async () => {
     setStale(false);
     setSettleR(null);
+    setConfirmingDiscard(false);
     await load();
   });
   const settle = (action) => run(async () => {
@@ -168,6 +169,8 @@ export default function ChangePanel({ task, canSettle, readonly, onChanged }) {
         || (error.status === 409 && /失效/.test(error.message))) {
         setStale(true);
         setSettleR(null);
+        // 候选已变：收起确认行，避免用户对着旧预览再点一次「确认丢弃」。
+        setConfirmingDiscard(false);
         await load();
         return;
       }
@@ -269,7 +272,7 @@ export default function ChangePanel({ task, canSettle, readonly, onChanged }) {
                   <button class="tp-btn" disabled={busy} onClick={() => setConfirmingDiscard(false)}>
                     算了
                   </button>
-                  <button class="tp-btn tp-btn-danger" disabled={busy}
+                  <button class="tp-btn tp-btn-danger" disabled={busy || !canSettle}
                     onClick={() => settle("discard")}>
                     {busy ? "丢弃中…" : "确认丢弃"}
                   </button>

@@ -49,12 +49,14 @@
 
 ## 6. 怎么算完成
 
-- [ ] S1：主 Agent 任务（无技能 + `authorization=readonly`）跑完显示「执行结束（未验收）」并计入「执行结束」；只读技能任务仍显示「执行结束（只读）」且不计入；`已验收` 只由 `outcome_evidence=verified` 驱动。
-- [ ] S1 浏览器断言：三条状态各一条，列表徽章与 `.tc-overview__metrics` 同步变化。
-- [ ] S2：首次点击「丢弃变更」不调用 `POST /api/tasks/{id}/worktree`；「算了」不调用；「确认丢弃」只调用一次且 `action=discard`。
-- [ ] S2 浏览器断言：确认行出现／取消／确认三态，成功后仍出现「改动已丢弃。」
-- [ ] S3：390px、长 diff 路径下 `documentElement.scrollWidth <= innerWidth`，文件摘要 `scrollWidth <= clientWidth`，卡片内容不被裁切；「批准合入」「丢弃变更」可见。
-- [ ] 全量 `pytest`、`ruff`、`mypy` 通过；前端 `npm run build` 产物入库且 CI 重建零差异。
+- [x] S1：主 Agent 任务（无技能 + `authorization=readonly`）跑完显示「执行结束（未验收）」并计入「执行结束」；只读技能任务仍显示「执行结束（只读）」且不计入；`已验收` 只由 `outcome_evidence=verified` 驱动。
+- [x] S1 浏览器断言：三条状态各一条，列表徽章与 `.tc-overview__metrics` 同步变化。
+- [x] S2：首次点击「丢弃变更」不调用 `POST /api/tasks/{id}/worktree`；「算了」不调用；「确认丢弃」只调用一次且 `action=discard`。
+- [x] S2 浏览器断言：确认行出现／取消／确认三态，成功后任务事实翻为 discarded 并出现「改动已丢弃。」。
+- [x] S3：390px、长 diff 路径下 `documentElement.scrollWidth <= innerWidth`，文件摘要 `scrollWidth <= clientWidth`，卡片内容不被裁切；「批准合入」「丢弃变更」可见。
+- [x] 全量 `pytest`、`ruff`、`mypy` 通过；前端 `npm run build` 产物入库且 CI 重建零差异。
+
+验收记录（2026-12-17）：本地 `NO_PROXY='*' FACTA_REQUIRE_BROWSER=1 pytest -q` 1732 passed / 7 skipped；`ruff`、`mypy` 通过；前端重建 `git diff --exit-code src/facta/server/static/fw/` 无差异。
 
 ## 7. 失败时用户看到什么
 

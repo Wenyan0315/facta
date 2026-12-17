@@ -1494,8 +1494,8 @@ def test_main_agent_done_is_finished_not_readonly(task_server, browser):
     page.goto(f"{base}/tasks")
     page.wait_for_selector(".tc-overview__metrics")
     before = _metric_counts(page)
-    # 不传 skill：与服务端主 Agent 任务一致，authorization 仍为 readonly。
-    _seed_task(task_server.root, "主 Agent 跑完但没验收")
+    # 不传 skill：与服务端主 Agent 任务一致，authorization 恒为 readonly。
+    _seed_task(task_server.root, "主 Agent 跑完但没验收", authorization="readonly")
     page.reload()
     page.wait_for_selector(".tc-overview__metrics")
     after = _metric_counts(page)
@@ -2453,25 +2453,51 @@ def test_task_discard_requires_inline_confirmation(task_server, browser):
         "verifications": [],
     }
     calls = {"get": 0, "post": []}
+    # 用服务端真实返回的任务形状做可控快照：丢弃成功后把它翻成 discarded，
+    # 避免依赖 SSE / 60s 兜底轮询的时序。
+    api_task = next(
+        task for task in _json_request(f"{base}/api/tasks")
+        if task["task_id"] == task_id
+    )
 
     def handler(route):
-        if route.request.method == "GET":
-            calls["get"] += 1
+        url = route.request.url.split("?")[0]
+        if "/api/tasks/events" in url:
+            # 关掉真实 SSE，避免旧 snapshot 覆盖下面这份可控任务事实。
+            route.fulfill(status=200, headers={"content-type": "text/event-stream"}, body="")
+            return
+        if url.endswith("/api/tasks"):
             route.fulfill(
                 status=200, content_type="application/json",
-                body=json.dumps(payload, ensure_ascii=False),
+                body=json.dumps([api_task], ensure_ascii=False),
             )
             return
-        calls["post"].append(route.request.post_data_json)
-        route.fulfill(
-            status=200, content_type="application/json",
-            body=json.dumps(
-                {"status": "discarded", "result": "已丢弃", "cleared": True},
-                ensure_ascii=False),
-        )
+        if url.endswith(f"/api/tasks/{task_id}/worktree"):
+            if route.request.method == "GET":
+                calls["get"] += 1
+                route.fulfill(
+                    status=200, content_type="application/json",
+                    body=json.dumps(payload, ensure_ascii=False),
+                )
+                return
+            calls["post"].append(route.request.post_data_json)
+            # 模拟服务端收口后的任务事实：沙箱已清、状态落 discarded。
+            api_task.update({
+                "merge_status": "discarded",
+                "worktree": None,
+                "disposition": {"status": "discarded", "detail": "已丢弃"},
+            })
+            route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(
+                    {"status": "discarded", "result": "已丢弃", "cleared": True},
+                    ensure_ascii=False),
+            )
+            return
+        route.continue_()
 
     page = browser.new_page()
-    page.route(f"**/api/tasks/{task_id}/worktree", handler)
+    page.route("**/api/**", handler)
     page.goto(f"{base}/tasks?task={task_id}")
     page.get_by_role("button", name="查看文件变更").click()
     page.get_by_test_id("task-diff").wait_for()
@@ -2496,6 +2522,15 @@ def test_task_discard_requires_inline_confirmation(task_server, browser):
         "() => !document.querySelector('[data-testid=discard-confirm]')")
     assert len(calls["post"]) == 1
     assert calls["post"][0]["action"] == "discard"
+    # 任务事实翻为 discarded 后，面板应立即进入既有空态；再刷新一次仍是同一事实。
+    settled = page.get_by_test_id("change-settled-summary")
+    settled.wait_for()
+    assert settled.inner_text() == "改动已丢弃。"
+    assert page.get_by_test_id("change-settled-leftover").inner_text() == (
+        "沙箱已清理，没有遗留待合内容。")
+    page.reload()
+    settled.wait_for()
+    assert settled.inner_text() == "改动已丢弃。"
     page.close()
 
 
