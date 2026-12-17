@@ -596,6 +596,48 @@ def test_m13_app_legacy_baseline_inferred(repo, tmp_path):
     assert "feat.py" in d["segments"]["committed"]
 
 
+def test_d2_default_workspace_keeps_committed_delivery(repo, tmp_path, monkeypatch):
+    # 外评 02：默认工作区（无绑定）开箱也钉基线；「全部提交 + 工作区干净」的
+    # 沙箱收口不得判成空沙箱删掉（唯一产物会随分支消失）。真空沙箱照旧清理。
+    monkeypatch.delenv("FACTA_AGENT_WORKSPACE", raising=False)
+    store = TaskStore(tmp_path / "tasks")
+    task = store.create("默认工作区任务")
+    wt, ok = app_mod._ensure_task_worktree(store, task)
+    assert ok and wt is not None
+    assert task.baseline == _out(repo, "rev-parse", "HEAD")   # 开箱即钉基线
+    (wt / "feature.txt").write_text("output\n", encoding="utf-8")
+    _commit_in(wt, "deliver feature")
+    commit = _out(wt, "rev-parse", "HEAD")
+    assert _out(wt, "status", "--porcelain") == ""            # 产物全在已提交段
+
+    app_mod._task_sandbox_closeout(store, task, wt)
+    assert wt.exists() and task.worktree                    # 沙箱与记录都保留
+    assert _out(repo, "branch", "--contains", commit).strip()   # 提交仍有分支引用
+
+    empty = store.create("真空沙箱")
+    wt2, ok2 = app_mod._ensure_task_worktree(store, empty)
+    assert ok2 and wt2 is not None
+    app_mod._task_sandbox_closeout(store, empty, wt2)
+    assert not wt2.exists() and empty.worktree == ""        # 确认全空才清理
+
+
+def test_d2_legacy_unbound_closeout_infers_baseline(repo, tmp_path, monkeypatch):
+    # 旧任务缺基线：默认工作区 HEAD 的 merge-base 回落仍能证明有已提交产物 → 保留
+    monkeypatch.delenv("FACTA_AGENT_WORKSPACE", raising=False)
+    store = TaskStore(tmp_path / "tasks")
+    task = store.create("旧任务")
+    wt, err = create_worktree(repo_root=repo)                # 旧开箱路径：不传基线
+    assert err == ""
+    task.worktree = str(wt)
+    task.baseline = ""
+    store.save(task)
+    (wt / "legacy.txt").write_text("kept\n", encoding="utf-8")
+    _commit_in(wt, "legacy delivery")
+
+    app_mod._task_sandbox_closeout(store, task, wt)
+    assert wt.exists() and task.worktree
+
+
 # ---------- E1-E3：主验收场景全链 ----------
 
 
