@@ -153,7 +153,7 @@ from facta.skill_install import (
     default_workspace,
     sample_skill_zip,
 )
-from facta.skills import WRITE_AUTH_GUARD
+from facta.skills import AUTH_WRITE, WRITE_AUTH_GUARD
 from facta.tools import worktree as wt_module
 from facta.tools.context import WorkspaceBinding
 from facta.tools.mcp_config import ServerSpec, load_server_specs
@@ -1645,6 +1645,26 @@ def _checked_out_branch(wt: Path) -> str:
     return out.strip() if code == 0 and out.strip() != "HEAD" else ""
 
 
+def _skill_write_branch_conflict(
+    skill: str, authorization: str, binding: WorkspaceBinding | None,
+) -> str:
+    """可写技能的写入落点核对（外评 03）：目标分支必须就是仓库当前检出分支。
+
+    可写技能不套沙箱、直接写工作目录（目录由仓库根决定），而绑定可指定别的
+    目标分支——任务卡写 review-target、文件却落进 main 的检出目录。Facta 不
+    替用户切分支（切了会动用户现场），不一致就明确拒绝/停住。返回空 = 无冲突。
+    """
+    if not skill or authorization != AUTH_WRITE or binding is None:
+        return ""
+    current = _checked_out_branch(binding.repo_root)
+    if current == binding.target_branch:
+        return ""
+    return (
+        f"可写技能直接写入工作目录，不支持跨分支：目标分支 {binding.target_branch}，"
+        f"仓库当前检出 {current or '（分离 HEAD）'}；请先切到目标分支再委派"
+    )
+
+
 def _binding_invalid_reason(task: Task, binding: WorkspaceBinding | None) -> str:
     """绑定失效判定（Spec 1 §2.6）：仓库非 Git / target_branch 消失 → 原因串。"""
     if binding is None:
@@ -1778,6 +1798,19 @@ def _target_moved(task: Task) -> bool:
     return code == 0 and head != binding.baseline
 
 
+def _skill_task_start(
+    tasks: TaskStore, task: Task, binding: WorkspaceBinding | None,
+) -> bool:
+    """技能任务开工核对：不套沙箱（文件锚 repo_root），可写技能先核对落点分支。"""
+    conflict = _skill_write_branch_conflict(task.skill, task.authorization, binding)
+    if conflict:
+        task.status = TASK_BLOCKED
+        task.blocked_reason = conflict
+        tasks.save(task)
+        return False
+    return True
+
+
 def _ensure_task_worktree(tasks: TaskStore, task: Task) -> tuple[Path | None, bool]:
     """线五①：任务沙箱开箱（P0 绑定接线）。返回 (沙箱路径, 是否继续开工)。
 
@@ -1798,7 +1831,7 @@ def _ensure_task_worktree(tasks: TaskStore, task: Task) -> tuple[Path | None, bo
         tasks.save(task)
         return None, False
     if task.skill:
-        return None, True
+        return None, _skill_task_start(tasks, task, binding)
     if task.worktree:
         wt = Path(task.worktree)
         if wt.is_dir():
@@ -3519,6 +3552,12 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         # 技能只允许只读档，停用/不可用的安装不能建新任务。
         declared, installed_entry = _resolve_task_skill(body.skill)
         authorization = _resolve_task_authorization(body.skill, declared, body.authorization)
+        # 外评 03：可写技能直接落工作目录，目标分支与实际检出分支必须一致
+        branch_conflict = _skill_write_branch_conflict(
+            body.skill or "", authorization, binding
+        )
+        if branch_conflict:
+            raise HTTPException(422, branch_conflict)
         # R2：验收契约创建即固定（显式给定 = 用户拍板），校验失败拒建不降级
         contract, contract_err = normalize_contract(body.acceptance)
         if contract_err:
