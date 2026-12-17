@@ -7,7 +7,7 @@ import {
   fetchTasks,
 } from "./api.js";
 import TaskCard from "./TaskCard.jsx";
-import { isVerifiedDone } from "./status.js";
+import { isReadonlyTask, isVerifiedDone } from "./status.js";
 
 const FALLBACK_MS = 60000;
 // 任务多时一次性铺满页面既难扫也拖慢首屏；按 20 条分页，筛选与计数仍按全量算，
@@ -272,9 +272,10 @@ export default function App() {
     done: scopeTasks.filter(isClosed).length,
     archived: archivedTasks.length,
     verified: scopeTasks.filter(isVerifiedDone).length,
-    // 只读任务没有交付物，不计入「执行结束」；它们仍在「已结束」筛选里。
+    // 只读技能任务没有交付物，不计入「执行结束」；它们仍在「已结束」筛选里。
+    // 主 Agent 任务恒报 readonly，但可写、可能有交付物，必须计入。
     finished: scopeTasks.filter(
-      (task) => task.status === "done" && !isVerifiedDone(task) && task.authorization !== "readonly",
+      (task) => task.status === "done" && !isVerifiedDone(task) && !isReadonlyTask(task),
     ).length,
   };
   // 筛选状态同步到 URL：刷新、前进后退与分享链接都保持用户选择。

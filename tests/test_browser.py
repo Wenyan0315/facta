@@ -1298,7 +1298,9 @@ def test_task_list_shows_only_status_and_context(task_server, browser):
     card = page.locator(f'[data-testid="task-card"][data-task-id="{task["task_id"]}"]').first
     card.wait_for()
     text = card.inner_text()
-    for banned in ("更新于", "验收", "Run", "Token", "主 Agent", "已进入队列"):
+    # 「执行结束（未验收）」是列表必显的状态词（S1），不属工程字段；
+    # 这里禁的是验收面板／工程细节进列表卡。
+    for banned in ("更新于", "验收结果", "交付验收", "Run", "Token", "主 Agent", "已进入队列"):
         assert banned not in text, f"列表卡不应出现 {banned!r}：{text}"
     assert card.locator("a.tp-btn-primary").count() == 1
     page.close()
@@ -1466,12 +1468,14 @@ def test_task_detail_normal_states_live_in_delivery_panels(task_server, browser)
 
 def test_readonly_done_is_not_counted_as_finished(task_server, browser):
     # P0 状态语义：只读任务没有交付物，不算“执行结束”，更不能显示“完成”。
+    # 只读只认技能档位；主 Agent 任务虽恒报 readonly，但可写，见下一条。
     base, _repo = task_server
     page = browser.new_page()
     page.goto(f"{base}/tasks")
     page.wait_for_selector(".tc-overview__metrics")
     before = _metric_counts(page)
-    _seed_task(task_server.root, "只读检索跑完", authorization="readonly")
+    _seed_task(
+        task_server.root, "只读检索跑完", skill="review", authorization="readonly")
     page.reload()
     page.wait_for_selector(".tc-overview__metrics")
     after = _metric_counts(page)
@@ -1480,6 +1484,26 @@ def test_readonly_done_is_not_counted_as_finished(task_server, browser):
     badge = page.locator('[data-testid="task-card"] .task-badge').first
     assert "执行结束（只读）" in badge.inner_text()
     assert "完成" not in badge.inner_text()
+    page.close()
+
+
+def test_main_agent_done_is_finished_not_readonly(task_server, browser):
+    """主 Agent 任务（无技能）恒报 readonly，但可写；不能误标只读、漏计数。"""
+    base, _repo = task_server
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    page.wait_for_selector(".tc-overview__metrics")
+    before = _metric_counts(page)
+    # 不传 skill：与服务端主 Agent 任务一致，authorization 恒为 readonly。
+    _seed_task(task_server.root, "主 Agent 跑完但没验收", authorization="readonly")
+    page.reload()
+    page.wait_for_selector(".tc-overview__metrics")
+    after = _metric_counts(page)
+    assert after["已验收"] == before["已验收"]
+    assert after["执行结束"] == before["执行结束"] + 1
+    badge = page.locator('[data-testid="task-card"] .task-badge').first
+    assert "执行结束（未验收）" in badge.inner_text()
+    assert "只读" not in badge.inner_text()
     page.close()
 
 
@@ -2407,6 +2431,154 @@ def test_task_change_panel_loads_segments_and_warns(task_server, browser):
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     assert panel.get_by_role("button", name="丢弃变更").is_visible()
     assert panel.get_by_role("button", name="批准合入").is_visible()
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_discard_requires_inline_confirmation(task_server, browser):
+    """S2：丢弃不可恢复；第一次点击只展开确认行，确认后才调用一次收口接口。"""
+    base, repo = task_server
+    task_id = _seed_task(
+        repo.parent, "丢弃前先确认", status="done", skill="demo", authorization="write",
+        worktree=str(repo.parent / "wt-discard"), target_branch="main", baseline="b" * 40,
+    )
+    payload = {
+        "changes": "M a.py",
+        "segments": {
+            "committed": "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n+one\n",
+            "staged": "", "unstaged": "", "untracked": "",
+        },
+        "candidate": "cand-1",
+        "state": "ok",
+        "verifications": [],
+    }
+    calls = {"get": 0, "post": []}
+    # 用服务端真实返回的任务形状做可控快照：丢弃成功后把它翻成 discarded，
+    # 避免依赖 SSE / 60s 兜底轮询的时序。
+    api_task = next(
+        task for task in _json_request(f"{base}/api/tasks")
+        if task["task_id"] == task_id
+    )
+
+    def handler(route):
+        url = route.request.url.split("?")[0]
+        if "/api/tasks/events" in url:
+            # 关掉真实 SSE，避免旧 snapshot 覆盖下面这份可控任务事实。
+            route.fulfill(status=200, headers={"content-type": "text/event-stream"}, body="")
+            return
+        if url.endswith("/api/tasks"):
+            route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps([api_task], ensure_ascii=False),
+            )
+            return
+        if url.endswith(f"/api/tasks/{task_id}/worktree"):
+            if route.request.method == "GET":
+                calls["get"] += 1
+                route.fulfill(
+                    status=200, content_type="application/json",
+                    body=json.dumps(payload, ensure_ascii=False),
+                )
+                return
+            calls["post"].append(route.request.post_data_json)
+            # 模拟服务端收口后的任务事实：沙箱已清、状态落 discarded。
+            api_task.update({
+                "merge_status": "discarded",
+                "worktree": None,
+                "disposition": {"status": "discarded", "detail": "已丢弃"},
+            })
+            route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(
+                    {"status": "discarded", "result": "已丢弃", "cleared": True},
+                    ensure_ascii=False),
+            )
+            return
+        route.continue_()
+
+    page = browser.new_page()
+    page.route("**/api/**", handler)
+    page.goto(f"{base}/tasks?task={task_id}")
+    page.get_by_role("button", name="查看文件变更").click()
+    page.get_by_test_id("task-diff").wait_for()
+    assert calls["get"] == 1
+
+    # 第一次点击只展开确认行，不发写请求；原丢弃按钮让位给确认动作。
+    page.get_by_role("button", name="丢弃变更").click()
+    confirm = page.get_by_test_id("discard-confirm")
+    confirm.wait_for()
+    assert "不可恢复" in confirm.inner_text()
+    assert calls["post"] == []
+    assert page.get_by_role("button", name="丢弃变更").count() == 0
+
+    # 取消回到原状，仍不发请求。
+    confirm.get_by_role("button", name="算了").click()
+    assert page.get_by_test_id("discard-confirm").count() == 0
+    assert calls["post"] == []
+
+    # 再次展开并确认：只调用一次，动作为 discard。
+    page.get_by_role("button", name="丢弃变更").click()
+    page.get_by_test_id("discard-confirm").get_by_role("button", name="确认丢弃").click()
+    page.wait_for_function(
+        "() => !document.querySelector('[data-testid=discard-confirm]')")
+    assert len(calls["post"]) == 1
+    assert calls["post"][0]["action"] == "discard"
+    # 任务事实翻为 discarded 后，面板应立即进入既有空态；再刷新一次仍是同一事实。
+    settled = page.get_by_test_id("change-settled-summary")
+    settled.wait_for()
+    assert settled.inner_text() == "改动已丢弃。"
+    assert page.get_by_test_id("change-settled-leftover").inner_text() == (
+        "沙箱已清理，没有遗留待合内容。")
+    page.reload()
+    settled.wait_for()
+    assert settled.inner_text() == "改动已丢弃。"
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_diff_long_path_wraps_at_390px(task_server, browser):
+    """S3：390px 下长 diff 路径在卡片内换行，不被 overflow:hidden 裁掉。"""
+    base, repo = task_server
+    long_path = (
+        "src/facta/server/static/fw/assets/very_long_directory_name/"
+        "another_directory/file_name_with_many_segments_example.py"
+    )
+    task_id = _seed_task(
+        repo.parent, "窄屏长路径", status="done", skill="demo", authorization="write",
+        worktree=str(repo.parent / "wt-long-path"), target_branch="main", baseline="b" * 40,
+    )
+    payload = {
+        "changes": f"M {long_path}",
+        "segments": {
+            "committed": (
+                f"diff --git a/{long_path} b/{long_path}\n"
+                "--- a/file\n+++ b/file\n+one\n"
+            ),
+            "staged": "", "unstaged": "", "untracked": "",
+        },
+        "candidate": "cand-1",
+        "state": "ok",
+        "verifications": [],
+    }
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    page.route(
+        f"**/api/tasks/{task_id}/worktree",
+        lambda route: route.fulfill(
+            status=200, content_type="application/json",
+            body=json.dumps(payload, ensure_ascii=False),
+        ) if route.request.method == "GET" else route.continue_(),
+    )
+    page.goto(f"{base}/tasks?task={task_id}")
+    page.get_by_role("button", name="查看文件变更").click()
+    page.get_by_test_id("task-diff").wait_for()
+
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    card = page.get_by_test_id("task-card")
+    assert card.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    summary = page.locator('[data-testid="diff-file"] summary').first
+    assert summary.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    assert page.get_by_role("button", name="批准合入").is_visible()
+    assert page.get_by_role("button", name="丢弃变更").is_visible()
     page.close()
 
 
