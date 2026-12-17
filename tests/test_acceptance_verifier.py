@@ -578,3 +578,30 @@ def test_api_create_rejects_bad_contract(tmp_path):
         "acceptance": [_item("A", "judge", "评分")],
     })
     assert r.status_code == 422
+
+
+# ---------- T12b：file 判据查任务自己的仓库（外评 06） ----------
+
+
+def test_file_evidence_uses_task_repo_not_facta_workspace(tmp_path, monkeypatch):
+    """技能任务没有沙箱：file 判据锚 repo_root，别的目录里的同名文件不能顶替。"""
+    from facta.orchestrator import acceptance
+
+    elsewhere = tmp_path / "facta-workspace"
+    elsewhere.mkdir()
+    (elsewhere / "release.txt").write_text("别的目录里的同名文件", encoding="utf-8")
+    monkeypatch.setattr(acceptance, "WORKSPACE_ROOT", elsewhere)
+    project = tmp_path / "project"
+    project.mkdir()
+    contract = _contract(_item("AC1", "file", "release.txt"))
+
+    missing = _task(skill="demo", repo_root=str(project), acceptance=contract)
+    _task_verdict(missing, _run(), Session())
+    assert missing.outcome_evidence != "verified"
+    assert missing.acceptance_results[0]["status"] == STATUS_FAILED
+    assert "文件不存在" in missing.acceptance_results[0]["detail"]
+
+    (project / "release.txt").write_text("交付文件", encoding="utf-8")
+    present = _task(skill="demo", repo_root=str(project), acceptance=contract)
+    _task_verdict(present, _run(), Session())
+    assert present.outcome_evidence == "verified" and present.status == TASK_DONE

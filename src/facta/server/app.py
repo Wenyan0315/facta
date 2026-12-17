@@ -1399,8 +1399,12 @@ def _acceptance_verdict(task: Task, workspace: Path | None) -> str | None:
     「流程走完」≠「结果达成」：必需项全 passed 才 done。硬失败且预算/续跑
     有余量 → 续跑修正（复用既有保险丝防无限反思）；证据不足/未运行 →
     waiting-steer（「结果已生成，但验收未完成」）。纯确定性，零 LLM。
+    file 判据的根 = 任务实际工作目录（_acceptance_workspace），技能任务无沙箱
+    时锚绑定仓库，不再回落到 Facta 自身目录（外评 06）。
     """
-    task.acceptance_results = evaluate_acceptance(task, workspace=workspace)
+    task.acceptance_results = evaluate_acceptance(
+        task, workspace=workspace if workspace is not None else _acceptance_workspace(task),
+    )
     verdict, detail = acceptance_gate(
         task.acceptance_results, required_ids=required_ids(task),
     )
@@ -1548,6 +1552,20 @@ def _task_binding(task: Task) -> WorkspaceBinding | None:
     if task.repo_root and task.target_branch and task.baseline:
         return WorkspaceBinding(Path(task.repo_root), task.target_branch, task.baseline)
     return None
+
+
+def _acceptance_workspace(task: Task) -> Path:
+    """验收/检查判据的工作目录：任务实际干活的那棵树（外评 06）。
+
+    沙箱 > 绑定仓库 > 默认工作区。技能任务没有沙箱、文件锚 repo_root——判据
+    此前回落到 acceptance 模块的 WORKSPACE_ROOT（Facta 自身目录），别的目录里
+    的同名文件能让「文件存在」判据通过。
+    """
+    if task.worktree:
+        return Path(task.worktree)
+    if task.repo_root:
+        return Path(task.repo_root)
+    return wt_module.default_repo_root()
 
 
 def _command_of(data: dict) -> str:
@@ -3797,7 +3815,10 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         row, err = record_human_confirm(task, criterion_id, body.status, body.detail)
         if err:
             raise HTTPException(422, err)
-        task.acceptance_results = evaluate_acceptance(task, workspace=workspace)
+        # 外评 06：人工确认后的复算与执行侧同一工作目录口径（技能任务锚 repo_root）
+        task.acceptance_results = evaluate_acceptance(
+            task, workspace=_acceptance_workspace(task),
+        )
         verdict, detail = acceptance_gate(task.acceptance_results, required_ids=required_ids(task))
         if task.status == TASK_WAITING_STEER and task.outcome_evidence in (
             "unverified:incomplete", "unverified:failed"
