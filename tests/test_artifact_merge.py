@@ -35,7 +35,13 @@ from facta.memory.todos import TodoStore
 from facta.orchestrator.acceptance import DERIVED_CRITERION_ID
 from facta.orchestrator.agent import Agent
 from facta.orchestrator.assemble import AppContext, ensure_persona
-from facta.orchestrator.task import TASK_DONE, TASK_FAILED, TASK_WAITING_STEER, TaskStore
+from facta.orchestrator.task import (
+    TASK_BLOCKED,
+    TASK_DONE,
+    TASK_FAILED,
+    TASK_WAITING_STEER,
+    TaskStore,
+)
 from facta.paths import WORKSPACE_ROOT
 from facta.server import app as app_mod
 from facta.server.app import create_app
@@ -928,3 +934,78 @@ def test_resume_after_merge_keeps_second_round_sandbox(repo):
     assert body["status"] == "merged", body
     assert (repo / "two.txt").is_file(), "第二轮文件必须真正落进目标仓"
     assert "清理重试成功" not in body["detail"]
+# ---------- D4：验收版本（外评 04）----------
+
+
+def _wait_status(client: TestClient, tid: str, statuses: set[str], timeout: float = 60.0) -> dict:
+    deadline = time.time() + timeout
+    view: dict = {}
+    while time.time() < deadline:
+        view = client.get(f"/api/tasks/{tid}").json()
+        if view["status"] in statuses:
+            return view
+        time.sleep(0.05)
+    raise AssertionError(f"任务未进入 {sorted(statuses)}：{view.get('status')}")
+
+
+def test_d4_acceptance_records_candidate_and_rejects_stale_confirm(repo):
+    """进入验收即记录实际版本；文件再改后旧版本的人工确认 409 并要求重新核对。"""
+    llm = ScriptedLLM([
+        Message(role="assistant", content="", tool_calls=[
+            _call("write_file", {"path": "one.txt", "content": "version A\n"}),
+        ]),
+        Message(role="assistant", content="完成"),
+    ])
+    client = _live_client(llm)
+    resp = client.post("/api/tasks", json={
+        "goal": "交付文件",
+        "repo_root": str(repo),
+        "acceptance": [{
+            "id": "AC1", "statement": "核对交付", "required": True,
+            "evidence": {"kind": "human", "ref": "review"},
+        }],
+    })
+    tid = resp.json()["task_id"]
+    view = _wait_status(client, tid, {TASK_WAITING_STEER})
+    old = view["candidate"]
+    assert old                                      # 外评 04：验收版本不再是空串
+    (Path(view["worktree"]) / "one.txt").write_text("version B\n", encoding="utf-8")
+
+    r = client.post(f"/api/tasks/{tid}/acceptance/AC1/confirm", json={
+        "status": "passed",
+        "expected_run_id": view["run_ids"][-1],
+        "expected_candidate": old,
+    })
+    assert r.status_code == 409 and "版本" in r.json()["detail"]
+    assert client.get(f"/api/tasks/{tid}").json()["candidate"] != old
+
+
+def test_d4_command_evidence_before_edit_is_not_verified(repo):
+    """先运行命令、后改文件：旧检查记录不作数（候选已变 → not_run，不装 verified）。"""
+    llm = ScriptedLLM([
+        Message(role="assistant", content="", tool_calls=[
+            _call("run_command", {"command": "echo ok"}),
+        ]),
+        Message(role="assistant", content="", tool_calls=[
+            _call("write_file", {"path": "two.txt", "content": "x\n"}),
+        ]),
+        Message(role="assistant", content="完成"),
+    ])
+    client = _live_client(llm)
+    resp = client.post("/api/tasks", json={
+        "goal": "先查后改",
+        "repo_root": str(repo),
+        "acceptance": [{
+            "id": "AC1", "statement": "检查通过", "required": True,
+            "evidence": {"kind": "command", "ref": "echo ok"},
+        }],
+    })
+    tid = resp.json()["task_id"]
+    view = _wait_status(
+        client, tid, {TASK_WAITING_STEER, TASK_BLOCKED, TASK_DONE, TASK_FAILED},
+    )
+    assert view["outcome_evidence"] != "verified"
+    assert view["candidate"]
+    assert view["verifications"]
+    assert view["verifications"][-1]["candidate"] != view["candidate"]
+    assert view["acceptance_results"][0]["status"] == "not_run"

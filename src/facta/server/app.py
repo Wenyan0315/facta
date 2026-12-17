@@ -1457,6 +1457,18 @@ def _acceptance_or_done(task: Task, workspace: Path | None) -> str | None:
     return _acceptance_verdict(task, workspace)
 
 
+def _capture_candidate(task: Task, workspace: Path | None) -> None:
+    """进入验收前记录实际交付版本（外评 04）：无工作目录 = 纯文字交付，不记。
+
+    候选是验收/人工确认的共同版本口径——不记的话空候选放行任何旧证据。
+    """
+    if workspace is None or not workspace.is_dir():
+        return
+    current = _candidate_of(workspace, _task_binding(task))
+    if current:
+        task.candidate = current
+
+
 def _task_verdict(
     task: Task, run: Run, session: Session | None, workspace: Path | None = None,
 ) -> str | None:
@@ -1468,6 +1480,9 @@ def _task_verdict(
     workspace（R2/R3）：验收 file 证据的检查根（任务沙箱/工作区），None 回落
     主工作区。抽成独立函数：_task_worker 的 branch 预算（PLR0912）。
     """
+    # 外评 04：进入验收前把「实际交付版本」落到 task.candidate——验收与人工
+    # 确认都读它；空候选时旧命令证据会被当成对任何内容有效（改完文件仍 done）。
+    _capture_candidate(task, workspace)
     if task.cancel_requested:
         task.status = TASK_CANCELLED
     elif task.fuse_fired:
@@ -3723,16 +3738,26 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         或记录失败并保持任务可继续，供修改产物后重新核验。
         """
         task = _require_task(task_id)
+        workspace = Path(task.worktree) if task.worktree else None
+        # 外评 04：验收版本按同一规则重新计算——页面上的旧版本不能给改过的
+        # 内容放行（409 并要求重新审阅），同时把新版本落账免得永远对不上。
+        current = (
+            _candidate_of(workspace, _task_binding(task))
+            if workspace is not None and workspace.is_dir() else (task.candidate or "")
+        )
         if body.expected_run_id is not None and (
             task.status != TASK_WAITING_STEER
             or body.expected_run_id != (task.run_ids[-1] if task.run_ids else "")
             or body.expected_candidate != (task.candidate or "")
         ):
             raise HTTPException(409, "交付状态或版本已变化，请重新核对后再验收")
+        if current != (task.candidate or ""):
+            task.candidate = current
+            task_store.save(task)
+            raise HTTPException(409, "交付内容已变化，请重新核对版本后再验收")
         row, err = record_human_confirm(task, criterion_id, body.status, body.detail)
         if err:
             raise HTTPException(422, err)
-        workspace = Path(task.worktree) if task.worktree else None
         task.acceptance_results = evaluate_acceptance(task, workspace=workspace)
         verdict, detail = acceptance_gate(task.acceptance_results, required_ids=required_ids(task))
         if task.status == TASK_WAITING_STEER and task.outcome_evidence in (
