@@ -1094,3 +1094,49 @@ def test_d4_confirm_tolerates_vanishing_candidate(repo, monkeypatch):
     for broken in ("", "aa11.error", "aa11.unreadable"):
         assert confirm_with_recompute(broken) == 200
     assert confirm_with_recompute("bb22.different") == 409
+
+# ---------- D5：路径真值（外评 05）----------
+
+
+def test_d5_quoted_paths_track_untracked_content(repo):
+    """quotePath=true 时中文未跟踪文件按原始字节读取：内容变了候选必须变。
+
+    旧实现按 `git ls-files` 的转义文本拆路径 → 读不到文件 → 全部记成同一个
+    unreadable 指纹，改过的内容仍能拿旧预览合入。
+    """
+    client, tid, status = _start_task(_write_llm("交付.txt", "version A\n"), repo)
+    assert status == TASK_DONE
+    wt = Path(client.get(f"/api/tasks/{tid}").json()["worktree"])
+    _out(wt, "config", "--local", "core.quotePath", "true")
+
+    before = client.get(f"/api/tasks/{tid}/worktree").json()
+    assert "=== 交付.txt ===" in before["segments"]["untracked"]
+    assert "version A" in before["segments"]["untracked"]
+    (wt / "交付.txt").write_text("version B\n", encoding="utf-8")
+    after = client.get(f"/api/tasks/{tid}/worktree").json()
+    assert after["candidate"] != before["candidate"]
+
+    stale = client.post(
+        f"/api/tasks/{tid}/worktree",
+        json={"action": "merge", "candidate": before["candidate"]},
+    )
+    assert stale.status_code == 409
+
+
+def test_d5_unreadable_candidate_cannot_be_merged(repo):
+    """读不全的候选（.unreadable）不能确认合入：指纹不可信，预览承诺无从保证。"""
+    client, tid, status = _start_task(_write_llm("one.txt", "x\n"), repo)
+    assert status == TASK_DONE
+    wt = Path(client.get(f"/api/tasks/{tid}").json()["worktree"])
+    blocked = wt / "blocked.txt"
+    blocked.write_text("secret\n", encoding="utf-8")
+    blocked.chmod(0)
+    try:
+        d = client.get(f"/api/tasks/{tid}/worktree").json()
+        assert d["candidate"].endswith(".unreadable")
+        r = client.post(
+            f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": d["candidate"]},
+        )
+        assert r.status_code == 409 and "无法完整读取" in r.json()["detail"]
+    finally:
+        blocked.chmod(0o644)

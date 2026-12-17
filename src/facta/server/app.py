@@ -1762,6 +1762,27 @@ def _sandbox_owned(task: Task, binding: WorkspaceBinding | None, wt: Path) -> st
     return ""
 
 
+def _untracked_paths(wt: Path) -> tuple[list[str], str]:
+    """未跟踪文件清单（NUL 分隔原始字节）→ (路径列表, 错误串)。
+
+    路径真值不做「供人阅读」转义：core.quotePath=true 时 `git ls-files` 的文本
+    输出把中文路径写成 "\\344\\272..."，按行拆开当文件名必然读不到——不同内容
+    因此落到同一个 unreadable 指纹，旧预览还能合入改动后的内容（外评 05）。
+    -z 给原始字节，路径里的空格/换行/引号原样保留。
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "ls-files", "-z", "--others", "--exclude-standard"],
+            cwd=wt, capture_output=True, check=False,
+        )
+    except OSError as exc:
+        return [], str(exc)
+    if proc.returncode != 0:
+        return [], (proc.stderr or b"").decode("utf-8", "replace").strip()
+    raw = proc.stdout.decode("utf-8", "surrogateescape")   # 文件系统路径可能非 UTF-8
+    return [p for p in raw.split("\0") if p], ""
+
+
 def _candidate_of(wt: Path, binding: WorkspaceBinding | None = None) -> str:
     """候选标识 = {HEAD 12 位}.{指纹}（P0-2 重做）：指纹覆盖最终可合入内容与目标版本。
 
@@ -1776,7 +1797,7 @@ def _candidate_of(wt: Path, binding: WorkspaceBinding | None = None) -> str:
     if code != 0:
         return ""
     code_d, diff = _git(["diff", "HEAD"], wt)
-    code_u, listing = _git(["ls-files", "--others", "--exclude-standard"], wt)
+    paths, list_err = _untracked_paths(wt)
     target_head = ""
     if binding is not None:
         code_t, target_head = _git(
@@ -1784,17 +1805,16 @@ def _candidate_of(wt: Path, binding: WorkspaceBinding | None = None) -> str:
         )
         if code_t != 0:
             target_head = ""
-    if code_d != 0 or code_u != 0:
+    if code_d != 0 or list_err:
         return f"{head[:12]}.error"
     entries: list[str] = []
-    for line in listing.splitlines():
-        rel = line.strip()
-        if not rel:
-            continue
+    for rel in paths:
         try:
             digest = hashlib.sha256((wt / rel).read_bytes()).hexdigest()
         except OSError:
-            digest = "unreadable"
+            # 读不全都不能进指纹：不同内容会共享同一个「不可读」标记（外评 05），
+            # 这种候选不得被确认合入（_preview_check 拦 .unreadable）。
+            return f"{head[:12]}.unreadable"
         entries.append(f"{rel}:{digest}")
     target_moved = binding is not None and target_head != binding.baseline
     if not diff.strip() and not entries and not target_moved:
@@ -2086,6 +2106,11 @@ def _preview_check(task: Task, action: str, body_candidate: str, candidate: str)
     """
     if action in ("merge", "merge_direct") and not body_candidate:
         raise HTTPException(409, "请先获取预览并确认版本")
+    if action in ("merge", "merge_direct") and candidate.endswith((".error", ".unreadable")):
+        # 外评 05：读不全的候选不能确认合入——指纹不可信时「合入的就是预览内容」无从保证
+        raise HTTPException(
+            409, "候选内容无法完整读取，不能确认合入；请检查沙箱文件后重新生成预览"
+        )
     if not candidate:
         return
     if body_candidate and body_candidate != candidate:
@@ -2289,13 +2314,10 @@ def _segment_cap(text: str) -> str:
     return text if len(text) <= _SEGMENT_CAP else text[:_SEGMENT_CAP] + "\n〔已截断…〕"
 
 
-def _untracked_preview(wt: Path, listing: str) -> str:
+def _untracked_preview(wt: Path, paths: list[str]) -> str:
     """④段预览（P0-2）：未跟踪文件清单 + 内容预览（与指纹同一清单口径）。"""
     blocks: list[str] = []
-    for line in listing.splitlines():
-        rel = line.strip()
-        if not rel:
-            continue
+    for rel in paths:
         try:
             content = (wt / rel).read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
@@ -2321,13 +2343,14 @@ def _segment_view(wt: Path, baseline: str, target_branch: str) -> dict[str, str]
         committed = out_c if code_c == 0 else f"（已提交段检查失败：{out_c}）"
     code_s, out_s = _git(["diff", "--cached"], wt)
     code_u, out_u = _git(["diff"], wt)
-    code_l, out_l = _git(["ls-files", "--others", "--exclude-standard"], wt)
+    paths, list_err = _untracked_paths(wt)
     return {
         "committed": _segment_cap(committed),
         "staged": _segment_cap(out_s if code_s == 0 else f"（已暂存段检查失败：{out_s}）"),
         "unstaged": _segment_cap(out_u if code_u == 0 else f"（未暂存段检查失败：{out_u}）"),
         "untracked": _segment_cap(
-            _untracked_preview(wt, out_l) if code_l == 0 else f"（未跟踪段检查失败：{out_l}）"
+            _untracked_preview(wt, paths) if not list_err
+            else f"（未跟踪段检查失败：{list_err}）"
         ),
     }
 
