@@ -1838,6 +1838,28 @@ def _skill_task_start(
         tasks.save(task)
         return False
     return True
+def _create_task_sandbox(task: Task, binding: WorkspaceBinding | None) -> tuple[Path, str]:
+    """开新沙箱：默认工作区也钉基线（外评 02）。返回 (目录, 错误串)。
+
+    无绑定路径的基线 = 默认仓库当前 HEAD：不记基线时收口已提交段恒空，
+    「全部提交 + 工作区干净」会被判成空沙箱 → 分支连同唯一产物一起删。
+    绑定路径分支名显式生成存 task.worktree_branch（无绑定旧路径按目录名反推）。
+    """
+    if binding is None:
+        repo = wt_module.default_repo_root()
+        code_h, head = _git(["rev-parse", "HEAD"], repo)
+        baseline = head if code_h == 0 else ""
+        wt_dir, err = create_worktree(repo_root=repo, baseline=baseline)
+        if not err and baseline:
+            task.baseline = baseline
+        return wt_dir, err
+    branch = f"agent/{uuid.uuid4().hex[:8]}"
+    wt_dir, err = create_worktree(
+        repo_root=binding.repo_root, branch=branch, baseline=binding.baseline,
+    )
+    if not err:
+        task.worktree_branch = branch
+    return wt_dir, err
 
 
 def _ensure_task_worktree(tasks: TaskStore, task: Task) -> tuple[Path | None, bool]:
@@ -1891,15 +1913,7 @@ def _ensure_task_worktree(tasks: TaskStore, task: Task) -> tuple[Path | None, bo
             )
         task.worktree = ""
         task.worktree_branch = ""
-    if binding is None:
-        wt_dir, err = create_worktree()   # 老行为：Facta 仓，分支目录名同源反推
-    else:
-        branch = f"agent/{uuid.uuid4().hex[:8]}"
-        wt_dir, err = create_worktree(
-            repo_root=binding.repo_root, branch=branch, baseline=binding.baseline,
-        )
-        if not err:
-            task.worktree_branch = branch
+    wt_dir, err = _create_task_sandbox(task, binding)
     if err:
         task.status = TASK_BLOCKED
         task.blocked_reason = f"任务沙箱创建失败：{err}"
@@ -1932,13 +1946,28 @@ def _reset_sandbox_state(task: Task) -> None:
     task.outcome_evidence = ""
 
 
+def _inferred_baseline(wt: Path) -> str:
+    """无绑定旧任务缺基线：默认工作区当前 HEAD 与沙箱 HEAD 的 merge-base 回落。
+
+    推不出共同历史（或默认仓库不可读）返回空串——调用方按「无法证明产物已
+    保留」保守保留沙箱（外评 02：宁多留不误删）。
+    """
+    repo = wt_module.default_repo_root()
+    code_h, head = _git(["rev-parse", "HEAD"], repo)
+    if code_h != 0 or not head:
+        return ""
+    code_mb, mb = _git(["merge-base", head, "HEAD"], wt)
+    return mb if code_mb == 0 else ""
+
+
 def _task_sandbox_closeout(tasks: TaskStore, task: Task, wt: Path | None) -> None:
     """线五①：worker 退出时的沙箱收口（P0 四段判定，S2-1 收口侧）。
 
     归属校验先行（P0-1，_sandbox_owned 同规）：冲突不清不删、如实报「现场
     保留待人工裁决」；四段任一非空（含已提交未合入——P0-2 根因）或检查失败
-    → 保留待显式收口/续跑复用；确认全空才就地清理。基线/目标分支取 Task
-    字段（无绑定时皆空 = 老语义）。
+    → 保留待显式收口/续跑复用；确认全空才就地清理。基线取 Task 字段；旧任务
+    缺基线时按默认工作区 HEAD 回落推断，推不出且无目标分支 = 无法证明「无
+    已提交产物」→ 保守保留（外评 02：默认工作区曾把独有提交当空沙箱删掉）。
     """
     if wt is None:
         return
@@ -1951,7 +1980,14 @@ def _task_sandbox_closeout(tasks: TaskStore, task: Task, wt: Path | None) -> Non
         task.blocked_reason = f"沙箱归属冲突，现场保留待人工裁决：{reason}"
         tasks.save(task)
         return
-    changes = worktree_changes(wt, task.baseline, task.target_branch)
+    baseline = task.baseline or _inferred_baseline(wt)
+    if not baseline and not task.target_branch:
+        logger.warning(
+            "任务 %s 无基线且无法推断，无法证明产物已保留，保留沙箱：%s",
+            task.task_id, wt,
+        )
+        return
+    changes = worktree_changes(wt, baseline, task.target_branch)
     if changes.any():
         return
     if binding is not None:
