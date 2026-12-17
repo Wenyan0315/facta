@@ -267,7 +267,7 @@ export default function ChangePanel({ task, canSettle, readonly, onChanged }) {
             </div>
             {confirmingDiscard ? (
               <div class="tp-confirm-row" data-testid="discard-confirm">
-                <div class="tp-warn">丢弃后沙箱改动不可恢复，确认丢弃？</div>
+                <p class="tp-warn" role="alert">丢弃后沙箱改动不可恢复，确认丢弃？</p>
                 <div class="tp-actions">
                   <button class="tp-btn" disabled={busy} onClick={() => setConfirmingDiscard(false)}>
                     算了

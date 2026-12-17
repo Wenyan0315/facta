@@ -2501,6 +2501,7 @@ def test_task_discard_requires_inline_confirmation(task_server, browser):
     page.goto(f"{base}/tasks?task={task_id}")
     page.get_by_role("button", name="查看文件变更").click()
     page.get_by_test_id("task-diff").wait_for()
+    assert calls["get"] == 1
 
     # 第一次点击只展开确认行，不发写请求；原丢弃按钮让位给确认动作。
     page.get_by_role("button", name="丢弃变更").click()
