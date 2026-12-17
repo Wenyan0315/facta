@@ -714,3 +714,55 @@ def test_b16_ensure_worktree_blocks_foreign_repo_before_run(git_repo, tmp_path):
     assert kept is None and ok is False
     assert task.status == TASK_BLOCKED and "归属校验未通过" in task.blocked_reason
     assert foreign_wt.exists()
+
+
+# ---- B17：可写技能不跨分支（外评 03）----
+
+
+def test_b17_write_skill_requires_checked_out_target_branch(git_repo, monkeypatch):
+    """可写技能直接写工作目录：目标分支 ≠ 当前检出 → 创建即 422，零写入。
+
+    只读技能不写文件，跨分支目标不受限；创建时一致、之后检出被切走的场景
+    由开工核对兜住（下一用例）。
+    """
+    from dataclasses import replace
+
+    from facta.skills import AUTH_READONLY, AUTH_WRITE, SkillSpec
+
+    _git(git_repo, "branch", "review-target")
+    write_spec = SkillSpec(name="demo", system_prompt="写技能", authorization=AUTH_WRITE)
+    read_spec = SkillSpec(name="lite", system_prompt="读技能", authorization=AUTH_READONLY)
+    ctx = replace(_task_ctx(ScriptedLLM([])), skills={"demo": write_spec, "lite": read_spec})
+    monkeypatch.setattr("facta.server.app._maybe_start_queued", lambda *a, **k: None)
+    client = TestClient(create_app(ctx))
+
+    resp = client.post("/api/tasks", json={
+        "goal": "写", "repo_root": str(git_repo),
+        "target_branch": "review-target", "skill": "demo",
+    })
+    assert resp.status_code == 422
+    assert "review-target" in resp.json()["detail"]
+    # 目标 = 当前检出分支 → 正常入队
+    ok = client.post("/api/tasks", json={
+        "goal": "写", "repo_root": str(git_repo), "target_branch": "main", "skill": "demo",
+    })
+    assert ok.status_code == 202
+    # 只读技能不写文件：跨分支目标照旧放行
+    assert client.post("/api/tasks", json={
+        "goal": "读", "repo_root": str(git_repo),
+        "target_branch": "review-target", "skill": "lite",
+    }).status_code == 202
+
+
+def test_b17_write_skill_blocked_when_checkout_drifts(git_repo):
+    """创建后检出被切走：开工核对拦住，不硬跑到错的分支目录。"""
+    store = TaskStore()
+    task = store.create(
+        "写", repo_root=_git(git_repo, "rev-parse", "--show-toplevel"),
+        target_branch="main", baseline=_git(git_repo, "rev-parse", "HEAD"),
+        skill="demo", authorization="write",
+    )
+    _git(git_repo, "checkout", "-q", "-b", "other")
+    wt, ok = app_mod._ensure_task_worktree(store, task)
+    assert wt is None and ok is False
+    assert task.status == TASK_BLOCKED and "main" in task.blocked_reason
