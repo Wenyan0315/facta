@@ -102,7 +102,9 @@
 ## 八、怎么算完成
 
 - [x] 第一条成功路径在 `127.0.0.1:8000` 走通（真实任务 + 浏览器）。真实 `review` 任务运行中，列表卡不刷新即出现「执行中」「进度：search_notes · 刚刚」；已结束任务的「改动待收口」行同屏可见。合入态（「已合入 {sha8}」）由浏览器用例覆盖——真实任务只读，不往本仓库合入。
-- [ ] 第 5 节文案逐字出现；四态（空/加载/失败/完成）各有截图。文案已由浏览器用例逐字断言；截图只覆盖「运行中」「改动待收口」两态，空/加载/失败态缺截图。
+- [x] 第 5 节文案逐字出现；四态（空/加载/失败/完成）各有截图。文案已由浏览器用例逐字断言；四态截图：
+  [空](assets/screenshots/phase2/tasks-empty.png) · [加载](assets/screenshots/phase2/tasks-loading.png) ·
+  [失败](assets/screenshots/phase2/tasks-error.png) · [完成](assets/screenshots/phase2/tasks-done.png)。
 - [x] 后端加法有断言：`last_action` 随 `tool.started` 更新并出现在 `/api/runs`（`test_run_last_action_tracks_last_tool_started`）；`changed_files` 在收口核验后出现在任务视图（`test_task_sandbox_isolation_and_explicit_merge`）。
 - [x] 档位：技能默认 `write` 时选「只读」→ 请求体带 `authorization=readonly`，详情首屏显示「权限：只读」；`readonly` 技能不能选「可写」（`test_composer_permission_tiers_follow_skill_declaration` / `test_composer_readonly_skill_cannot_widen`）。
 - [x] 导航：一级导航无「对话」；任务页「快速问答」入口可进 `/chat`（`test_navigation_drops_chat_and_tasks_page_keeps_quick_chat`）。
@@ -115,7 +117,8 @@
 - 真实运行中任务 `d16b3da9`：卡片依次出现「执行中」→「进度：search_notes · 刚刚」，全程未刷新页面（SSE 驱动）。
 - 真实历史任务：6 条带沙箱的已结束任务显示「改动待收口」（无文件数，因收口统计在此改动之前上线）——与「无记录只带状态词」一致。
 - 权限档位：`/compose` 未选技能时显示「主 Agent 任务逐条确认，不设档位。」；选 `review` 后「只读」选中、「可写（逐条确认）」禁用，提示「该技能声明只读；「可写」不可选。」。
-- 唯一未闭环项：四态截图（见本节第 2 项），不影响功能验收。
+- 四态截图（2026-12-17 补，见 §8 第 2 项）：空态在隔离数据目录（mock 档，侧栏带演示模式徽章）采集；
+  加载态压住 `/api/tasks` 与 SSE 采样；失败态令列表接口返回 500 采样；完成态为真实已结束任务列表。
 
 ## 九、失败时用户看到什么
 
