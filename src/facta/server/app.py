@@ -3846,7 +3846,9 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             or body.expected_candidate != (task.candidate or "")
         ):
             raise HTTPException(409, "交付状态或版本已变化，请重新核对后再验收")
-        if current != (task.candidate or ""):
+        # current 为空 = 沙箱正在被收口移除（worker 线程与确认请求并发），
+        # 不是「内容变了」：此时不判失效，按已记录版本继续（外评 04 的竞态补丁）。
+        if current and current != (task.candidate or ""):
             task.candidate = current
             task_store.save(task)
             raise HTTPException(409, "交付内容已变化，请重新核对版本后再验收")
