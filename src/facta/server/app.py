@@ -1852,8 +1852,22 @@ def _ensure_task_worktree(tasks: TaskStore, task: Task) -> tuple[Path | None, bo
         task.blocked_reason = f"新沙箱归属校验未通过（{conflict}），现场保留待人工裁决"
         tasks.save(task)
         return None, False
+    # 新沙箱 = 新一轮产物：上一轮的处置/候选/检查只描述旧沙箱，必须清掉。
+    # 否则 resume 后点合入会命中旧 disposition 的「清理重试」分支，把新沙箱
+    # 当上次清理残留删掉、还回报旧提交号（外评 2026-12-17 01）。
+    _reset_sandbox_state(task)
     tasks.save(task)
     return wt_dir, True
+
+
+def _reset_sandbox_state(task: Task) -> None:
+    """新沙箱开箱时清空只属于上一个沙箱的处置与版本字段。"""
+    task.disposition = None
+    task.merge_status = "none"
+    task.merge_commit = ""
+    task.candidate = ""
+    task.verifications = []
+    task.outcome_evidence = ""
 
 
 def _task_sandbox_closeout(tasks: TaskStore, task: Task, wt: Path | None) -> None:
@@ -1903,6 +1917,28 @@ def _sandbox_cleared(task: Task) -> bool:
     branch = task.worktree_branch or (f"agent/{wt.name}" if wt is not None else "")
     repo = _sandbox_repo(task, binding)
     return not (branch and _branch_exists(repo, branch))
+
+
+def _disposition_sandbox_matches(task: Task) -> bool:
+    """旧处置是否仍描述当前沙箱（外评 2026-12-17 01）。
+
+    disposition 是沙箱级事实：merge 成功但清理失败时要能重试清理，但同一任务
+    后续 resume 开出的新沙箱绝不能被当成旧残留。新处置记 sandbox 路径；旧落盘
+    无该字段时按候选指纹核对现场，无法证明是同一沙箱就不认。
+    """
+    disp = task.disposition
+    if disp is None:
+        return False
+    if not task.worktree:
+        return True   # 沙箱已清干净：处置仍是任务级结果（幂等重放要用）
+    recorded = disp.get("sandbox")
+    if recorded is not None:
+        return recorded == task.worktree
+    wt = Path(task.worktree)
+    if not wt.is_dir():
+        return False
+    current = _candidate_of(wt, _task_binding(task))
+    return bool(disp.get("candidate")) and disp.get("candidate") == current
 
 
 def _settle_response(status: str, detail: str, cleared: bool) -> dict:
@@ -3831,14 +3867,16 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         if body.action not in _SETTLE_ACTIONS:
             raise HTTPException(400, "action 只能是 merge / discard / reattach / merge_direct / rebind")
         disp = task.disposition
+        same_sandbox = _disposition_sandbox_matches(task)
         if (
-            disp is not None
+            same_sandbox
+            and disp is not None
             and disp.get("action") == body.action
             and disp.get("status") in ("merged", "empty")
             and not _sandbox_cleared(task)
         ):
             return _settle_cleanup_retry(task, task_store)   # M11：仅重试清理，不重复 merge
-        replayed = _settle_replay(task, body.action)
+        replayed = _settle_replay(task, body.action) if same_sandbox else None
         if replayed is not None:
             return replayed
         if not task.worktree:
@@ -3876,6 +3914,8 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             "id": uuid.uuid4().hex,
             "action": body.action,
             "candidate": candidate,
+            # 沙箱身份：后续 resume 开新沙箱时据此判定旧处置不再适用
+            "sandbox": task.worktree,
             "status": status,
             "detail": detail,
             "at": time.time(),
