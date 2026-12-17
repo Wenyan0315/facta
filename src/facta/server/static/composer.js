@@ -111,7 +111,9 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
     const access = skillEntry?.installed
       ? "第三方技能 · 只读：可读目标项目与技能自带资料，不写文件、不联网、不执行脚本。"
       : isReadonly ? "只读 · 可以查阅资料与仓库文件。"
-        : authorization === "write" ? "可申请直接写入目标工作区，受此任务的写入授权约束。"
+        // 外评 07：可写技能是「首批准后本任务免再确认 + 直接写工作目录」，
+        // 不能读成逐条确认或可丢弃（说法与实际授权/撤销能力一致）。
+        : authorization === "write" ? "可写：首次批准后，本任务可继续写入；文件直接写入当前工作目录，Facta 不保留可供丢弃的沙箱副本。"
           : isBound ? "通用工具 · 在目标仓创建隔离工作区，写入受确认规则约束。"
             : "通用工具 · 使用 Facta 默认工作区，可能申请修改文件。";
     find("task-scope").textContent = [access, preset?.delivery || skillEntry?.description]

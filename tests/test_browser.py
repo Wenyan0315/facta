@@ -2147,8 +2147,9 @@ def test_task_detail_loading_empty_and_failure_states(task_server, browser):
 def test_task_detail_coding_context_and_permission_hint(task_server, browser):
     """P0-05 第二批：详情首屏回答「改哪个仓库、哪条分支、我能写吗」。
 
-    只读任务给一句后果说明 + 「去发起一次可写任务」出口；可写任务说明逐次确认；
-    主 Agent 任务服务端恒报 readonly，但写入由逐次确认把关，不能标成只读。
+    只读任务给一句后果说明 + 「去发起一次可写任务」出口；可写技能按真实授权
+    模型说明（首批准后免再确认、直接写工作目录、无沙箱可丢弃）；主 Agent 任务
+    服务端恒报 readonly，但写入由逐次确认把关，不能标成只读。
     """
     base, repo = task_server
     readonly_id = _seed_task(
@@ -2156,8 +2157,12 @@ def test_task_detail_coding_context_and_permission_hint(task_server, browser):
         repo_root=str(repo), target_branch="main",
     )
     write_id = _seed_task(
-        repo.parent, "可写任务的逐次确认", skill="demo", authorization="write",
+        repo.parent, "可写任务的首次确认", skill="demo", authorization="write",
         repo_root=str(repo), target_branch="main",
+    )
+    write_done_id = _seed_task(
+        repo.parent, "可写任务已授权", skill="demo", authorization="write",
+        authorized_write=True, repo_root=str(repo), target_branch="main",
     )
     main_id = _seed_task(repo.parent, "主 Agent 任务不标只读", repo_root=str(repo))
 
@@ -2175,8 +2180,18 @@ def test_task_detail_coding_context_and_permission_hint(task_server, browser):
 
     page.goto(f"{base}/tasks?task={write_id}")
     page.locator(f'[data-testid="task-card"][data-task-id="{write_id}"]').wait_for()
-    assert page.get_by_test_id("task-context-permission").inner_text() == "权限：可写 · 逐次确认"
-    assert "写入前会逐个操作向你确认" in page.get_by_test_id("task-permission-note").inner_text()
+    assert page.get_by_test_id("task-context-permission").inner_text() == "权限：可写 · 首次批准后免确认"
+    write_note = page.get_by_test_id("task-permission-note").inner_text()
+    assert "首次写入前会向你确认；批准后本任务后续写入不再逐次确认" in write_note
+    assert "Facta 不保留可供丢弃的沙箱副本" in write_note
+    assert "合入或丢弃" not in write_note
+
+    page.goto(f"{base}/tasks?task={write_done_id}")
+    page.locator(f'[data-testid="task-card"][data-task-id="{write_done_id}"]').wait_for()
+    assert page.get_by_test_id("task-context-permission").inner_text() == "权限：可写 · 已授权"
+    done_note = page.get_by_test_id("task-permission-note").inner_text()
+    assert "首次写操作已获批准" in done_note
+    assert "Facta 不保留可供丢弃的沙箱副本" in done_note
 
     page.goto(f"{base}/tasks?task={main_id}")
     page.locator(f'[data-testid="task-card"][data-task-id="{main_id}"]').wait_for()
@@ -2809,6 +2824,24 @@ def test_default_workspace_note_write_task_warns(task_server, browser, wt_git_re
     assert wt_git_repo.name in text and "自身仓库" not in text
     assert "可写入" in text and "CI 配置" in text
     assert warning.get_attribute("data-risk") == "write"
+    page.close()
+
+
+def test_write_skill_composer_copy_matches_first_approval_model(task_server, browser):
+    """外评 07：委派面板的可写技能说明与实际授权/撤销能力一致。
+
+    实际行为是「首次批准后本任务免再确认 + 直接写工作目录、没有可丢弃的沙箱」，
+    面板不能读成逐条确认或可丢弃。
+    """
+    base, _repo = task_server
+    page = browser.new_page()
+    page.goto(f"{base}/chat?compose=task")
+    page.wait_for_function("document.querySelector('#task-preset option[value=\"demo\"]')")
+    page.locator("#task-preset").select_option("demo")
+    scope = page.locator("#task-scope").inner_text()
+    assert "首次批准后，本任务可继续写入" in scope
+    assert "Facta 不保留可供丢弃的沙箱副本" in scope
+    assert "逐条" not in scope
     page.close()
 
 
