@@ -877,3 +877,54 @@ def test_r6_target_moved_invalidates_candidate(repo):
     assert (repo / "feat.py").read_text(encoding="utf-8") == "print('feat')\n"   # 合入内容与新预览一致
     assert (repo / "other.py").read_text(encoding="utf-8") == "other\n"          # 目标前进产物不受影响
 
+
+
+def test_resume_after_merge_keeps_second_round_sandbox(repo):
+    """外评 2026-12-17 01：合入后续跑的新沙箱不得被旧 disposition 当清理残留删掉。"""
+    client = _live_client(ScriptedLLM([
+        Message(role="assistant", content="", tool_calls=[
+            _call("write_file", {"path": "one.txt", "content": "A\n"}),
+        ]),
+        Message(role="assistant", content="完成"),
+        Message(role="assistant", content="", tool_calls=[
+            _call("write_file", {"path": "two.txt", "content": "B\n"}),
+        ]),
+        Message(role="assistant", content="完成"),
+    ]))
+    contract = [{
+        "id": "AC1", "statement": "核对交付", "required": True,
+        "evidence": {"kind": "human", "ref": "delivery"},
+    }]
+    tid = client.post(
+        "/api/tasks",
+        json={"goal": "两轮交付", "repo_root": str(repo), "acceptance": contract},
+    ).json()["task_id"]
+
+    def wait_ready() -> dict:
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            view = client.get(f"/api/tasks/{tid}").json()
+            if view["status"] == TASK_WAITING_STEER and view["worktree"]:
+                return view
+            time.sleep(0.05)
+        raise AssertionError(view["status"])
+
+    first = wait_ready()
+    preview = client.get(f"/api/tasks/{tid}/worktree").json()
+    merged = client.post(
+        f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": preview["candidate"]}
+    )
+    assert merged.json()["status"] == "merged" and (repo / "one.txt").is_file()
+
+    resumed = client.post(f"/api/tasks/{tid}/resume", json={"text": "再补一份文件"})
+    assert resumed.status_code == 200, resumed.text
+    second = wait_ready()
+    assert second["worktree"] and second["worktree"] != first["worktree"]
+    preview2 = client.get(f"/api/tasks/{tid}/worktree").json()
+    result = client.post(
+        f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": preview2["candidate"]}
+    )
+    body = result.json()
+    assert body["status"] == "merged", body
+    assert (repo / "two.txt").is_file(), "第二轮文件必须真正落进目标仓"
+    assert "清理重试成功" not in body["detail"]
