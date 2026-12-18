@@ -2,8 +2,10 @@
 
 > 一页式台账：外部评审、产品评审、M5 复审与巡检发现的在册问题，逐条记录**级别 / 证据 / 状态 / 再评估条件**。
 > 状态口径：`已修复`（代码与回归证据齐）、`已覆盖`（有回归测试钉住，无需改码）、
-> `部分`（主路径已修，残余有明确归属）、`待办`（未处理）、`搁置`（用户明确暂不处理）、
-> `待发布`（改动已完成，只等 2.1.0 发布窗口，不算搁置）、`未到期`（触发信号未成立）。
+> `部分`（主路径已修，残余有明确归属）、`待办`（未处理）、`待修`（已定位、需改但不属本轮，
+> 不得顺手改码）、`已知限制/待裁定`（缺陷侧不处理，等设计或产品拍板）、`等 ADR`（产品方向
+> 未定，等后续 ADR 承载）、`搁置`（用户明确暂不处理）、`待发布`（改动已完成，只等发布窗口，
+> 不算搁置）、`未到期`（触发信号未成立）。
 >
 > 维护规则：每轮评审先按 ID 对账并更新本表；本表只记录现状，不充当发布门禁。
 > 历史巡检的 87 项细节仍在 [`docs/robustness-patrol.md`](docs/robustness-patrol.md)，本表只收口高优先级与跨轮次条目。
@@ -16,7 +18,7 @@
 
 | ID | 级别 | 问题（简） | 状态 | 证据位置（当前 main） | 剩余项 |
 |---|---|---|---|---|---|
-| ER-01 | P1 | 未绑定项目时默认以 Facta 仓库为工作区，界面/文档未说明 | **部分** | `composer.js` 默认工作区明示 + write 档警示；`tests/test_browser.py::test_default_workspace_note_*`；`docs/getting-started.md:171` | 默认工作区**行为**未改（ADR 117 裁定）；仅明示落点与写风险 |
+| ER-01 | P1 | 未绑定项目时默认以 Facta 仓库为工作区，界面/文档未说明 | **已知限制/待裁定** | `composer.js` 默认工作区明示 + write 档警示；`tests/test_browser.py::test_default_workspace_note_*`；`docs/getting-started.md:171` | 默认工作区**行为**未改（ADR 117 裁定）；仅明示落点与写风险。是否改行为等产品拍板，缺陷侧不处理 |
 | ER-02 | P2 | pytest 写真实 `data/checkpoints`、`data/recall_xray.jsonl` | **已修复** | `tests/conftest.py:27-74`：session 级 checkpoint sink + 逐用例隔离 checkpoint/x-ray/失败台账/用户记忆；`.github/workflows/ci.yml:79-134` data/git/worktree 卫生闸 | 无（2026-12-06 mac CI 抓到晚到 worker 写真实 checkpoint，已由 session sink 补强） |
 | ER-03 | P2 | 浏览器测试在真实仓库登记 worktree/分支 | **已修复** | `tests/test_browser.py:147-159` 用 `FACTA_AGENT_WORKSPACE` 指向 session 级临时 Git 仓；CI 比对 worktree/分支基线 | 无 |
 | ER-04 | P2 | `data/approvals.json` 与未跟踪笔记无 ignore/备份说明 | **已修复** | `.gitignore:28`（approvals）、`:44/:48`（笔记与 sidecar）；`docs/configuration.md:162-190` 数据表/重置/资产说明 | 无 |
@@ -26,18 +28,18 @@
 | ER-08 | P2 | 安装提示 `pip install "facta[web]"` 不可执行 | **已修复** | `docs/troubleshooting.md:263` 改为本地 wheel 路径 / `-e ".[web]"` | 无 |
 | ER-09 | P2 | 文档称 wheel 不带演示数据，与 #141 后事实相反 | **已修复** | `docs/getting-started.md:184`、`docs/troubleshooting.md:222-226` 改为「随包示例，`facta demo` 灌入」 | 无 |
 | ER-10 | P2 | 支持口径 3.11+ 但 CI 只验 3.12，macOS seatbelt 不跑 | **已修复** | `.github/workflows/ci.yml:17-26` 覆盖 Ubuntu 3.11/3.12 + macOS 3.12；main run `47603108631` 四 job 全绿 | `macos-13` 在本账户不可用，实际用 `macos-latest` |
-| ER-11 | P2 | v2.0.0 后大量修复未发布，无 wheel 渠道 | **待发布** | `README.md:85` 标注源码版本 `2.0.0`；`pyproject` 版本同源 | 待 2.1.0 发布流程（不是搁置；进入发布窗口即关闭） |
+| ER-11 | P2 | v2.0.0 后大量修复未发布，无 wheel 渠道 | **已修复** | GitHub Release `Facta 2.1.0`（`v2.1.0`，2026-12-12 发布）带 `facta-2.1.0-py3-none-any.whl` 与 `facta-2.1.0.vsix`；`README.md:137` 源码版本 `2.1.0`；`docs/release-notes-2.1.0.md:3` 标「正式发布」 | 无（发布窗口已关闭） |
 | ER-12 | P2 | 无问题台账、评审轮次索引、M5 验收报告、SECURITY/CONTRIBUTING | **已修复** | PR #145：`ISSUE_LEDGER.md`、`docs/reviews/README.md` 轮次索引、`m5-acceptance-report.md`、`SECURITY.md`、README 导航均已落地；`CONTRIBUTING.md` 补上（贡献入口 / 本地测试与静态检查 / 四问+视角自检 / 提交规范，正文只指向既有文档不重复） | 无 |
 | ER-13 | P2 | 语义检索降级在界面不可见 | **已修复** | `src/facta/server/static/app.js`（`loadEnvBadge`）消费 `rag_mode`/`rag_reason`：降级显示「检索 词袋（降级）」、`title` 给出原因；`tests/test_browser.py::test_env_badge_shows_rag_degradation` 用真降级服务断言；README / getting-started / troubleshooting 同步 | 无 |
 | ER-14 | P3 | README ADR 计数过期（118→119） | **已修复** | `README.md:152-153`、`:245`、`:277`、`:279` 均为 119 | 无 |
 | ER-15 | P3 | README 结构描述漂移（入口数/evalkit 位置/模块树） | **已修复** | `README.md:175` 八入口；`:234-241` 模块树含 `evalkit/` 与 `demo.py` | 无 |
 | ER-16 | P3 | demo 横幅在 stdout 非终端时丢失 | **已修复** | `src/facta/demo.py:168-169` `exec` 前 `flush()`；`tests/test_demo.py:135-142` 断言 flush | 无 |
 | ER-17 | P3 | 空数据根重建图谱返回 500 | **已修复** | `app.py:3522-3532` 捕获 `FileNotFoundError/RuntimeError` 返回 503 | 无 |
-| ER-18 | P3 | `.env` 权限、CI permissions、actions 弃用、`graph.json` 入库 | **部分（设计冲突，非普通缺陷）** | `.github/workflows/ci.yml` 已有 `permissions: contents: read` 与 actions v5/v6；`.env` 本地 `chmod 600` | **`data/graph.json` 未按运行态移除不是遗漏**：与 ADR 035（graph.json 进 git）、ADR 052（记忆写围栏含 graph.json）、`docs/architecture.md:139`、`docs/configuration.md:153/189` 的资产口径正面冲突；需先改设计口径，再谈移除 |
+| ER-18 | P3 | `.env` 权限、CI permissions、actions 弃用、`graph.json` 入库 | **已知限制/待裁定**（设计冲突，非普通缺陷） | `.github/workflows/ci.yml` 已有 `permissions: contents: read` 与 actions v5/v6；`.env` 本地 `chmod 600` | **`data/graph.json` 未按运行态移除不是遗漏**：与 ADR 035（graph.json 进 git）、ADR 052（记忆写围栏含 graph.json）、`docs/architecture.md:139`、`docs/configuration.md:153/189` 的资产口径正面冲突；需先改设计口径，再谈移除。缺陷侧不处理，等设计裁定 |
 | ER-19 | P3 | 零散文档漂移（入口数/评审命名/验收数字） | **已修复** | `docs/getting-started.md:238` 「四个入口」；`docs/reviews/README.md:13-14` 同日多轮后缀；验收数字已更新 | 无 |
 
 **复核纠偏**：ER-13 原台账写「侧栏徽章展示」与代码不符——`rag_mode` 只进了 `/api/status` 与测试，
-前端没有消费；已按代码改为 **部分**，剩余 UI 徽章已于本轮补齐（见上表）。ER-01 原「搁置」改为 **部分**（明示已做、行为未改）。
+前端没有消费；已按代码改为 **部分**，剩余 UI 徽章已于本轮补齐（见上表）。ER-01 原「搁置」改为 **已知限制/待裁定**（明示已做、行为按 ADR 117 未改）。
 ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoints`：单用例级 patch 在 teardown
 后回落到真实目录，已补 session 级 checkpoint sink（`tests/conftest.py:27-74`），并核验全量测试前后
 `data/checkpoints` 文件数不变。ER-18 的 `graph.json` 部分经复核与既有设计冲突，本轮**只登记不动手**。
@@ -57,10 +59,10 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 
 ## 3. 再评估触发条件
 
-- **ER-01 行为侧**：默认工作区策略一旦拍板（或用例反馈「任务跑错目录」）再复评；「明示」与写风险提示已落地，行为本身仍维持 ADR 117 裁定。
+- **ER-01 行为侧**：已按 **已知限制/待裁定** 登记；默认工作区策略一旦拍板（或用例反馈「任务跑错目录」）再复评。「明示」与写风险提示已落地，行为本身仍维持 ADR 117 裁定。
 - **ER-13**：已关闭；若侧栏徽章不再消费 `rag_mode` / `rag_reason`，以新的证据位置重开。
-- **ER-18 graph.json 残余**：与 ADR 035（进 git）、ADR 052（写围栏）及 `docs/architecture.md` / `docs/configuration.md` 的资产口径冲突；要按运行态移除，须先改 ADR 与文档，再 `git rm --cached` + `.gitignore`。本轮只登记冲突，未动；这是设计取舍，不是普通缺陷。
-- **ER-11**：等 2.1.0 发布窗口打开后执行发布并关闭；状态为 **待发布**，不是搁置。
+- **ER-18 graph.json 残余**：已按 **已知限制/待裁定** 登记；与 ADR 035（进 git）、ADR 052（写围栏）及 `docs/architecture.md` / `docs/configuration.md` 的资产口径正面冲突。要按运行态移除，须先改 ADR 与文档，再 `git rm --cached` + `.gitignore`；缺陷侧不动。这是设计取舍，不是普通缺陷。
+- **ER-11**：已关闭（`v2.1.0` 于 2026-12-12 发布，wheel 与 vsix 附件齐全）；若发布渠道再次断档，以新证据重开。
 - **ER-12**：已关闭（`CONTRIBUTING.md` 落地）；若贡献入口再次分叉（例如加 CI 之外的提交要求），以新证据重开。
 - **M5-FU-01/02/03/04**：若相关代码重构触及归属校验、候选指纹或审批恢复，先跑对应 R1–R11 回归，再更新本表。
 - **任何标 `已覆盖` 的条目**：只证明有回归测试钉住；真实仓库 + 真实模型试用仍按 `m5-acceptance-report.md` §未覆盖 执行。
@@ -73,7 +75,7 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
   - ADR 035 五拍板之一即「**graph.json 进 git**」，定位是 notes 的结构化投影、可审查可 diff 的知识资产；
   - ADR 052 把 `graph.json` 列入 `MEMORY_WRITE_FENCE`（notes / learned / graph.json），按记忆资产管理；
   - `docs/architecture.md:139` 与 `docs/configuration.md:153/189` 都写明「进 git」「是资产，不是缓存，不要直接删」。
-- **结论**：按用户「冲突就先只报告不动手」的口径，本轮不执行 `git rm --cached` 与 `.gitignore` 变更。
+- **结论**：按 **已知限制/待裁定** 登记，缺陷侧不处理；不执行 `git rm --cached` 与 `.gitignore` 变更。
   若确认要转运行态，需先改 ADR 035/052 与上述文档口径，再移除跟踪并补「可由重建接口再生」说明。
 
 ## 5. 产品评审 2026-12-10（PROD-20261210）
@@ -122,13 +124,13 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 
 | ID | 项 | 状态 | 证据 | 残余 / 再评估条件 |
 |---|---|---|---|---|
-| R3 | 按风险选择 Verifier 的收益 | **部分** | 51 条真实 Task 快照（V0 41 / V2 10，显式契约 0）离线回放：V2 中 3 条「最新真实检查 failed 却已 done」的已确认坏交付，风险门回放全部拦下（3/3）；3 条好交付不误伤；4 条无检查/候选证据如实落 pending。门自身 0 次 LLM 调用、0 Token、单任务中位 2.8µs、最大 24µs；V0 不新增检查 | **不是门失效，是接线缺口**：真实记录里没有一条任务带契约，`risk_level` 目前只是展示/派生字段，V2 无契约交付仍按旧语义 `done`。关闭条件：① 首个真实 V2 契约任务按门收官并被复核；或 ② 产品拍板「V2 无契约自动派生证据要求」（会改变旧任务收官语义，须单独立项，不在本 PR 动手） |
+| R3 | 按风险选择 Verifier 的收益 | **部分（需拍板）** | 51 条真实 Task 快照（V0 41 / V2 10，显式契约 0）离线回放：V2 中 3 条「最新真实检查 failed 却已 done」的已确认坏交付，风险门回放全部拦下（3/3）；3 条好交付不误伤；4 条无检查/候选证据如实落 pending。门自身 0 次 LLM 调用、0 Token、单任务中位 2.8µs、最大 24µs；V0 不新增检查 | **不是门失效，是接线缺口**：真实记录里没有一条任务带契约，`risk_level` 目前只是展示/派生字段，V2 无契约交付仍按旧语义 `done`。关闭条件：① 首个真实 V2 契约任务按门收官并被复核；或 ② 产品拍板「V2 无契约自动派生证据要求」（会改变旧任务收官语义，须单独立项，不在本 PR 动手） |
 
 **结论与限制**：
 
 - 「省验证成本」只在机制自身成立：纯确定性判定、零 LLM、微秒级；**没有**与「全量 LLM 回验」基线做对照，不换算成金额节省。
 - 「没放过坏交付」只在有证据可比对的 V2 回放里成立；语料来自本机运行记录、夹具/脚本任务占比高、样本 51 条，不外推总体漏检率。
-- 因此 R3 保持 **部分**，不为了关账转 fixed；本次交付的是可复跑证据与明确的剩余归属。
+- 因此 R3 保持 **部分（需拍板）**，不为了关账转 fixed；本次交付的是可复跑证据与明确的剩余归属。
 
 ## 7. 外部评审 AI 内核 R4 技能评测（2026-12-12）
 
@@ -162,8 +164,8 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 | N3 | 首页「最近的变更」名不符实 | §17.2 L639 | **已修复** | PR #227：`frontend/src/code/App.jsx` 标题改「最近任务」，列表取数/排序/链接不变；`test_coding_entry_creates_task_and_lists_change` 增加 `#code-recent-title` 断言；构建产物重建 | 空状态原文不含「变更」，未改；逐文件变更列表留待有变更事实后另立 |
 | N4 | 任务交付面板 | §17.2 L640 | **已修复** | 随 `PROD-P0-05` 批次 4 落地（PR #223／#225）：变更面板四态与四段 diff、检查面板五种结果、验收面板常驻主列；[PRD](docs/prd-task-delivery-panels.md)、[验收](docs/acceptance-task-delivery-panels.md)。编号口径保持 `PROD-P0-05`，不另立 `PROD-P0-06`（该编号已用于审批摘要） | 不新增接口、不改执行链路；十分钟首条任务人工验收仍缺首次用户样本（见 §5.2） |
 | N5 | 十分钟真人首任务、第三方技能真实模型任务缺证据 | §17.1 L631、§17.3 L648 | **部分**（真实模型+第三方技能有首任务证据；真人计时未做） | 见 §10：真实第三方技能 `brand-guidelines` 经 ZIP 链路安装，真实 `deepseek-flash` 任务 `721f559e2da04cc19620eb103a219b8a` 到 `done`（4 次调用、9028/6960 tokens、¥0.022948） | N5 的「1 名→5 名真人 10 分钟计时」仍未做；N6 仍需产品裁定 |
-| N6 | 第二轮复用（对话「作为任务执行」、资料附件、技能版本） | §17.3 L649 | **需裁定** | — | 产品方向与优先级，待 ADR 121 后续实现 ADR |
-| N7 | 第三轮从 Coding 扩到个人助手 | §17.3 L650 | **需裁定** | — | 与 ADR 121 第 4 节 D01 A/B 裁定联动 |
+| N6 | 第二轮复用（对话「作为任务执行」、资料附件、技能版本） | §17.3 L649 | **等 ADR** | — | 产品方向与优先级未定，等 ADR 121 后续实现 ADR 承载 |
+| N7 | 第三轮从 Coding 扩到个人助手 | §17.3 L650 | **等 ADR** | — | 与 ADR 121 第 4 节 D01 A/B 裁定联动，等后续 ADR |
 
 ## 9. 用户报告文案缺陷（2026-12-13，UX-20261213-01）
 
@@ -184,7 +186,7 @@ ER-02 复核时 mac CI 卫生闸仍抓到晚到 worker 写真实 `data/checkpoin
 |---|---|---|---|---|---|
 | RM-20261213-01 | P1 | 外评 2026-12-12 §17 N5/N6：「真实模型 + 第三方只读技能」缺首任务证据 | **部分** | 真实第三方技能 `brand-guidelines`（anthropics/skills @ `c82f95b`）经 ZIP 链路安装为 `sk_cb4b0cf81f88b9d1`；真实 `deepseek-flash` 任务 `721f559e2da04cc19620eb103a219b8a` 到 `done`；4 次调用、9028/6960 tokens、¥0.022948；工具序列 `list_dir → read_file → search_code → read_skill_resource` | N5 的「1 名→5 名真人 10 分钟计时」未做；GitHub 目录链路在本机因 CA/网络不可用，改用 ZIP |
 | RM-20261213-02 | P1 | R4 残余：Skill Eval 未接 judge，真实模型只判硬断言 | **已修复** | `evals/skills_runner.py` 接入 `--judge-provider`/`--judge-model`，judge 收真实工具 trace；`tests/test_skill_eval.py` 覆盖 trace 与解析失败 not_run；真实两轮 judge 5/5、4/5、5/5，裁判 tokens/cost 单独入账 | 跨供应商裁判未成立：siliconflow 连续降级，实际裁判为 `deepseek-chat`（同家偏好，已登记） |
-| RM-20261213-03 | P2 | `review-clean-code` 的硬断言 `!虚构` 误伤合法引用，两轮稳定 FAIL（judge 均 5/5、4/5） | **待办（需裁定）** | 结果文件两轮 `pass=False`，失败项均为 `!虚构`；答案引用了 README/spec 的「不得虚构问题条目」 | 收窄断言属评测契约变更，按 Spec §4 不在本轮改；需人审后改例并在 `evals/skills/review/README.md` 留版本记录 |
+| RM-20261213-03 | P2 | `review-clean-code` 的硬断言 `!虚构` 误伤合法引用，两轮稳定 FAIL（judge 均 5/5、4/5） | **待修** | 结果文件两轮 `pass=False`，失败项均为 `!虚构`；答案引用了 README/spec 的「不得虚构问题条目」；judge 与硬断言结论相反 | 收窄断言属评测契约变更，按 Spec §4 不在本轮改；需人审后改例并在 `evals/skills/review/README.md` 留版本记录。**本轮只登记，不碰代码** |
 
 **再评估触发**：siliconflow judge 可用时复跑跨供应商；`!虚构` 收窄方案经人审后复跑；N5 真人计时启动时补 N5/N6 全量口径。
 
@@ -204,7 +206,19 @@ collector。按 ADR 120 §2，本轮不碰用户可见面，只登记问题单 +
 **再评估触发**：工具错误/拒绝文案改动、或采集端接入 OTLP 时，复跑 `tests/test_obs.py` 并核对
 `docs/configuration.md` §3.6 的开关口径；任何「观测反向影响执行」的迹象按 P1 重开。
 
-## 12. 运行时数据结构版本化 2026-12-13（ADR 125）
+## 12. 审批等待持久计时 2026-12-13（ADR 124）
+
+问题单来源：用户要求审批等待不再靠 0.2s 轮询，且进程重启后「这项审批本该何时超时」
+不能丢。按 ADR 120 §2，本轮改动面是审批项的加法字段与等待唤醒方式；用户可见的
+「超时按已拒绝呈现」由 [PRD](docs/prd-approval-durable-timer.md) 承载。
+
+| ID | 级别 | 问题（简） | 状态 | 证据 | 剩余项 |
+|---|---|---|---|---|---|
+| APR-01 | P2 | 审批等待在 worker 内 0.2s 轮询；deadline 只在调用栈里，进程重启即丢；编辑参数可能顺延超时 | **已修复** | `src/facta/server/run_store.py`：`ApprovalItem.deadline_at` / `decided_by`、`expire()`、`ensure_deadline()`、变更唤醒面；`src/facta/server/app.py:908-935` 改为 Event 等待；`Run.request_confirm` 改条件变量；`tests/test_approvals.py` 的 7 条计时用例 + `tests/test_approval_flow.py` 的超时/重启/取消即时唤醒 4 条；CI run `49113010168` 四 job 全绿（ADR 124 §验收） | 停机期间没有后台扫描线程（deadline 在下一次等待者或裁决入口判定）；倒计时 UI 不做；降级到旧版本会丢新字段（ADR 124 风险 4） |
+
+**再评估触发**：`FACTA_APPROVAL_TIMEOUT_S` 语义变化、审批等待再次出现轮询，或倒计时 UI 立项时。
+
+## 13. 运行时数据结构版本化 2026-12-13（ADR 125）
 
 问题单来源：用户要求「运行时数据格式演进不许靠猜」——会话/任务/Run/审批/账本/子任务
 都是文件即真值源，却没有版本字段；升级（尤其回滚）后旧代码会把新格式按旧语义解释。

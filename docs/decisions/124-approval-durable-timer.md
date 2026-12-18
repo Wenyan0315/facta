@@ -1,6 +1,6 @@
 # ADR 124：审批等待的持久化计时——deadline 落盘 + 事件唤醒（去 0.2s 轮询）
 
-- 状态：**草案，待评审**（2026-12-13 起草）｜日期：2026-12-13
+- 状态：**已实现（2026-12-13 合入 #238）**｜日期：2026-12-13｜实现：`0ddb314`
 - 上游：[019](019-s4b-terminal-confirm.md)（L2 确认挂起）、
   [038](038-run-checkpoint.md)/[040](040-run-checkpoint-impl.md)（不引外部 runtime、
   底片唯一真值源、恢复不重放）、[054](054-confirm-approval-trace.md)（确认与审批追踪）、
@@ -9,6 +9,8 @@
   [122](122-run-auto-resume.md)（Run 级自动续跑、审批项按 id 复用）、
   [120](120-product-flow-in-dev-loop.md)（语义变化走 ADR、用户可见变化走 PRD）
 - 配套 PRD：[prd-approval-durable-timer.md](../prd-approval-durable-timer.md)
+- 实现与 CI：commit `0ddb314`（PR #238）；CI run `49113010168` 的
+  Ubuntu 22.04 / 3.11、Ubuntu 22.04 / 3.12、macOS / 3.12 与 vscode 四个 job 全绿。
 
 ## 背景
 
@@ -150,17 +152,37 @@ deadline 三者任一发生即被唤醒。**不新增计时线程**：deadline �
 | 5 | 多个实例同写一个 approvals.json | 沿用 122 的「单进程本地盘」前提；变更唤醒面按路径共享，但跨进程不广播 |
 | 6 | 测试把「无 deadline」断言成「永不超时」 | 默认关的用例逐字保留；超时用例显式设 `FACTA_APPROVAL_TIMEOUT_S`，不污染其它测试 |
 
-## 验收（实现 PR 必须逐条给出证据）
+## 验收（2026-12-14 按当前 main 复核）
 
-- [ ] 默认 `FACTA_APPROVAL_TIMEOUT_S` 未设置：审批项 `deadline_at=0`，等待/取消/
-      裁决行为与今天一致，既有审批流与 kill-resume 用例零放宽；
-- [ ] 设置 `FACTA_APPROVAL_TIMEOUT_S=0.2`：pending 项写出 deadline，到点自动
-      `rejected`，`decided_by="timeout"`，工具未执行，Run 继续收尾；
-- [ ] 等待路径不再调用 `time.sleep(0.2)`：`_ApprovalFlow._wait_for` 与
-      `Run.request_confirm` 均由 Event/Condition 唤醒（代码审查 + 取消即时唤醒用例）；
-- [ ] deadline 落盘后重建 store / 重建 app 仍在；已到期的 pending 项被恢复的
-      Run 复用时立即拒绝，不新建第二张审批卡；
-- [ ] 编辑审批项不延长 deadline，超时后迟到裁决返回原拒绝；停机期间已过期的
-      pending 项被迟到 `decide` 命中时也按超时拒绝，不复活；
-- [ ] `pytest` / `ruff` / `mypy` 全绿，ADR 122 的 `test_resume.py` 与 kill-resume
-      场景零回归。
+- [x] 默认 `FACTA_APPROVAL_TIMEOUT_S` 未设置：审批项 `deadline_at=0`，等待/取消/
+      裁决行为与今天一致——`tests/test_approvals.py` 的
+      `test_timeout_switch_defaults_off_and_writes_no_deadline`、
+      `tests/test_approval_flow.py::test_timeout_switch_off_keeps_no_deadline`；
+      既有审批流用例未放宽。
+- [x] 设置 `FACTA_APPROVAL_TIMEOUT_S=0.2`：pending 项写出 deadline，到点自动
+      `rejected`，`decided_by="timeout"`，工具未执行，Run 继续收尾——
+      `tests/test_approvals.py::test_expire_only_pending_and_idempotent`、
+      `tests/test_approval_flow.py::test_timeout_rejects_and_run_continues`
+      （断言 `calls == []`、`confirm.resolved.timed_out is True`）。
+- [x] 等待路径不再调用 `time.sleep(0.2)`：`_ApprovalFlow._wait_for` 在
+      `src/facta/server/app.py:908-935` 用 `ApprovalStore` 变更唤醒 + Run 取消唤醒 +
+      `Event.wait(剩余)`；`Run.request_confirm` 在
+      `src/facta/server/run_store.py:322-325` 改为条件变量谓词；
+      `tests/test_approval_flow.py::test_cancel_wakes_approval_wait_without_waiting_poll_interval`
+      钉住取消即时唤醒。
+- [x] deadline 落盘后重建 store / 重建 app 仍在；已到期的 pending 项被恢复的
+      Run 复用时立即拒绝，不新建第二张审批卡——
+      `tests/test_approvals.py::test_timeout_env_stamps_deadline_and_survives_restart`、
+      `tests/test_approval_flow.py::test_expired_pending_reused_after_restart_rejects_without_second_card`。
+- [x] 编辑审批项不延长 deadline，超时后迟到裁决返回原拒绝；停机期间已过期的
+      pending 项被迟到 `decide` 命中时也按超时拒绝，不复活——
+      `tests/test_approvals.py::test_edit_carries_original_deadline_and_addressability`、
+      `::test_ensure_deadline_never_extends_existing`、
+      `::test_late_user_decision_after_timeout_returns_original_rejection`、
+      `::test_decision_entry_rejects_pending_item_past_deadline`。
+- [x] `pytest` / `ruff` / `mypy` 全绿，ADR 122 的 `test_resume.py` 零回归——
+      CI run `49113010168` 全量测试通过；2026-12-14 本地复核四个文件
+      （`tests/test_resume.py`、`tests/test_checkpoint.py`、`tests/test_approvals.py`、
+      `tests/test_approval_flow.py`）为 88 passed，`ruff` 与 `mypy` 均通过。
+- [ ] **未验证**：`evals/resume_eval.py` 的 kill-resume 场景未在本轮复跑
+      （需要真实模型凭据）；只确认既有审批/恢复单测与 CI 全量测试零回归。
