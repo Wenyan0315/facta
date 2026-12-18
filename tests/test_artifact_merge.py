@@ -1054,29 +1054,43 @@ def test_d4_command_evidence_before_edit_is_not_verified(repo):
 
 
 def test_d4_confirm_tolerates_vanishing_candidate(repo, monkeypatch):
-    """确认与沙箱收口并发：候选读空（目录被移除中）不算「内容变了」。
+    """确认与沙箱收口并发：候选读空/读坏（目录被移除中）不算「内容变了」。
 
-    回归：macOS CI 上收口线程删空沙箱与人工确认交错，`_candidate_of` 读空导致
-    409，用户看到的是「版本已变化」而其实只是沙箱在收尾。
+    回归：macOS CI 上收口线程删空沙箱与人工确认交错，`_candidate_of` 在目录
+    删到一半时先拿到 HEAD、后几条 git 命令失败，返回非空的 `.error` 候选——
+    只看「读空」不够。只有「读得到且确实不同」才 409。
     """
-    llm = ScriptedLLM([
-        Message(role="assistant", content="", tool_calls=[
-            _call("write_file", {"path": "one.txt", "content": "x\n"}),
-        ]),
-        Message(role="assistant", content="完成"),
-    ])
-    client = _live_client(llm)
-    resp = client.post("/api/tasks", json={
-        "goal": "交付文件",
-        "repo_root": str(repo),
-        "acceptance": [{
-            "id": "AC1", "statement": "核对交付", "required": True,
-            "evidence": {"kind": "human", "ref": "review"},
-        }],
-    })
-    tid = resp.json()["task_id"]
-    _wait_status(client, tid, {TASK_WAITING_STEER})
+    # 每个任务用全新 client + ScriptedLLM：共享 LLM 会在第一个任务耗尽脚本，
+    # 后面的任务不写文件 → 空沙箱被收口，确认时 workspace 已是 None，
+    # 「读得到且不同」的 409 分支永远走不到（测试自身的时序陷阱）。
+    # patch 只在「等完 verdict、确认前」生效，确认后复位：每个任务的 verdict
+    # 都捕获真实候选，broken 值只影响确认侧的重算。
+    real_candidate = app_mod._candidate_of
 
-    monkeypatch.setattr(app_mod, "_candidate_of", lambda wt, binding=None: "")
-    r = client.post(f"/api/tasks/{tid}/acceptance/AC1/confirm", json={"status": "passed"})
-    assert r.status_code == 200 and r.json()["status"] == TASK_DONE
+    def confirm_with_recompute(recompute: str) -> int:
+        client = _live_client(ScriptedLLM([
+            Message(role="assistant", content="", tool_calls=[
+                _call("write_file", {"path": "one.txt", "content": "x\n"}),
+            ]),
+            Message(role="assistant", content="完成"),
+        ]))
+        resp = client.post("/api/tasks", json={
+            "goal": "交付文件",
+            "repo_root": str(repo),
+            "acceptance": [{
+                "id": "AC1", "statement": "核对交付", "required": True,
+                "evidence": {"kind": "human", "ref": "review"},
+            }],
+        })
+        _wait_status(client, resp.json()["task_id"], {TASK_WAITING_STEER})
+        monkeypatch.setattr(app_mod, "_candidate_of", lambda wt, binding=None: recompute)
+        r = client.post(
+            f"/api/tasks/{resp.json()['task_id']}/acceptance/AC1/confirm",
+            json={"status": "passed"},
+        )
+        monkeypatch.setattr(app_mod, "_candidate_of", real_candidate)
+        return r.status_code
+
+    for broken in ("", "aa11.error", "aa11.unreadable"):
+        assert confirm_with_recompute(broken) == 200
+    assert confirm_with_recompute("bb22.different") == 409
