@@ -3848,7 +3848,11 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             raise HTTPException(409, "交付状态或版本已变化，请重新核对后再验收")
         # current 为空 = 沙箱正在被收口移除（worker 线程与确认请求并发），
         # 不是「内容变了」：此时不判失效，按已记录版本继续（外评 04 的竞态补丁）。
-        if current and current != (task.candidate or ""):
+        # 任务尚未落过交付版本（task.candidate 为空）时同理不判失效：新任务的
+        # 默认工作区一旦开箱，干净工作区也会算出「<HEAD>.clean」指纹，若拿来和
+        # 空版本比，确认会先撞 409、抢在「非 human 判据 422」前面，状态码随
+        # worker 建沙箱的时序漂移（ubuntu 快、macOS 慢，同一提交两套结果）。
+        if task.candidate and current and current != task.candidate:
             task.candidate = current
             task_store.save(task)
             raise HTTPException(409, "交付内容已变化，请重新核对版本后再验收")
