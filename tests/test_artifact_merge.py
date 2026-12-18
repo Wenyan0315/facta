@@ -1051,3 +1051,32 @@ def test_d4_command_evidence_before_edit_is_not_verified(repo):
     assert view["verifications"]
     assert view["verifications"][-1]["candidate"] != view["candidate"]
     assert view["acceptance_results"][0]["status"] == "not_run"
+
+
+def test_d4_confirm_tolerates_vanishing_candidate(repo, monkeypatch):
+    """确认与沙箱收口并发：候选读空（目录被移除中）不算「内容变了」。
+
+    回归：macOS CI 上收口线程删空沙箱与人工确认交错，`_candidate_of` 读空导致
+    409，用户看到的是「版本已变化」而其实只是沙箱在收尾。
+    """
+    llm = ScriptedLLM([
+        Message(role="assistant", content="", tool_calls=[
+            _call("write_file", {"path": "one.txt", "content": "x\n"}),
+        ]),
+        Message(role="assistant", content="完成"),
+    ])
+    client = _live_client(llm)
+    resp = client.post("/api/tasks", json={
+        "goal": "交付文件",
+        "repo_root": str(repo),
+        "acceptance": [{
+            "id": "AC1", "statement": "核对交付", "required": True,
+            "evidence": {"kind": "human", "ref": "review"},
+        }],
+    })
+    tid = resp.json()["task_id"]
+    _wait_status(client, tid, {TASK_WAITING_STEER})
+
+    monkeypatch.setattr(app_mod, "_candidate_of", lambda wt, binding=None: "")
+    r = client.post(f"/api/tasks/{tid}/acceptance/AC1/confirm", json={"status": "passed"})
+    assert r.status_code == 200 and r.json()["status"] == TASK_DONE
