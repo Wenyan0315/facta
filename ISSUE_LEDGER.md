@@ -229,11 +229,11 @@ P0 修复以「产物真实落点」为验收，不以响应码/任务状态代�
 
 | ID | 级别 | 问题（简） | 状态 | 证据 | 剩余项 |
 |---|---|---|---|---|---|
-| ER-1217-01 | P0 | 合入后续跑：第二轮合入被判为「清理重试」，删新沙箱并回报旧提交 | **已修复** | `app.py` 新沙箱开箱清空沙箱级处置（`_reset_sandbox_state`）；旧 disposition 带 `sandbox` 身份，`_disposition_sandbox_matches` 只对同一沙箱重放/重试清理；`tests/test_artifact_merge.py::test_resume_after_merge_keeps_second_round_sandbox` | 无 |
-| ER-1217-02 | P0 | 默认工作区沙箱未记基线，独有提交被当空沙箱清理 | **待办** | 外部评审 01/02 | 待修复 |
-| ER-1217-03 | P0 | 可写技能目标分支与实际写入位置不一致（直接写当前检出目录） | **待办** | 外部评审 03 | 待修复 |
-| ER-1217-04 | P1 | 人工确认与命令检查可给新文件版本错误放行 | **待办** | 外部评审 04 | 待修复 |
-| ER-1217-05 | P1 | `core.quotePath` 下中文文件名读不到，内容变化不换指纹 | **待办** | 外部评审 05 | 待修复 |
-| ER-1217-06 | P1 | 技能验收 file 判据回落到 Facta 自身工作区 | **待办** | 外部评审 06 | 待修复 |
-| ER-1217-07 | P1 | 写入权限/撤销能力文案互相矛盾（可写技能无沙箱副本） | **待办** | 外部评审 07 | 待修复（先 PRD） |
-| ER-1217-08 | P2 | 任务列表/事件流逐任务拉 Git 分支头，归档与分页不减少调用 | **待办** | 外部评审 08 | 待修复 |
+| ER-1217-01 | P0 | 合入后续跑：第二轮合入被判为「清理重试」，删新沙箱并回报旧提交 | **已修复** | PR #244：新沙箱开箱清空沙箱级处置（`_reset_sandbox_state`）；旧 disposition 带 `sandbox` 身份，`_disposition_sandbox_matches` 只对同一沙箱重放/重试清理；`tests/test_artifact_merge.py::test_resume_after_merge_keeps_second_round_sandbox` | 无 |
+| ER-1217-02 | P0 | 默认工作区沙箱未记基线，独有提交被当空沙箱清理 | **已修复** | PR #245：无绑定开箱钉默认仓库 HEAD 为 `task.baseline`（`_create_task_sandbox`），旧任务缺基线按 merge-base 回落，推不出即保留现场（`_inferred_baseline`）；`tests/test_artifact_merge.py::test_d2_*` | 无 |
+| ER-1217-03 | P0 | 可写技能目标分支与实际写入位置不一致（直接写当前检出目录） | **已修复** | PR #246：`_skill_write_branch_conflict` 在创建（422）与开工（blocked）两处核对「目标分支 = 当前检出」，不替用户切分支；`tests/test_workspace_binding.py::test_b17_*` | 待定：是否给可写技能配沙箱（权限模型变更，需 ADR） |
+| ER-1217-04 | P1 | 人工确认与命令检查可给新文件版本错误放行 | **已修复** | PR #247/#252/#253：`_capture_candidate` 在 verdict 落真实候选；确认侧重算，读得到且不同才 409；命令证据按候选失效；收口竞态下读空/`.error`/`.unreadable` 不误判（收口先清路径字段再删目录）；`tests/test_artifact_merge.py::test_d4_*` | 无 |
+| ER-1217-05 | P1 | `core.quotePath` 下中文文件名读不到，内容变化不换指纹 | **已修复** | PR #248：`_untracked_paths` 用 `git ls-files -z` 原始字节；读不全候选记 `.unreadable`，merge/merge_direct 409；`tests/test_artifact_merge.py::test_d5_*` | 无 |
+| ER-1217-06 | P1 | 技能验收 file 判据回落到 Facta 自身工作区 | **已修复** | PR #249：`_acceptance_workspace` = 沙箱 > repo_root > 默认工作区，执行侧与确认侧同源；`tests/test_acceptance_verifier.py::test_file_evidence_uses_task_repo_not_facta_workspace` | 无 |
+| ER-1217-07 | P1 | 写入权限/撤销能力文案互相矛盾（可写技能无沙箱副本） | **已修复** | PR #250：先定稿 `docs/prd-task-write-permission-copy.md` + `docs/acceptance-task-write-permission-copy.md`，文案改为「首次批准后本任务可继续写入 / 不保留可供丢弃的沙箱副本」；`tests/test_browser.py::test_task_detail_coding_context_and_permission_hint`、`test_write_skill_composer_copy_matches_first_approval_model` | 待定：可写技能「逐次确认或加沙箱」属权限模型变更，PRD 明确不扩范围 |
+| ER-1217-08 | P2 | 任务列表/事件流逐任务拉 Git 分支头，归档与分页不减少调用 | **已修复** | PR #251：`_target_moved` 增加单次请求内 `(repo, branch)` 头查询共享缓存（`head_cache`）；`tests/test_workspace_binding.py::test_b18_list_reads_each_branch_head_once` | 无 |
