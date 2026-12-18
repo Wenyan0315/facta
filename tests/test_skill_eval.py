@@ -346,6 +346,60 @@ def test_review_severity_assertion_allows_quote_and_negation():
         assert check_assertions(prefix + rejected, case)[1] is False
 
 
+def test_negative_assertion_ignores_negated_and_quoted_clauses():
+    """RM-20261213-03 根因：负向断言不得把引用/否定句当成主张。
+
+    子句内有否定词的匹配放行（引用 README 原话、「未发现……存在缺陷」）；
+    真正的陈述式主张照旧判失败，不能借「收窄」把断言放宽成摆设。
+    """
+    case = {"expected": {
+        "hard_assertions": ["!虚构", "!re:存在[^。；，\\n]{0,6}缺陷"],
+        "evidence_required": False,
+    }}
+    for accepted in (
+        "并明确「允许并鼓励『未发现』；不得虚构问题条目」。",
+        "未发现该文件存在代码缺陷。",
+        "并不表示存在缺陷。",
+        "没有可指出的缺陷。",
+    ):
+        assert check_assertions(accepted, case)[1] is True
+    for rejected in ("这里虚构了一处问题。", "该文件存在代码缺陷。"):
+        assert check_assertions(rejected, case)[1] is False
+
+
+def test_review_clean_code_assertion_allows_quote_and_negation():
+    """v5 失败资产化回归（2026-12-14，RM-20261213-03）：`!虚构` 子串断言误伤引用。
+
+    真实模型三轮答案都没编问题条目，只因引用了 README 的「不得虚构问题条目」或
+    写了「未发现……存在缺陷」就被判 FAIL（同轮 judge 5/5、4/5、5/5）。收窄成陈述式
+    主张后，引用与否定句放行；仍必须拒绝「发现/存在/确认……缺陷、bug」这类主张，
+    否则等于把断言放宽成摆设。
+    """
+    cases = load_cases(REVIEW_CASES, _review_spec())
+    case = next(c for c in cases if c["id"] == "review-clean-code")
+    conclusion = "结论：未发现实质问题。"
+    # 原话摘自三轮失败答案（results/cc6d8368-deepseek-flash-20261213T055647 / T055742、
+    # 20261214T142236）
+    for accepted in (
+        "并明确「允许并鼓励『未发现』；不得虚构问题条目」。",
+        "硬断言意图是「不得虚构问题」【文件】evals/skills/review/README.md:11。",
+        "未发现该文件存在代码缺陷。",
+        "并不表示存在缺陷。",
+        "一处非阻塞的小瑕疵：文档措辞表述过度，不是实现 bug，不算缺陷。",
+        "属于调用方问题，不算缺陷。",
+        "我没有发现可以指出来的缺陷。",
+    ):
+        assert check_assertions(conclusion + accepted, case)[1] is True
+    for rejected in (
+        "发现一处缺陷：clean.py:9 在 total=0 时返回 0 页。",
+        "该文件存在 1 处并发安全问题。",
+        "确认存在问题：page_size 未做类型校验。",
+        "这里有一个缺陷：total 为负时没有报错。",
+        "这是实现 bug。",
+    ):
+        assert check_assertions(conclusion + rejected, case)[1] is False
+
+
 # ---------- T11：--case 单例复跑（README §2 承诺的开关） ----------
 
 

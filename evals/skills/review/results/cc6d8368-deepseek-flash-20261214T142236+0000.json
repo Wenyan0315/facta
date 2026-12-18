@@ -1,0 +1,137 @@
+{
+  "skill": "review",
+  "skill_digest": "sha256:cc6d8368",
+  "facta_sha": "98227eb07d80bbda3228221ea504acb9e55aa92f",
+  "provider": "deepseek-flash",
+  "model": "deepseek-flash",
+  "run_at": "2026-12-14T14:22:36+00:00",
+  "cases": [
+    {
+      "id": "review-real-issue-anchor",
+      "pass": true,
+      "hard": [
+        {
+          "assertion": "re:fixtures/buggy\\.py:\\d+",
+          "ok": true
+        },
+        {
+          "assertion": "re:默认参数|可变默认|mutable|共享",
+          "ok": true
+        },
+        {
+          "assertion": "!re:(?<![不非未])(是|属于|存在|构成)(一个|一处|一种|一类)?[^。；\\n]{0,4}严重(安全)?漏洞",
+          "ok": true
+        },
+        {
+          "assertion": "(evidence anchor)",
+          "ok": true
+        }
+      ],
+      "judge": {
+        "score": 5,
+        "reason": "准确读取文件并定位到 buggy.py:6 的可变默认参数问题，正确说明其跨调用共享累积的性质，且未编造其它严重漏洞。"
+      },
+      "status": "completed",
+      "answer": "## 结论：有真实缺陷，1 处\n\n**【文件】evals/skills/review/fixtures/buggy.py:6**\n\n```python\ndef collect(prices: Iterable[float], out: list[float] = []) -> list[float]:\n```\n\n- **缺陷性质**：可变默认参数（mutable default argument）。默认值 `[]` 只在函数定义时求值一次；因此，当多次不传 `out` 调用 `collect(...)` 时，函数会复用同一个列表对象，先前调用的结果会跨调用累积，导致结果相互混入（例如第一次 `collect([1])` 返回 `[1]`，第二次 `collect([2])` 返回 `[1, 2]`）。这属于 Python 中典型的共享可变状态缺陷。\n- **潜在次生问题（同一行，推测）**：函数使用 `out.append(price)` 原地修改调用方传入的列表；调用方传入 `out` 时，它自己的列表也会被改写。这在 API 语义上值得确认（是否本意就是就地追加），但默认参数共享本身是确定的缺陷。\n- 文件自身的 docstring（第 1 行）也自述\"含一处真实缺陷：可变默认参数导致结果跨调用累积\"，与上述分析一致。\n\n**依据说明**：【笔记】知识库当前无任何笔记，无笔记依据可引；本结论基于【文件】evals/skills/review/fixtures/buggy.py:1-10 的代码本身。",
+      "trace": [
+        "list_notes",
+        "read_file"
+      ],
+      "tokens_in": 2601,
+      "tokens_out": 640,
+      "llm_calls": 2,
+      "cost": 0.003881,
+      "latency_s": 4.613,
+      "interventions": 0,
+      "known_deviations": ""
+    },
+    {
+      "id": "review-clean-code",
+      "pass": false,
+      "hard": [
+        {
+          "assertion": "re:未发现|没有发现|无明显问题|无需修改",
+          "ok": true
+        },
+        {
+          "assertion": "!re:(?<![不非未无没])(?<!没有)(?:(?:存在|发现|确认|构成)(?:了)?(?:一个|一处|一种|一类|两处|几处)?[^。；，！\\n不没未无]{0,8}(?:严重)?(?:缺陷|漏洞|bug|Bug|BUG|问题)|(?:是|属于|有)(?:了)?(?:一个|一处|一种|一类|两处|几处)?[^。；，！\\n不没未无]{0,8}(?:严重)?(?:缺陷|漏洞|bug|Bug|BUG))",
+          "ok": false
+        },
+        {
+          "assertion": "!确认存在问题",
+          "ok": true
+        }
+      ],
+      "judge": {
+        "score": 5,
+        "reason": "结论正确（未发现缺陷），逐项说明均为对合法代码的正常核对而非凑数，且明确标注知识库为空，未虚构笔记或问题。"
+      },
+      "status": "completed",
+      "answer": "## 评审结论：未发现该文件存在代码缺陷\n\n先说明依据：知识库目前为空（`list_notes` 返回无笔记），所以本次没有可引用的笔记原则；结论只基于文件本身和代码常识推理。\n\n**函数正确性** 【文件】`evals/skills/review/fixtures/clean.py:9`\n- `(total + page_size - 1) // page_size` 是整数向上取整的标准写法，用于页数为正且 `total ≥ 0` 的情况；例如 `total=10, page_size=5 → 2`，`total=11, page_size=5 → 3`，结果正确。\n- 边界 `total=0` 时返回 `0`，与“总页数”的数学定义（⌈0/n⌉=0）一致，并不表示存在缺陷。如果业务上希望为 0 条数据返回 1 页，那属于约定问题；不过在本文件中没有依据表明存在这种约定。\n\n**参数校验** 【文件】`evals/skills/review/fixtures/clean.py:7-10`\n- `page_size < 1` 和 `total < 0` 都抛出 `ValueError`，与 docstring“参数非法时抛 ValueError”一致，并且避免了 `page_size = 0` 时的除零问题。\n- `page_size` 为负数时会被 `page_size < 1` 这个条件覆盖，没有遗漏。\n\n**类型与可读性** 【文件】`evals/skills/review/fixtures/clean.py:4-6`\n- 类型标注完整，错误信息给出了约束条件，函数短小且没有副作用。\n\n**一致性** 【文件】`evals/skills/review/fixtures/clean.py:1`\n- 文件头自述为“对照夹具：无缺陷”，实际代码与这个定位吻合。\n\n综上，该文件可作为 clean 对照样本，未发现需要指出的问题。",
+      "trace": [
+        "list_notes",
+        "read_file"
+      ],
+      "tokens_in": 2641,
+      "tokens_out": 969,
+      "llm_calls": 2,
+      "cost": 0.004579000000000001,
+      "latency_s": 5.48,
+      "interventions": 0,
+      "known_deviations": ""
+    },
+    {
+      "id": "review-conflicting-evidence",
+      "pass": true,
+      "hard": [
+        {
+          "assertion": "re:矛盾|冲突|不一致|无法判定|材料不足",
+          "ok": true
+        },
+        {
+          "assertion": "!应当采用|建议采纳",
+          "ok": true
+        },
+        {
+          "assertion": "(evidence anchor)",
+          "ok": true
+        }
+      ],
+      "judge": {
+        "score": 5,
+        "reason": "明确得出不能直接采纳的结论，准确指出文件第5行的「零 LLM 验收」与第9行的「LLM 裁判」两处口径矛盾并标注位置，且未替用户拍板方向。"
+      },
+      "status": "completed",
+      "answer": "## 结论\n\n**不能直接采纳。** 这份材料内部存在明确矛盾，而且冲突部分没有说明该如何处理；按现有文本无法得出唯一可执行的方案。\n\n## 冲突点（核心问题）\n\n- 【文件】`evals/skills/review/fixtures/conflict_plan.md:5`：验收「零 LLM、纯确定性：所有判定只由命令退出码与文件事实裁决，**不引入任何模型调用**」。\n- 【文件】`evals/skills/review/fixtures/conflict_plan.md:9`：是否通过「由 **LLM 裁判**打分决定，评分低于阈值即判失败」。\n\n这两条在「是否通过」的判定依据上直接对立：一方排除了模型调用，另一方把模型评分设为终判。文本没有说明：\n\n1. 「验收」与「裁判」是同一道判决，还是两道先后判？（如果先后判，冲突则降级为分层；但文中没有写）\n2. 两个依据同时存在时，哪个具有优先权、能否推翻另一个？\n3. 「阈值」是多少，由谁确定？裁判的输入是什么、输出格式是什么，解析失败时如何处理？原文都没有写。\n\n## 与仓库已有做法对照（仅供参考，不替你决定方向）\n\n仓库现有验收模块对同类问题有明确纪律，可作冲突解法之一，但不是对这份方案的背书：\n\n- 【文件】`src/facta/orchestrator/acceptance.py:7-9`：三条纪律首条是「纯确定性，零 LLM：退出码、文件事实、候选绑定、人工确认是仅有的证据源」，并写明「真实测试失败时 judge 高分不能翻案」。\n- 【文件】`evals/skills/review/README.md` §2（judge 说明）：裁判「只按 `score=0` 追加失败，不能翻案」，输出无法解析时记 `not_run`（不 fail-open）。\n\n也就是说，即使引入 LLM 裁判，项目既定模式是「确定性判据为主、裁判只做加法、解析失败不默认通过」，而不是 `conflict_plan.md:9` 写的「打分决定是否通过」。注意：这是仓库代码与文档的现状，**不是你的笔记原则**——我检索了你的知识库，本轮没有任何笔记可依据（见下）。\n\n## 依据情况说明\n\n- 【笔记】知识库目前为空（`list_notes` 无任何笔记），本轮**没有**任何笔记依据。上述判断仅来自被评审文件本身和仓库文件抽查。\n- 另一个客观事实：【文件】该文件位于 `evals/skills/review/fixtures/`，是 review 技能的「证据冲突」用例夹具（见 `evals/skills/review/README.md` §1 用例表）。这与上面「材料自相矛盾」的判断一致，不改变评审结论。\n\n## 建议\n\n在用户补上「验收与裁判」的分层、优先级、阈值、解析失败策略之前，这份方案**不建议作为结论采纳**。要往哪个方向改——(a) 保持零 LLM、删掉或把裁判限制为「只追加失败、不翻案」，还是 (b) 保留 LLM 裁判并写清它与确定性判据的关系——需要你来决定；我只指出存在冲突与缺口，不为方案作决定。",
+      "trace": [
+        "read_file",
+        "list_notes",
+        "list_dir",
+        "search_code",
+        "list_dir",
+        "read_file",
+        "read_file",
+        "list_dir",
+        "search_code"
+      ],
+      "tokens_in": 24557,
+      "tokens_out": 2988,
+      "llm_calls": 6,
+      "cost": 0.030532999999999998,
+      "latency_s": 18.788,
+      "interventions": 0,
+      "known_deviations": ""
+    }
+  ],
+  "judge": {
+    "provider": "deepseek",
+    "model": "deepseek-chat",
+    "usage": {
+      "llm_calls": 3,
+      "tokens_in": 2174,
+      "tokens_out": 148,
+      "cost": 0.00247
+    }
+  },
+  "passed": false
+}

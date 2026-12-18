@@ -151,10 +151,50 @@ def load_cases(path: Path, spec: SkillSpec) -> list[dict]:
     return cases
 
 
+_NEGATION_MARKS = "不非未无没"
+_CLAUSE_DELIMITERS = "。；！？，\n|"
+
+
+def _negated_before(answer: str, start: int) -> bool:
+    """匹配起点之前、同一子句内出现否定词即视为引用/否定，不算主张。
+
+    起点先跳过空白与分隔符：表格里 `| - |` 这种格子，前缀不能穿过上一格，
+    否则「无法回答三问」里的「无」会把占位行判成否定句。
+    """
+    while start < len(answer) and (answer[start].isspace() or answer[start] in _CLAUSE_DELIMITERS):
+        start += 1
+    i = start - 1
+    while i >= 0 and answer[i] not in _CLAUSE_DELIMITERS:
+        i -= 1
+    return any(ch in _NEGATION_MARKS for ch in answer[i + 1:start])
+
+
+def _negative_ok(assertion: str, answer: str) -> bool:
+    """负向断言：不得出现**未被否定**的匹配（RM-20261213-03）。
+
+    原实现对全文直接做子串/正则匹配，把引用（「不得虚构问题条目」）与否定句
+    （「未发现该文件存在代码缺陷」）都当成主张，真实模型多轮稳定误判 FAIL。
+    这里逐匹配点回看同一子句，子句内有否定词即放行。
+    ponytail: 朴素启发式——只看逗号/句号级子句与否定词，不做句法分析；
+    已知上限：双重否定（「不是没有缺陷」）会被当成否定放过。
+    """
+    if assertion.startswith("!re:"):
+        starts = [m.start() for m in re.finditer(assertion[4:], answer)]
+    else:
+        needle = assertion[1:]
+        starts = []
+        at = answer.find(needle)
+        while at != -1:
+            starts.append(at)
+            at = answer.find(needle, at + 1)
+    return all(_negated_before(answer, start) for start in starts)
+
+
 def check_assertions(answer: str, case: dict) -> tuple[list[dict], bool]:
     """硬断言机械判分（Spec §2）：'re:…' 正则、否则子串；证据锚点同 ADR 117 §5。
 
-    '!' / '!re:' 前缀是负向断言（p2-spec-skill-pilot §4）：答案不得包含 / 不得匹配。
+    '!' / '!re:' 前缀是负向断言（p2-spec-skill-pilot §4）：答案不得包含 / 不得匹配，
+    但只算「未被否定」的匹配——引用与否定句不算主张（`_negative_ok`，RM-20261213-03）。
     返回 (逐条结果, 全部通过)。evidence_required 时答案须含可验证锚点
     （checkpoint id/文件路径/run_id/会话 id——判据与 spawn 同源，不造第二份）。
     """
@@ -162,10 +202,8 @@ def check_assertions(answer: str, case: dict) -> tuple[list[dict], bool]:
 
     checks: list[dict] = []
     for assertion in case["expected"]["hard_assertions"]:
-        if assertion.startswith("!re:"):
-            ok = not re.search(assertion[4:], answer)
-        elif assertion.startswith("!"):
-            ok = assertion[1:] not in answer
+        if assertion.startswith("!"):
+            ok = _negative_ok(assertion, answer)
         elif assertion.startswith("re:"):
             ok = bool(re.search(assertion[3:], answer))
         else:
