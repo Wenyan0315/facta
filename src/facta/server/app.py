@@ -2008,12 +2008,23 @@ def _task_sandbox_closeout(tasks: TaskStore, task: Task, wt: Path | None) -> Non
     changes = worktree_changes(wt, baseline, task.target_branch)
     if changes.any():
         return
-    if binding is not None:
-        discard_worktree(wt, repo_root=binding.repo_root, branch=task.worktree_branch or None)
-    else:
-        discard_worktree(wt, branch=task.worktree_branch or None)
+    # 先清路径字段再删目录（外评 04 的收口竞态）：WAITING_STEER 任务的确认
+    # 请求与收口并发时，若确认侧在「目录删到一半」重算候选，git 半成功半失败
+    # 会得到非空的 .error/.unreadable 候选 → 误报「版本已变化」409。字段先落
+    # 空，并发确认读到的 workspace 是 None → 用已记录候选，窗口归零。
+    # 分支字段暂留：丢弃失败时 _sandbox_cleared 还要靠它判定清理未完成
+    # （item 01 的清理重试不变式），删干净再清。
     task.worktree = ""
-    task.worktree_branch = ""
+    tasks.save(task)
+    branch = task.worktree_branch or None
+    if binding is not None:
+        discard_worktree(wt, repo_root=binding.repo_root, branch=branch)
+    else:
+        discard_worktree(wt, branch=branch)
+    if task.worktree_branch:
+        repo = _sandbox_repo(task, binding)
+        if not (branch and _branch_exists(repo, branch)):
+            task.worktree_branch = ""
     tasks.save(task)
 
 
@@ -3871,9 +3882,16 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         # 空版本比，确认会先撞 409、抢在「非 human 判据 422」前面，状态码随
         # worker 建沙箱的时序漂移（ubuntu 快、macOS 慢，同一提交两套结果）。
         if task.candidate and current and current != task.candidate:
-            task.candidate = current
-            task_store.save(task)
-            raise HTTPException(409, "交付内容已变化，请重新核对版本后再验收")
+            if current.endswith((".error", ".unreadable")):
+                # 重算失败（目录被移除中/磁盘故障）≠ 内容变了：不能据此把任务
+                # 锁死在「请重新核对」。合入时 _preview_check 仍拦 .error/
+                # .unreadable 候选（外评 05 的保证不松），确认侧只认「读得到
+                # 且确实不同」才判失效。
+                pass
+            else:
+                task.candidate = current
+                task_store.save(task)
+                raise HTTPException(409, "交付内容已变化，请重新核对版本后再验收")
         row, err = record_human_confirm(task, criterion_id, body.status, body.detail)
         if err:
             raise HTTPException(422, err)
