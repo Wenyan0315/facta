@@ -123,6 +123,20 @@ def test_registry_write_tier_guards(tmp_path):
     assert callable(reg.get("run_command").needs_confirmation)
 
 
+def test_worktree_reanchor_keeps_write_auth_guard(tmp_path):
+    """ADR 126 补丁：重锚进工作树后确认标记不丢（首写授权缝）。
+
+    registry_in_worktree 重注册的 write_file 回落默认 False 时，可写技能
+    首写会零确认直写——本测试锁住 WRITE_AUTH_GUARD 的搬移。
+    """
+    from facta.tools.worktree import registry_in_worktree
+
+    reg = _registry(tmp_path, AUTH_WRITE)
+    sub = registry_in_worktree(reg, tmp_path)
+    assert sub.get("write_file").needs_confirmation == WRITE_AUTH_GUARD
+    assert callable(sub.get("run_command").needs_confirmation)
+
+
 def test_registry_unknown_tier_raises(tmp_path):
     with pytest.raises(ValueError, match="授权档位"):
         _registry(tmp_path, "admin")
@@ -173,17 +187,29 @@ def _write_call(cid: str, path: str) -> Message:
 
 def _run_write_task(
     tmp_path: Path, llm: ScriptedLLM, *, approves: list[bool], store: RunStore | None = None,
-) -> dict:
-    """跑一个 write 档技能任务：按 approves 序列裁决挂起的确认，返回任务视图。
+) -> tuple[dict, TestClient]:
+    """跑一个 write 档技能任务：按 approves 序列裁决挂起的确认，返回 (任务视图, client)。
 
     store 可外部注入——要看确认事件载荷（kind）时从 Run 上取，不折腾 SSE。
+    ADR 126：可写技能在任务自己的工作树里写文件，repo_root 需是真 git 仓库
+    才有绑定（settle 合回也依赖它）；scaffolding（notes/tasks 等）放在仓外
+    tmp_path 下，保证收口前置「目标工作区干净」成立。
     """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "base.txt").write_text("seed\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"],
+        cwd=repo, check=True,
+    )
     spec = SkillSpec(
         name="demo", system_prompt="测试技能", authorization=AUTH_WRITE,
         tools=frozenset(SKILL_TOOLS | SKILL_WRITE_TOOLS), max_tool_rounds=5,
     )
     client = TestClient(create_app(_skill_ctx(tmp_path, spec, llm), store=store or RunStore()))
-    tid = client.post("/api/tasks", json={"goal": "改文件", "skill": "demo", "repo_root": str(tmp_path)}).json()["task_id"]
+    tid = client.post("/api/tasks", json={"goal": "改文件", "skill": "demo", "repo_root": str(repo)}).json()["task_id"]
 
     run_id = None
     deadline = time.time() + 5
@@ -213,24 +239,40 @@ def _run_write_task(
             time.sleep(0.02)
             continue
         if d["status"] in ("done", "failed", "cancelled", "blocked", "waiting-steer"):
-            return d
+            return d, client
         time.sleep(0.02)
     raise AssertionError(f"任务未落终态：{d['status']}")
 
 
 def test_write_first_stop_approve_then_free(tmp_path):
-    """首写停 L2 → approve 置位（落盘）→ 第二写免停直过（钉子②核心链）。"""
+    """首写停 L2 → approve 置位（落盘）→ 第二写免停直过（钉子②核心链）。
+
+    ADR 126 落点：写进任务自己的工作树（exec_mode=sandbox），收口合回绑定
+    仓库——合入前检出目录零写入。
+    """
     llm = ScriptedLLM([
         _write_call("c1", "a.txt"),
         _write_call("c2", "b.txt"),
         Message(role="assistant", content="写完了"),
     ])
-    done = _run_write_task(tmp_path, llm, approves=[True])
+    done, client = _run_write_task(tmp_path, llm, approves=[True])
 
     assert done["status"] == "done"
     assert done["authorization"] == AUTH_WRITE          # 缺省=技能声明档
     assert done["authorized_write"] is True             # approve 置位（TaskStore 落盘）
-    assert (tmp_path / "a.txt").exists() and (tmp_path / "b.txt").exists()
+    assert done["exec_mode"] == "sandbox"               # ADR 126：可写技能=沙箱任务
+    wt = Path(done["worktree"])
+    assert (wt / "a.txt").exists() and (wt / "b.txt").exists()   # 写进任务工作树
+    assert not (tmp_path / "repo" / "a.txt").exists()            # 合入前检出零写入
+
+    # 收口合回绑定仓库（P0-2：merge 先 GET 预览拿候选）
+    preview = client.get(f"/api/tasks/{done['task_id']}/worktree").json()
+    merged = client.post(
+        f"/api/tasks/{done['task_id']}/worktree",
+        json={"action": "merge", "candidate": preview["candidate"]},
+    )
+    assert merged.json()["status"] == "merged"
+    assert (tmp_path / "repo" / "a.txt").exists() and (tmp_path / "repo" / "b.txt").exists()
 
 
 def test_write_reject_not_authorized(tmp_path):
@@ -239,11 +281,12 @@ def test_write_reject_not_authorized(tmp_path):
         _write_call("c1", "pwned.txt"),
         Message(role="assistant", content="好的，不写了"),
     ])
-    done = _run_write_task(tmp_path, llm, approves=[False])
+    done, _client = _run_write_task(tmp_path, llm, approves=[False])
 
     assert done["status"] == "done"
     assert done["authorized_write"] is False
-    assert not (tmp_path / "pwned.txt").exists()
+    assert not (tmp_path / "repo" / "pwned.txt").exists()
+    assert done["worktree"] == ""                       # 零产物沙箱就地清理
 
 
 def test_run_command_approve_does_not_set_write_auth(tmp_path):
@@ -254,11 +297,11 @@ def test_run_command_approve_does_not_set_write_auth(tmp_path):
         ]),
         Message(role="assistant", content="跑完了"),
     ])
-    done = _run_write_task(tmp_path, llm, approves=[True])
+    done, _client = _run_write_task(tmp_path, llm, approves=[True])
 
     assert done["status"] == "done"
     assert done["authorized_write"] is False             # 只有写两件算写授权
-    assert (tmp_path / "t.txt").exists()                 # 命令照常执行
+    assert (Path(done["worktree"]) / "t.txt").exists()   # 命令在任务工作树里执行（ADR 126）
 
 
 def test_confirm_event_kind_marks_write_auth(tmp_path):
@@ -272,7 +315,7 @@ def test_confirm_event_kind_marks_write_auth(tmp_path):
         ]),
         Message(role="assistant", content="完事"),
     ])
-    done = _run_write_task(tmp_path, llm, approves=[True, True], store=store)
+    done, _client = _run_write_task(tmp_path, llm, approves=[True, True], store=store)
 
     assert done["status"] == "done"
     run = store.get(done["run_ids"][0])

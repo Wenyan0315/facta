@@ -716,46 +716,78 @@ def test_b16_ensure_worktree_blocks_foreign_repo_before_run(git_repo, tmp_path):
     assert foreign_wt.exists()
 
 
-# ---- B17：可写技能不跨分支（外评 03）----
+# ---- B17：可写技能 = 沙箱任务，跨分支目标合法（ADR 126，取代外评 03 分支闸）----
 
 
-def test_b17_write_skill_requires_checked_out_target_branch(git_repo, monkeypatch):
-    """可写技能直接写工作目录：目标分支 ≠ 当前检出 → 创建即 422，零写入。
+def test_b17_write_skill_cross_branch_runs_in_target_worktree(git_repo, monkeypatch):
+    """ADR 126：跨分支委派创建放行，沙箱工作树从 target_branch 基线切出。
 
-    只读技能不写文件，跨分支目标不受限；创建时一致、之后检出被切走的场景
-    由开工核对兜住（下一用例）。
+    旧 #246 在创建处 422 拒绝「目标分支 ≠ 当前检出」；现在可写技能掉进通用
+    沙箱路径——写落任务自己的工作树（与当前检出无关），收口合回 target_branch。
+    只读技能维持不套沙箱。
     """
     from dataclasses import replace
 
     from facta.skills import AUTH_READONLY, AUTH_WRITE, SkillSpec
 
     _git(git_repo, "branch", "review-target")
+    target_head = _git(git_repo, "rev-parse", "refs/heads/review-target")
     write_spec = SkillSpec(name="demo", system_prompt="写技能", authorization=AUTH_WRITE)
     read_spec = SkillSpec(name="lite", system_prompt="读技能", authorization=AUTH_READONLY)
     ctx = replace(_task_ctx(ScriptedLLM([])), skills={"demo": write_spec, "lite": read_spec})
     monkeypatch.setattr("facta.server.app._maybe_start_queued", lambda *a, **k: None)
     client = TestClient(create_app(ctx))
+    store = TaskStore()
 
+    # 跨分支目标：创建合法（旧 #246 此处 422，已由 ADR 126 取代）
     resp = client.post("/api/tasks", json={
         "goal": "写", "repo_root": str(git_repo),
         "target_branch": "review-target", "skill": "demo",
     })
-    assert resp.status_code == 422
-    assert "review-target" in resp.json()["detail"]
-    # 目标 = 当前检出分支 → 正常入队
-    ok = client.post("/api/tasks", json={
-        "goal": "写", "repo_root": str(git_repo), "target_branch": "main", "skill": "demo",
-    })
-    assert ok.status_code == 202
-    # 只读技能不写文件：跨分支目标照旧放行
+    assert resp.status_code == 202
+    # 只读技能不写文件：跨分支目标照旧放行，且不套沙箱
     assert client.post("/api/tasks", json={
         "goal": "读", "repo_root": str(git_repo),
         "target_branch": "review-target", "skill": "lite",
     }).status_code == 202
 
+    # 可写技能开工开箱：工作树从 review-target 基线切出，检出（main）零改动
+    task = store.get(resp.json()["task_id"])
+    wt, ok = app_mod._ensure_task_worktree(store, task)
+    assert ok and wt is not None and wt.is_dir()
+    assert re.fullmatch(r"agent/[0-9a-f]{8}", task.worktree_branch)
+    assert _git(wt, "rev-parse", "HEAD") == target_head
+    assert _git(git_repo, "branch", "--show-current") == "main"
 
-def test_b17_write_skill_blocked_when_checkout_drifts(git_repo):
-    """创建后检出被切走：开工核对拦住，不硬跑到错的分支目录。"""
+    # 写进工作树：合入前检出目录零写入
+    (wt / "feat.py").write_text("print('feat')\n", encoding="utf-8")
+    assert not (git_repo / "feat.py").exists()
+    # 调度被 stub：模拟 worker 跑完落 done（产物保留待显式收口，与 B4 同款）
+    task.status = TASK_DONE
+    store.save(task)
+
+    # 收口合回 target_branch。另起 app 实例读盘：旧实例内存里缓存的是开箱前的
+    # 任务对象，视图/收口会读到过期的空 worktree。
+    fresh = TestClient(create_app(ctx))
+    assert fresh.get(f"/api/tasks/{task.task_id}").json()["exec_mode"] == "sandbox"
+    _git(git_repo, "checkout", "-q", "review-target")
+    preview = fresh.get(f"/api/tasks/{task.task_id}/worktree").json()
+    merged_resp = fresh.post(
+        f"/api/tasks/{task.task_id}/worktree",
+        json={"action": "merge", "candidate": preview["candidate"]},
+    )
+    merged = merged_resp.json()
+    assert merged.get("status") == "merged", f"merge={merged} http={merged_resp.status_code}"
+    assert (git_repo / "feat.py").read_text(encoding="utf-8") == "print('feat')\n"
+    assert "task: 写" in _git(git_repo, "log", "--oneline", "review-target")
+
+
+def test_b17_write_skill_worktree_survives_checkout_drift(git_repo):
+    """创建后检出被切走：可写技能照常开自己的工作树，不 blocked 不碰检出。
+
+    旧行为是开工核对拦住（blocked 让用户切回目标分支）；ADR 126 后写入发生在
+    任务自己的工作树里，与用户当前检出无关。
+    """
     store = TaskStore()
     task = store.create(
         "写", repo_root=_git(git_repo, "rev-parse", "--show-toplevel"),
@@ -764,8 +796,10 @@ def test_b17_write_skill_blocked_when_checkout_drifts(git_repo):
     )
     _git(git_repo, "checkout", "-q", "-b", "other")
     wt, ok = app_mod._ensure_task_worktree(store, task)
-    assert wt is None and ok is False
-    assert task.status == TASK_BLOCKED and "main" in task.blocked_reason
+    assert ok and wt is not None and wt.is_dir()
+    assert task.status != TASK_BLOCKED
+    assert _git(git_repo, "branch", "--show-current") == "other"   # 检出不受扰
+    assert _git(wt, "rev-parse", "HEAD") == task.baseline           # 工作树根=钉死基线
 # ---- B18：列表按分支去重（外评 08）----
 
 

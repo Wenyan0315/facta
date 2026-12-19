@@ -7,9 +7,9 @@
 
 | # | 场景 | 步骤 | 预期 | 结果 | 证据 |
 |---|---|---|---|---|---|
-| 1 | 委派面板选可写技能 | 打开首页 → 切委派 → 选可写技能 | 说明含「首次批准后，本任务可继续写入」与「不保留可供丢弃的沙箱副本」 | 待跑 | `test_browser.py::test_task_detail_permission_copy_matches_write_model` |
-| 2 | 可写技能任务卡（未批准） | 打开该类任务详情 | 权限为「可写 · 首次批准后免确认」，说明不再承诺合入/丢弃 | 待跑 | 同上 |
-| 3 | 可写技能任务卡（已批准） | 同上，`authorized_write=true` | 权限为「可写 · 已授权」，说明写明后续免确认、无沙箱副本 | 待跑 | 同上 |
+| 1 | 委派面板选可写技能 | 打开首页 → 切委派 → 选可写技能 | 说明含「首次批准后，本任务可继续写入」与「改动在隔离工作树中进行，可核对、合入或丢弃」 | 待跑 | `test_browser.py::test_write_skill_composer_copy_matches_first_approval_model` |
+| 2 | 可写技能任务卡（未批准） | 打开该类任务详情 | 权限为「可写 · 首次批准后免确认」，说明承诺隔离工作树、可核对合入或丢弃 | 待跑 | `test_browser.py::test_task_detail_coding_context_and_permission_hint` |
+| 3 | 可写技能任务卡（已批准） | 同上，`authorized_write=true` | 权限为「可写 · 已授权」，说明写明后续免确认、改动在隔离工作树中 | 待跑 | 同上 |
 | 4 | 主 Agent 通用任务 | 打开该类任务详情 | 仍是「可写 · 逐次确认」，改动可合入或丢弃（不回归） | 待跑 | `test_task_detail_coding_shell_context` |
 
 ## 2. 首条任务冒烟
