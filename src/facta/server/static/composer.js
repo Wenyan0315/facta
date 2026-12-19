@@ -133,7 +133,8 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
     chatButton.disabled = taskButton.disabled = posting;
     send.disabled = isTask ? posting : chatBusy;
     send.textContent = isTask ? (posting ? "正在启动…" : "启动任务") : "发送消息";
-    convert.hidden = isTask || !getSessionId();
+    // PRD prd-result-first：转为任务只在「有可转的输入内容」时出现，不常驻。
+    convert.hidden = isTask || !getSessionId() || !input.value.trim();
     input.readOnly = posting;
     find("composer-input-label").textContent = isTask
       ? (preset ? "本次补充（选填）" : "要交付什么？") : "消息";
@@ -385,7 +386,10 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
   }
 
   fields.addEventListener("input", () => setError());
-  input.addEventListener("input", () => setError());
+  input.addEventListener("input", () => {
+    setError();
+    render();   // 「转为任务」可见性随输入内容走
+  });
   project.addEventListener("change", () => {
     projectHint = "";
     branch.value = "";

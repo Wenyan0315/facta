@@ -208,3 +208,35 @@ def test_verdict_failed_step_marks_failed():
     session.plan.update_step(1, "failed", "没成")
     assert _task_verdict(task, run, session) is None
     assert task.status == TASK_FAILED
+
+
+def test_verdict_failed_step_with_delivery_text_reaches_done():
+    """PRD prd-result-first：步骤失败但模型给了交付文本 → 走验收门落 done。
+
+    失败步骤降级为过程备注（Agent 结果文本已注明），不把已完成的结果判死；
+    无交付文本的失败步骤仍 failed（上一用例）。
+    """
+    task = Task(task_id="t1", goal="g")
+    run = Run(run_id="r1", session_id="s1")
+    run.status = STATUS_COMPLETED
+    run.reply_text = "已交付：绕开了失败的那一步，结果如下……"
+    session = Session()
+    session.plan.make_plan([{"title": "a"}])
+    session.plan.update_step(1, "failed", "没成")
+    assert _task_verdict(task, run, session) is None
+    assert task.status == TASK_DONE
+
+
+def test_verdict_pending_step_keeps_continuing():
+    """例外只开给 failed 步骤：plan 尚有 pending 步骤时先自动续跑，
+    有文本也不落 done/failed（should_continue 在 done 判定之前拦截）。"""
+    task = Task(task_id="t1", goal="g")
+    run = Run(run_id="r1", session_id="s1")
+    run.status = STATUS_COMPLETED
+    run.reply_text = "部分输出"
+    session = Session()
+    session.plan.make_plan([{"title": "a"}, {"title": "b"}])
+    session.plan.update_step(1, "done", "好了")
+    text = _task_verdict(task, run, session)
+    assert text is not None and "自动续跑" in text
+    assert task.status not in (TASK_DONE, TASK_FAILED)

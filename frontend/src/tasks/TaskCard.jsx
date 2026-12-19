@@ -432,7 +432,7 @@ export default function TaskCard({
 
           <details class="task-detail-section">
             <summary>
-              <span><strong>技术详情与用量</strong><small>沙箱、基线、Token、账单和任务标识</small></span>
+              <span><strong>技术详情</strong><small>沙箱、基线与任务标识</small></span>
               <span>展开</span>
             </summary>
             <div class="task-detail-section__body task-technical">
@@ -440,8 +440,6 @@ export default function TaskCard({
                 <div><span>任务 ID</span><code>{task.task_id}</code></div>
                 <div><span>历时</span><strong>{duration(task)}</strong></div>
                 <div><span>续跑 / Run</span><strong>{task.continuations} 次 / {task.run_ids?.length ?? 0} 条</strong></div>
-                <div><span>Token</span><strong>{tokens(task.billing?.totals)}</strong></div>
-                <div><span>账单</span><strong>{money(task.billing?.totals)}</strong></div>
               </div>
               {/* 仓库、目标分支、执行方式、权限已在首屏上下文栏说明（P0-05 第二批），
                   这里只留排障需要的沙箱路径与基线，避免同一事实两处各说一遍。 */}
@@ -458,6 +456,8 @@ export default function TaskCard({
               </div>
               {billing ? (
                 <div class="tp-billing">
+                  {/* PRD prd-result-first：用量数字默认不出现，点开账单明细才显示。 */}
+                  <div class="detail-muted">Token：{tokens(billing.totals)}</div>
                   <div class="detail-muted">合计：{money(billing.totals)}{billing.approx_runs?.length ? `（${billing.approx_runs.length} 条 Run 为并发近似值）` : ""}</div>
                   {billing.runs?.map((run) => <div class="tp-billing-row" key={run.run_id}><code>{run.run_id.slice(0, 8)}</code>{money(run.usage)}</div>)}
                 </div>
