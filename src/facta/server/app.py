@@ -4469,17 +4469,18 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             "stats": ctx.graph.overview(),
         }
 
-    # ADR 121 第一批：默认场景落到 Coding 入口（导航层）。对话壳内容/JS/API 一律
-    # 不动，只把 URL 平移到 /chat；入口页创建任务复用 POST /api/tasks，不新增执行链路。
-    # 演示模式例外：`facta demo` 的演示工作区不是 Git 仓库，默认仍落对话页。
+    # PRD prd-entry-consolidation：/ 与 /chat 合并为同一发起面（对话页），
+    # 委派表单由 /?compose=task 深链直达。入口页 code.html 资产保留
+    # （ADR 121 回退路径），只是不再默认伺服。
     @app.get("/")
-    def code_entry_page():
-        demo = os.environ.get("FACTA_DEMO") == "1"
-        page = static_dir / ("index.html" if demo else "fw/code.html")
-        return FileResponse(page, headers={"Cache-Control": "no-cache"})
+    def entry_page():
+        return FileResponse(
+            static_dir / "index.html", headers={"Cache-Control": "no-cache"}
+        )
 
     @app.get("/chat")
     def chat_shell():
+        # 旧书签兼容：与 / 同页（导航与链接已不再指向这里）
         return FileResponse(
             static_dir / "index.html", headers={"Cache-Control": "no-cache"}
         )

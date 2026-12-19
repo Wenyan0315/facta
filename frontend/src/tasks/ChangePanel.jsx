@@ -149,7 +149,7 @@ export default function ChangePanel({ task, canSettle, readonly, onChanged }) {
     if (readonly) {
       return (
         <p class="task-panel__empty" data-testid="change-readonly">
-          只读任务不会修改仓库文件。<a href="/">去发起一次可写任务</a>
+          只读任务不会修改仓库文件。<a href="/?compose=task">去发起一次可写任务</a>
         </p>
       );
     }

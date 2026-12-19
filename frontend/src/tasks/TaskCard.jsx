@@ -280,7 +280,7 @@ export default function TaskCard({
       {detail ? (
         <p class="task-permission" data-testid="task-permission-note">
           {permissionNote}
-          {permission === "只读" ? <a href="/">去发起一次可写任务</a> : null}
+          {permission === "只读" ? <a href="/?compose=task">去发起一次可写任务</a> : null}
         </p>
       ) : null}
 

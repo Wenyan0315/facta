@@ -56,8 +56,8 @@ export default function App() {
   const detailId = params.get("task");
   const projectName = params.get("project") || "";
   const listHref = projectName ? "/tasks?" + new URLSearchParams({ project: projectName }) : "/tasks";
-  // ADR 121：对话壳平移到 /chat；任务页的「新任务」仍进对话页的委派表单。
-  const composeHref = "/chat?" + new URLSearchParams({
+  // PRD prd-entry-consolidation：发起面统一为 /，委派表单由 /?compose=task 直达。
+  const composeHref = "/?" + new URLSearchParams({
     compose: "task",
     ...(projectName && { project: projectName }),
   });
@@ -387,7 +387,7 @@ export default function App() {
             </div>
           ) : null}
         </div>
-        <a class="tp-btn tp-btn-primary tc-new-task" href={projectError ? "/chat?compose=task" : composeHref}>
+        <a class="tp-btn tp-btn-primary tc-new-task" href={projectError ? "/?compose=task" : composeHref}>
           <span aria-hidden="true">＋</span>
           委派任务
         </a>
