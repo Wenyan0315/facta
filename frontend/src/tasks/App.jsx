@@ -75,6 +75,11 @@ export default function App() {
   // 超越」。任务视图的 waiting-approval 是从 Run 现推的派生状态，Task.updated_at
   // 在确认挂起时不前进，光靠时间戳分不出新旧——必须用事件游标。
   const lastEventId = useRef("");
+  // 首屏只消费一次完整快照（外评 08 后半）：SSE 连接建立后服务端立即发
+  // snapshot（tasks/runs/subtask_summaries 全量），挂载时的 HTTP 全量是双份
+  // 传输——删掉。首连失败（onerror 且从未 onopen）才回退 HTTP；重连成功后的
+  // refreshList 是增量缓冲之外的防御兜底，不在首屏路径上。
+  const openedOnce = useRef(false);
   // 筛选写进 URL：刷新、前进后退和分享链接都保持用户主动选择（UED 指导 §8）。
   const [filter, setFilter] = useState(() =>
     FILTERS.some(([value]) => value === params.get("filter")) ? params.get("filter") : "all");
@@ -161,7 +166,10 @@ export default function App() {
       }
     };
 
-    refreshList();
+    // 首屏只消费一次完整快照（外评 08 后半）：SSE 连接建立后服务端立即发
+    // snapshot（tasks/runs/subtask_summaries 全量），挂载时的 HTTP 全量是
+    // 双份传输——删掉。首连失败（onerror 且从未 onopen）才回退 HTTP；
+    // 重连成功后的 refreshList 是增量缓冲之外的防御兜底，不在首屏路径上。
     const events = new EventSource("/api/tasks/events");
     events.addEventListener("snapshot", onEnvelope((data) => {
       setTasks(data.tasks || []);
@@ -175,7 +183,13 @@ export default function App() {
     }));
     events.addEventListener("run.updated", onEnvelope((data) =>
       setRuns((previous) => replace(previous, data, "run_id"))));
-    events.onopen = () => { if (alive) refreshList(); };
+    events.onopen = () => {
+      if (alive && openedOnce.current) refreshList();
+      openedOnce.current = true;
+    };
+    events.onerror = () => {
+      if (alive && !openedOnce.current) refreshList();
+    };
 
     const timer = setInterval(() => {
       if (alive) refreshList();
