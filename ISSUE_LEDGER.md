@@ -237,3 +237,9 @@ P0 修复以「产物真实落点」为验收，不以响应码/任务状态代�
 | ER-1217-06 | P1 | 技能验收 file 判据回落到 Facta 自身工作区 | **已修复** | PR #249：`_acceptance_workspace` = 沙箱 > repo_root > 默认工作区，执行侧与确认侧同源；`tests/test_acceptance_verifier.py::test_file_evidence_uses_task_repo_not_facta_workspace` | 无 |
 | ER-1217-07 | P1 | 写入权限/撤销能力文案互相矛盾（可写技能无沙箱副本） | **已修复** | PR #250：先定稿 `docs/prd-task-write-permission-copy.md` + `docs/acceptance-task-write-permission-copy.md`；PR #257：可写技能沙箱化（ADR 126）后文案反转——「改动在隔离工作树中进行，可核对、合入或丢弃」（composer/任务卡，07 文档对应行更新），矛盾根源消除；`tests/test_browser.py::test_task_detail_coding_context_and_permission_hint`、`test_write_skill_composer_copy_matches_first_approval_model` | 无 |
 | ER-1217-08 | P2 | 任务列表/事件流逐任务拉 Git 分支头，归档与分页不减少调用 | **已修复** | PR #251：`_target_moved` 增加单次请求内 `(repo, branch)` 头查询共享缓存（`head_cache`）；PR #255：前端首屏只消费 SSE 快照、挂载不再发 GET /api/tasks（`App.jsx`，首连失败回退 HTTP、重连/FALLBACK 保留游标防写回）；`tests/test_workspace_binding.py::test_b18_list_reads_each_branch_head_once`、`tests/test_browser.py::test_task_badge_survives_stale_list_refresh` | 无 |
+
+## 14. 入口收敛（UX-20261219）
+
+| ID | 级别 | 问题（简） | 状态 | 证据 | 剩余项 |
+|---|---|---|---|---|---|
+| UX-20261219-01 | P1 | 同一件事四个入口：导航「代码交付」与「＋ 委派任务」同指 `/`，「委派任务」表单又在 `/chat?compose=task`；用户「随便点点就不知道该怎么用了」（真人反馈） | **已修复** | PR #259：`GET /` 恒伺服对话壳（`/chat` 同页兼容旧书签）；导航去「代码交付」，「＋ 委派任务」与各页委派链接统一指向 `/?compose=task`；入口页的仓库预检与目标分支选择并入委派表单（三态 + 分支回填 + 自动展开）；「先评审方案（只读）」挂发起面头部；PRD `docs/prd-entry-consolidation.md`；`tests/test_browser.py::test_entry_delegate_form_creates_task_and_shows_in_list`、`test_delegate_form_preflights_repo_and_target_branch`、`tests/test_app.py::test_default_entry_is_chat_shell_and_chat_alias_stays` | 首条任务冒烟（PRD 第 2 节路径，用户本人计时）待跑 |
