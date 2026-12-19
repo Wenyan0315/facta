@@ -1495,8 +1495,13 @@ def _task_verdict(
     elif run.status == STATUS_CANCELLED:
         # Run 级取消（用户直接取消 Run，未置任务级标志）→ 任务取消
         task.status = TASK_CANCELLED
-    elif run.status == STATUS_FAILED or (session is not None and _plan_has_failed(session)):
-        task.status = TASK_FAILED   # §1：Run failed 或计划含 failed 步骤
+    elif run.status == STATUS_FAILED:
+        task.status = TASK_FAILED   # §1：Run 真失败
+    elif session is not None and _plan_has_failed(session) and not run.reply_text:
+        # PRD prd-result-first：计划含 failed 步骤但模型给了交付文本（run
+        # COMPLETED 即 reply 非空）→ 失败步骤降级为过程备注，继续走验收门；
+        # 没有交付文本的失败步骤仍 failed。
+        task.status = TASK_FAILED
     elif any(e.type == "stuck" for e in run.events):
         task.status = TASK_WAITING_STEER   # 原地踏步：等人给方向，resume 续
     else:
@@ -1518,8 +1523,13 @@ def _task_verdict(
         if _awaits_user_confirmation(session):
             task.status = TASK_WAITING_STEER
             return None
-        # done 自数判据（评审问题 4）：全 done/skipped 才 done
-        if session is not None and not _is_task_done(session):
+        # done 自数判据（评审问题 4）：全 done/skipped 才 done。
+        # PRD prd-result-first 例外：含 failed 步骤但有交付文本 → 走验收门
+        # 落 done（失败步骤降级为过程备注，Agent 结果文本已注明）；
+        # 无文本的失败已在上游分支拦截，pending 步骤仍按 failed 收。
+        if session is not None and not _is_task_done(session) and not (
+            _plan_has_failed(session) and run.reply_text
+        ):
             task.status = TASK_FAILED
             return None
         # R3 补：新任务（evidence_policy=auto）若风险档为 V2 且无显式契约，
