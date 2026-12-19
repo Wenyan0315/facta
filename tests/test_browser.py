@@ -2621,6 +2621,32 @@ def test_blocked_reason_and_action_error_share_one_hint(task_server, browser):
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_merged_task_has_no_resume_entry(task_server, browser):
+    """外评 01 收紧项：合入是交付终点，已合入任务不渲染继续入口。
+
+    对照：同一状态（waiting-steer）但未合入的任务仍显示「直接继续」。
+    """
+    base, repo = task_server
+    merged_id = _seed_task(
+        repo.parent, "已合入任务", status="waiting-steer", merge_status="merged",
+    )
+    open_id = _seed_task(repo.parent, "未合入任务", status="waiting-steer")
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={merged_id}")
+    page.locator(f'[data-testid="task-card"][data-task-id="{merged_id}"]').wait_for()
+    assert page.get_by_role("button", name="直接继续").count() == 0
+    assert page.get_by_test_id("steer-toggle").count() == 0
+    assert "已合入" in page.locator(f'[data-testid="task-card"][data-task-id="{merged_id}"]').inner_text()
+
+    page.goto(f"{base}/tasks?task={open_id}")
+    page.locator(f'[data-testid="task-card"][data-task-id="{open_id}"]').wait_for()
+    page.get_by_test_id("steer-toggle").click()
+    assert page.get_by_role("button", name="直接继续").count() == 1
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
 def test_task_card_vertical_spacing_is_tightened(task_server, browser):
     """卡片纵向留白收紧到 8 / 12 两档，但不压字号与点击目标（复审 §6.5）。"""
     base, repo = task_server

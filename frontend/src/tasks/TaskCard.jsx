@@ -98,7 +98,10 @@ export default function TaskCard({
   const recentResult = myRuns.find((run) => run.preview);
   const cancelling = task.cancel_requested && !TERMINAL.includes(task.status);
   const steerable = task.status === "running" && lastRun?.status === "running" && !cancelling;
-  const resumable = ["waiting-steer", "blocked"].includes(task.status) && !cancelling;
+  // 合入是交付终点（PRD prd-task-block-resume-after-merge.md）：已合入任务不再
+  // 提供继续入口，追加内容走新任务；验收确认入口不受影响。
+  const resumable = ["waiting-steer", "blocked"].includes(task.status)
+    && task.merge_status !== "merged" && !cancelling;
   const stopAllowed = !TERMINAL.includes(task.status) && !cancelling;
   const waitingApproval = task.status === "waiting-approval" && !cancelling;
   const needsAction = ["waiting-approval", "waiting-steer", "blocked", "failed"].includes(task.status);
