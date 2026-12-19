@@ -927,15 +927,17 @@ def test_r6_target_moved_invalidates_candidate(repo):
 
 
 
-def test_resume_after_merge_keeps_second_round_sandbox(repo):
-    """外评 2026-12-17 01：合入后续跑的新沙箱不得被旧 disposition 当清理残留删掉。"""
+def test_resume_after_merge_rejected_delivery_intact(repo):
+    """外评 2026-12-17 01 收紧项：合入后续跑被拒绝，已合入产物与任务现场完好。
+
+    合入是交付终点（PRD prd-task-block-resume-after-merge.md）：resume 对
+    merged 任务 409，任务保持 waiting-steer 等验收确认，目标仓产物不动。
+    沙箱级处置（_reset_sandbox_state/_disposition_sandbox_matches）的防丢
+    覆盖由 m11/m12/e3/r3 承担，本用例钉「合入后不可续跑」这一闸。
+    """
     client = _live_client(ScriptedLLM([
         Message(role="assistant", content="", tool_calls=[
             _call("write_file", {"path": "one.txt", "content": "A\n"}),
-        ]),
-        Message(role="assistant", content="完成"),
-        Message(role="assistant", content="", tool_calls=[
-            _call("write_file", {"path": "two.txt", "content": "B\n"}),
         ]),
         Message(role="assistant", content="完成"),
     ]))
@@ -945,19 +947,11 @@ def test_resume_after_merge_keeps_second_round_sandbox(repo):
     }]
     tid = client.post(
         "/api/tasks",
-        json={"goal": "两轮交付", "repo_root": str(repo), "acceptance": contract},
+        json={"goal": "单轮交付", "repo_root": str(repo), "acceptance": contract},
     ).json()["task_id"]
+    view = _wait_status(client, tid, {TASK_WAITING_STEER})
+    assert view["worktree"]
 
-    def wait_ready() -> dict:
-        deadline = time.time() + 30
-        while time.time() < deadline:
-            view = client.get(f"/api/tasks/{tid}").json()
-            if view["status"] == TASK_WAITING_STEER and view["worktree"]:
-                return view
-            time.sleep(0.05)
-        raise AssertionError(view["status"])
-
-    first = wait_ready()
     preview = client.get(f"/api/tasks/{tid}/worktree").json()
     merged = client.post(
         f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": preview["candidate"]}
@@ -965,17 +959,11 @@ def test_resume_after_merge_keeps_second_round_sandbox(repo):
     assert merged.json()["status"] == "merged" and (repo / "one.txt").is_file()
 
     resumed = client.post(f"/api/tasks/{tid}/resume", json={"text": "再补一份文件"})
-    assert resumed.status_code == 200, resumed.text
-    second = wait_ready()
-    assert second["worktree"] and second["worktree"] != first["worktree"]
-    preview2 = client.get(f"/api/tasks/{tid}/worktree").json()
-    result = client.post(
-        f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": preview2["candidate"]}
-    )
-    body = result.json()
-    assert body["status"] == "merged", body
-    assert (repo / "two.txt").is_file(), "第二轮文件必须真正落进目标仓"
-    assert "清理重试成功" not in body["detail"]
+    assert resumed.status_code == 409
+    assert "已合入的任务不支持继续" in resumed.json()["detail"]
+    after = client.get(f"/api/tasks/{tid}").json()
+    assert after["status"] == TASK_WAITING_STEER   # 未被 resume 改状态
+    assert (repo / "one.txt").is_file()           # 产物原地不动
 # ---------- D4：验收版本（外评 04）----------
 
 

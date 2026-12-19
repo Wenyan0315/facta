@@ -3848,6 +3848,11 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         task = _require_task(task_id)
         if task.status not in (TASK_WAITING_STEER, TASK_BLOCKED):
             raise HTTPException(409, f"状态 {task.status} 不可恢复（只有 waiting-steer / blocked）")
+        # 外评 01 收紧项（PRD prd-task-block-resume-after-merge.md）：合入是交付
+        # 终点，已合入任务不再续跑——新一轮内容与第一轮的验收/预览/版本混在
+        # 同一任务里才是误导。多轮交付走新任务。沙箱级处置（防丢产物）照旧兜底。
+        if task.merge_status == "merged":
+            raise HTTPException(409, "已合入的任务不支持继续，请新建任务追加交付")
         _require_session(task.session_id)   # 会话被删则无从续起，先挡（404）
         _require_writable(task.session_id)
         text = body.text.strip()
