@@ -34,7 +34,7 @@ import subprocess
 import threading
 import uuid
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from facta.paths import NOTES_DIR, WORKSPACE_ROOT, WORKTREES_DIR
@@ -187,6 +187,15 @@ def registry_in_worktree(
     wt_ctx = ToolContext(notes_dir=NOTES_DIR, workspace_root=wt, binding=binding)
     register_file_tools(sub, wt_ctx)
     register_terminal_tools(sub, wt_ctx)
+    # ADR 126：重锚必须保留原工具的确认标记——技能 registry 的 write_file 标
+    # WRITE_AUTH_GUARD（首写授权缝，117/118），重注册回落默认 False 等于把
+    # 授权缝关掉（可写技能首写实测零确认直写）。只搬确认策略，锚点仍是新闭包。
+    for name in ("read_file", "search_code", "list_dir", "write_file", "run_command"):
+        orig = registry.get(name)
+        if orig is not None and orig.needs_confirmation:
+            fresh = sub.get(name)
+            assert fresh is not None   # 上面两个 register 恒注册五件
+            sub.register(replace(fresh, needs_confirmation=orig.needs_confirmation))
     for name in registry.names():
         if name not in {"read_file", "search_code", "list_dir", "write_file", "run_command"}:
             tool = registry.get(name)

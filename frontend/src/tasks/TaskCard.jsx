@@ -186,23 +186,24 @@ export default function TaskCard({
   }
   const bound = task.repo_root || task.target_branch || task.baseline || task.worktree_branch || task.worktree;
   const execMode = task.exec_mode
-    || (task.worktree ? "sandbox" : task.repo_root || task.skill ? "direct" : "default");
+    || (task.worktree ? "sandbox"
+      : task.skill ? (task.authorization === "write" ? "sandbox" : "direct")
+      : task.repo_root ? "direct" : "default");
   // Coding 外壳（P0-05 第二批）：首屏回答「改哪个仓库、哪条分支、我能写吗」。
   // 主 Agent 任务不消费技能授权档（服务端恒报 readonly），写操作由逐次确认把关，
   // 不能把主 Agent 任务标成只读。
-  // 可写技能没有沙箱：首次写确认一次后本任务免再确认，文件直接落工作目录，
-  // 没有可丢弃的沙箱副本（外评 07：说法必须与行为一致，不能承诺合入/丢弃）。
-  const directWrite = Boolean(task.skill) && task.authorization === "write" && !task.worktree;
+  // ADR 126：可写技能 = 沙箱任务，改动在隔离工作树中进行——说明与行为一致
+  // （外评 07：不能承诺「不保留沙箱副本」），可核对、合入或丢弃。
   const permission = !task.skill ? "可写 · 逐次确认"
     : task.authorization === "write"
       ? (task.authorized_write ? "可写 · 已授权" : "可写 · 首次批准后免确认")
       : "只读";
   const permissionNote = permission === "只读"
     ? "只读任务不会修改仓库文件，只读取内容并给出方案与检查结果。"
-    : directWrite
+    : task.skill
       ? (task.authorized_write
-        ? "首次写操作已获批准，本任务后续写入不再逐次确认。文件直接写入当前工作目录，Facta 不保留可供丢弃的沙箱副本。"
-        : "首次写入前会向你确认；批准后本任务后续写入不再逐次确认。文件直接写入当前工作目录，Facta 不保留可供丢弃的沙箱副本。")
+        ? "首次写操作已获批准，本任务后续写入不再逐次确认。改动在隔离工作树中进行，可在「文件变更」里核对、合入或丢弃。"
+        : "首次写入前会向你确认；批准后本任务后续写入不再逐次确认。改动在隔离工作树中进行，可在「文件变更」里核对、合入或丢弃。")
       : task.authorized_write
         ? "本任务的写操作已获授权，后续写入不再逐次确认；改动仍可在「文件变更」里核对、合入或丢弃。"
         : "写入前会逐个操作向你确认；产生的改动可在「文件变更」里核对、合入或丢弃。";

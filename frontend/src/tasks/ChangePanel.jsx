@@ -80,8 +80,6 @@ export default function ChangePanel({ task, canSettle, readonly, onChanged }) {
     || settleR?.status === "conflict"
     || /归属冲突/.test(`${task.blocked_reason || ""}${actionError || ""}`),
   );
-  const execMode = task.exec_mode
-    || (task.worktree ? "sandbox" : task.repo_root || task.skill ? "direct" : "default");
   const dispositionStatus = task.disposition?.status || "";
   const merged = mergeStatus === "merged" || dispositionStatus === "merged";
   const discarded = mergeStatus === "discarded" || dispositionStatus === "discarded";
@@ -168,13 +166,6 @@ export default function ChangePanel({ task, canSettle, readonly, onChanged }) {
             <p data-testid="change-settled-leftover">沙箱已清理，没有遗留待合内容。</p>
           ) : null}
         </div>
-      );
-    }
-    if (execMode === "direct") {
-      return (
-        <p class="task-panel__empty" data-testid="change-no-preview">
-          当前无法提供变更预览。本任务直接写在仓库里，Facta 没有保留它的改动快照。
-        </p>
       );
     }
     return (

@@ -1236,6 +1236,15 @@ def test_delegate_task_confirm_approve_done(task_server, browser):
     assert "这条任务需要带证据才算完成" in hint.inner_text()
     page.get_by_role("button", name="确认通过").click()
     _wait_task_status(page, "done")
+    # ADR 126：可写技能 = 沙箱任务——合入前仓库检出零写入，经「文件变更」合并入库
+    assert not (repo / "hello.txt").exists()
+    page.get_by_role("button", name="查看文件变更").click()
+    page.wait_for_selector("#task-changes .tp-btn-primary:not([disabled])")
+    page.get_by_role("button", name="合并入库").click()
+    # 合并成功后任务卡刷新为已合入态，面板转「改动已合入 <sha>」摘要
+    page.wait_for_selector('[data-testid="change-settled"]')
+    assert "改动已合入" in page.locator("#task-changes").inner_text()
+    assert (repo / "hello.txt").exists()
     assert (repo / "hello.txt").exists()
     page.close()
 
@@ -2140,8 +2149,8 @@ def test_task_detail_coding_context_and_permission_hint(task_server, browser):
     """P0-05 第二批：详情首屏回答「改哪个仓库、哪条分支、我能写吗」。
 
     只读任务给一句后果说明 + 「去发起一次可写任务」出口；可写技能按真实授权
-    模型说明（首批准后免再确认、直接写工作目录、无沙箱可丢弃）；主 Agent 任务
-    服务端恒报 readonly，但写入由逐次确认把关，不能标成只读。
+    模型说明（首批准后免再确认、改动在隔离工作树、可核对合入或丢弃）；主 Agent
+    任务服务端恒报 readonly，但写入由逐次确认把关，不能标成只读。
     """
     base, repo = task_server
     readonly_id = _seed_task(
@@ -2173,17 +2182,19 @@ def test_task_detail_coding_context_and_permission_hint(task_server, browser):
     page.goto(f"{base}/tasks?task={write_id}")
     page.locator(f'[data-testid="task-card"][data-task-id="{write_id}"]').wait_for()
     assert page.get_by_test_id("task-context-permission").inner_text() == "权限：可写 · 首次批准后免确认"
+    # ADR 126：可写技能 = 沙箱任务，执行方式回退计算也报「隔离执行」
+    assert "隔离执行" in page.locator(".task-context").inner_text()
     write_note = page.get_by_test_id("task-permission-note").inner_text()
     assert "首次写入前会向你确认；批准后本任务后续写入不再逐次确认" in write_note
-    assert "Facta 不保留可供丢弃的沙箱副本" in write_note
-    assert "合入或丢弃" not in write_note
+    assert "改动在隔离工作树中进行" in write_note
+    assert "合入或丢弃" in write_note
 
     page.goto(f"{base}/tasks?task={write_done_id}")
     page.locator(f'[data-testid="task-card"][data-task-id="{write_done_id}"]').wait_for()
     assert page.get_by_test_id("task-context-permission").inner_text() == "权限：可写 · 已授权"
     done_note = page.get_by_test_id("task-permission-note").inner_text()
     assert "首次写操作已获批准" in done_note
-    assert "Facta 不保留可供丢弃的沙箱副本" in done_note
+    assert "改动在隔离工作树中进行" in done_note
 
     page.goto(f"{base}/tasks?task={main_id}")
     page.locator(f'[data-testid="task-card"][data-task-id="{main_id}"]').wait_for()
@@ -2223,7 +2234,7 @@ def test_task_detail_primary_action_targets_section(task_server, browser):
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
 def test_task_change_panel_never_fakes_no_changes(task_server, browser):
-    """P0-06：没有 worktree 时按事实分四种原文，任何一种都不写成「无改动」。
+    """P0-06：没有 worktree 时按事实分原文，任何一种都不写成「无改动」。
 
     已收口的三种事实（合入／丢弃／沙箱无产出）逐字断言：合入必须先说「改动已合入
     <sha>」，「没有遗留待合内容」单独一句——旧文案「已确认无沙箱改动」既能读成
@@ -2236,9 +2247,9 @@ def test_task_change_panel_never_fakes_no_changes(task_server, browser):
             repo_root=str(repo), target_branch="main",
         ), "change-readonly", "只读任务不会修改仓库文件。"),
         (_seed_task(
-            repo.parent, "变更面板 · 直接写", skill="demo", authorization="write",
+            repo.parent, "变更面板 · 可写技能待开工", skill="demo", authorization="write",
             repo_root=str(repo),
-        ), "change-no-preview", "当前无法提供变更预览。本任务直接写在仓库里，Facta 没有保留它的改动快照。"),
+        ), "change-undetermined", "暂时无法判断变更状态。"),
         (_seed_task(
             repo.parent, "变更面板 · 已合入", merge_status="merged",
             merge_commit="a" * 40, disposition={"status": "merged", "detail": "已合入"},
@@ -2848,8 +2859,8 @@ def test_default_workspace_note_write_task_warns(task_server, browser, wt_git_re
 def test_write_skill_composer_copy_matches_first_approval_model(task_server, browser):
     """外评 07：委派面板的可写技能说明与实际授权/撤销能力一致。
 
-    实际行为是「首次批准后本任务免再确认 + 直接写工作目录、没有可丢弃的沙箱」，
-    面板不能读成逐条确认或可丢弃。
+    实际行为是「首次批准后本任务免再确认 + 改动在隔离工作树、可核对合入或
+    丢弃」（ADR 126），面板不能读成逐条确认或不可丢弃。
     """
     base, _repo = task_server
     page = browser.new_page()
@@ -2858,7 +2869,7 @@ def test_write_skill_composer_copy_matches_first_approval_model(task_server, bro
     page.locator("#task-preset").select_option("demo")
     scope = page.locator("#task-scope").inner_text()
     assert "首次批准后，本任务可继续写入" in scope
-    assert "Facta 不保留可供丢弃的沙箱副本" in scope
+    assert "改动在隔离工作树中进行，可核对、合入或丢弃" in scope
     assert "逐条" not in scope
     page.close()
 
