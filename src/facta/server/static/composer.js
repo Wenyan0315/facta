@@ -17,6 +17,8 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
   const limit = find("task-limit");
   const errorEl = find("task-error");
   const workspaceWarning = find("task-workspace-warning");
+  const repoCheck = find("task-repo-check");
+  const branchList = find("task-branch-list");
   const presets = new Map(Object.entries({
     review: {
       title: "方案评审",
@@ -51,6 +53,7 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
   let presetHint = "";
   let selectedSkill = "";
   let defaultWorkspacePath = "";
+  let repoCheckSeq = 0;
   const projects = new Map();
   const skills = new Map();
   const presetDrafts = new Map();
@@ -58,6 +61,44 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
   function setError(message = "") {
     errorEl.hidden = !message;
     errorEl.textContent = message;
+  }
+
+  // PRD prd-entry-consolidation：入口页的仓库预检并入委派表单的路径字段。
+  // 预检只读：判定路径能不能作为目标、拿回分支列表与缺省分支；失败不挡创建
+  // （服务端仍会拒建并给同一套理由），只把问题提前说给用户。
+  function clearRepoCheck() {
+    repoCheckSeq += 1;
+    repoCheck.hidden = true;
+    branchList.replaceChildren();
+  }
+
+  async function inspectRepo(root) {
+    const mark = ++repoCheckSeq;
+    repoCheck.hidden = false;
+    repoCheck.textContent = "正在检查仓库…";
+    try {
+      const response = await fetch("/api/repos/inspect?path=" + encodeURIComponent(root));
+      if (!response.ok) {
+        const failure = await response.json().catch(() => null);
+        throw new Error(typeof failure?.detail === "string" ? failure.detail : "HTTP " + response.status);
+      }
+      const data = await response.json();
+      if (mark !== repoCheckSeq) return;
+      branchList.replaceChildren();
+      for (const name of data.branches || []) {
+        const option = document.createElement("option");
+        option.value = name;
+        branchList.append(option);
+      }
+      if (!branch.value.trim() && data.target_branch) branch.value = data.target_branch;
+      find("task-advanced").open = true;   // 预检拿回分支列表，展开「其他设置」供核对
+      repoCheck.textContent =
+        "仓库检查通过：只读优先——先读取仓库并给出计划；写入前按现有确认规则逐项向你确认，改动先进沙箱，确认后再合入目标分支。";
+    } catch (failure) {
+      if (mark !== repoCheckSeq) return;
+      repoCheck.textContent =
+        "仓库检查未通过：" + failure.message + "。修正后重试；也可以直接启动任务，由服务端校验。";
+    }
   }
 
   function render() {
@@ -349,10 +390,22 @@ function createTaskComposer({ input, getSessionId, resizeInput }) {
     projectHint = "";
     branch.value = "";
     if (ideCheckbox) ideCheckbox.checked = false;
+    clearRepoCheck();
+    const repo = projects.get(project.value);
+    const root = repo?.repo_root ?? (project.value === "custom" ? path.value.trim() : "");
+    if (root) inspectRepo(root);
     setError();
     render();
   });
-  path.addEventListener("input", () => { if (ideCheckbox) ideCheckbox.checked = false; });
+  path.addEventListener("input", () => {
+    if (ideCheckbox) ideCheckbox.checked = false;
+    clearRepoCheck();
+  });
+  path.addEventListener("blur", () => {
+    const root = path.value.trim();
+    if (root) inspectRepo(root);
+    else clearRepoCheck();
+  });
   picker.addEventListener("change", () => {
     presetHint = "";
     picker.querySelector("[data-unavailable]")?.remove();

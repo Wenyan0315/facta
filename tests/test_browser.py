@@ -309,52 +309,45 @@ def test_navigation_hides_mock_badge_for_real_provider(degraded_server, browser)
 
 
 @pytest.mark.parametrize("task_server", ["entry"], indirect=True)
-def test_coding_entry_creates_task_and_lists_change(task_server, browser):
-    """ADR 121 第一批：默认落地 Coding 入口——仓库 → 目标 → 变更。
+def test_entry_delegate_form_creates_task_and_shows_in_list(task_server, browser):
+    """PRD prd-entry-consolidation：发起面 / 的委派表单承接入口页职责——
+    校验文案给下一步、创建后跳任务卡、任务出现在 /tasks 列表。
 
-    入口页只做导航层：创建任务复用 POST /api/tasks；成功后进任务详情，
-    返回 `/` 能在「最近任务」看到这条任务。状态文案沿用任务页口径，
-    不把执行结束说成已验收。独占一台 server（param=entry）：真建任务，
-    不污染共享 chat server 的脚本队列。
+    独占一台 server（param=entry）：真建任务，不污染共享 chat server 的脚本队列。
     """
     base, repo = task_server
     name = f"entry-{uuid.uuid4().hex[:8]}"
     _json_request(f"{base}/api/projects", {"name": name, "repo_root": str(repo)})
     page = browser.new_page()
-    page.goto(base)
-    assert page.locator("h1").inner_text() == "代码交付"
+    page.goto(f"{base}/?compose=task")
 
-    # 失败态文案（空仓库 / 空目标）必须给下一步，而不是只解释原因。
-    page.click("#code-start")
-    assert "先选择本次要改的仓库" in page.locator(".code-entry__error").inner_text()
-    page.select_option("#code-repo", name)
-    page.click("#code-start")
-    assert "说说这次要交付什么" in page.locator(".code-entry__error").inner_text()
+    # 失败态文案（未选执行位置）必须给下一步，而不是只解释原因。
+    page.fill("#input", "读一下仓库并说明当前状态")
+    page.click("#send")
+    assert "请选择本次任务的执行位置" in page.locator("#task-error").inner_text()
 
     goal = "读一下仓库并说明当前状态"
-    page.fill("#code-goal", goal)
+    page.fill("#input", goal)
+    page.select_option("#task-project", name)
     with page.expect_navigation():
-        page.click("#code-start")
+        page.click("#send")
     assert "/tasks?task=" in page.url
     task_id = parse_qs(urlsplit(page.url).query)["task"][0]
 
-    page.goto(base)
-    assert page.locator("#code-recent-title").inner_text() == "最近任务"
-    item = page.locator(f'[data-testid="code-recent"] li[data-task-id="{task_id}"]')
-    item.wait_for()
-    text = item.inner_text()
-    assert goal in text and name in text
-    # 状态只能来自既有口径（含「执行结束」），入口页不推断「已验收」。
-    assert any(label in text for label in (
-        "排队中", "执行中", "等你确认", "等你补充", "受阻", "失败", "已取消", "已中断", "执行结束",
-    ))
+    # 任务出现在台账列表；状态只能来自既有口径，不在发起面推断「已验收」。
+    page.goto(f"{base}/tasks")
+    card = page.locator(f'[data-testid="task-card"][data-task-id="{task_id}"]')
+    card.wait_for()
+    assert goal in card.inner_text()
     page.close()
 
 
 @pytest.mark.parametrize("task_server", ["entry"], indirect=True)
-def test_coding_entry_preflights_repo_and_target_branch(task_server, browser):
-    """P0-05 第三批：选仓库即预检——检查中/空/失败/只读优先四态，
-    选中的目标分支随创建请求进入既有 POST /api/tasks。"""
+def test_delegate_form_preflights_repo_and_target_branch(task_server, browser):
+    """PRD prd-entry-consolidation：入口页的仓库预检并入委派表单——
+    检查中/成功（分支回填 + 列表 + 只读优先说明）/失败（给原因，服务端兜底）三态，
+    选中的目标分支随创建请求进入既有 POST /api/tasks。
+    """
     base, repo = task_server
     # 同一仓库只能登记一次：复用本 session 已登记的项目，没有才新建。
     existing = next(
@@ -373,49 +366,57 @@ def test_coding_entry_preflights_repo_and_target_branch(task_server, browser):
     # 检查中：压住预检请求，页面必须说「正在检查仓库…」而不是空白
     page = browser.new_page()
     page.route("**/api/repos/inspect**", lambda route: None)
-    page.goto(base)
-    page.select_option("#code-repo", name)
-    loading = page.get_by_test_id("repo-check-loading")
+    page.goto(f"{base}/?compose=task")
+    page.select_option("#task-project", name)
+    loading = page.get_by_test_id("task-repo-check")
     loading.wait_for()
     assert "正在检查仓库" in loading.inner_text()
     page.close()
 
+    # 成功态：缺省分支回填、分支列表可参考、只读优先说明
     page = browser.new_page()
-    page.goto(base)
-    assert "还没选择仓库" in page.get_by_test_id("repo-check-empty").inner_text()
-
-    page.select_option("#code-repo", name)
-    page.get_by_test_id("repo-check-ok").wait_for()
-    assert page.locator("#code-branch").input_value() == inspected["target_branch"]
-    options = page.locator("#code-branch").locator("option").all_inner_texts()
+    page.goto(f"{base}/?compose=task")
+    page.select_option("#task-project", name)
+    check = page.get_by_test_id("task-repo-check")
+    check.wait_for()
+    page.wait_for_function(
+        "document.getElementById('task-repo-check').textContent.includes('仓库检查通过')"
+    )
+    assert page.locator("#task-branch").input_value() == inspected["target_branch"]
+    options = page.locator("#task-branch-list option").evaluate_all("els => els.map(e => e.value)")
     assert "alt-branch" in options and inspected["target_branch"] in options
-    permission = page.get_by_test_id("repo-check-permission").inner_text()
-    assert "只读优先" in permission and "写入前" in permission
+    assert "只读优先" in check.inner_text() and "写入前" in check.inner_text()
 
-    page.select_option("#code-branch", "alt-branch")
-    page.fill("#code-goal", "读一下仓库并说明当前状态")
+    page.fill("#task-branch", "alt-branch")
+    page.fill("#input", "读一下仓库并说明当前状态")
     with page.expect_navigation():
-        page.click("#code-start")
+        page.click("#send")
     task_id = parse_qs(urlsplit(page.url).query)["task"][0]
     assert _json_request(f"{base}/api/tasks/{task_id}")["target_branch"] == "alt-branch"
     page.close()
 
-    # 失败态：非 Git 目录给原因 + 重试；开始任务被拦下并说明怎么继续
+    # 失败态：非 Git 目录给原因；提交不挡，由服务端兜底拒建并给同一套理由
     plain = repo.parent / "plain-dir"
     plain.mkdir(exist_ok=True)
     page = browser.new_page()
-    page.goto(base)
-    page.select_option("#code-repo", "custom")
-    page.fill("#code-repo-path", str(plain))
-    page.locator("#code-repo-path").evaluate("el => el.blur()")
-    failed = page.get_by_test_id("repo-check-failed")
+    page.goto(f"{base}/?compose=task")
+    page.select_option("#task-project", "custom")
+    page.fill("#task-path", str(plain))
+    page.locator("#task-path").evaluate("el => el.blur()")
+    failed = page.get_by_test_id("task-repo-check")
     failed.wait_for()
+    page.wait_for_function(
+        "document.getElementById('task-repo-check').textContent.includes('仓库检查未通过')"
+    )
     assert "不是 Git 仓库" in failed.inner_text()
-    assert page.get_by_role("button", name="重试检查").is_visible()
 
-    page.fill("#code-goal", "随便改一下")
-    page.click("#code-start")
-    assert "仓库检查未通过" in page.get_by_test_id("code-error").inner_text()
+    page.fill("#input", "随便改一下")
+    page.click("#send")
+    # 服务端拒建是异步返回（400 + 同一套理由），等错误文本落位再断言
+    page.wait_for_function(
+        "document.getElementById('task-error').textContent.includes('不是 Git 仓库')"
+    )
+    assert "不是 Git 仓库" in page.locator("#task-error").inner_text()
     page.close()
 
 
@@ -519,7 +520,7 @@ def test_memory_page_empty_state_guides_next_action(server, browser):
     page.goto(f"{server}/memory")
     empty = page.locator(".notes-banner", has_text="还没有记忆")
     empty.wait_for()
-    assert empty.locator('a[href="/chat"]').count() == 1
+    assert empty.locator('a[href="/"]').count() == 1
     assert empty.locator('a[href="/tasks"]').count() == 1
     assert "对话" in empty.inner_text() and "任务" in empty.inner_text()
     page.close()
@@ -2174,7 +2175,7 @@ def test_task_detail_coding_context_and_permission_hint(task_server, browser):
     assert page.get_by_test_id("task-context-permission").inner_text() == "权限：只读"
     note = page.get_by_test_id("task-permission-note")
     assert "只读任务不会修改仓库文件" in note.inner_text()
-    assert note.get_by_role("link", name="去发起一次可写任务").get_attribute("href") == "/"
+    assert note.get_by_role("link", name="去发起一次可写任务").get_attribute("href") == "/?compose=task"
     # 技术详情不再重复仓库/分支/授权：同一事实只在一处说
     technical = page.locator(".task-technical").evaluate("el => el.textContent")
     assert "目标分支" not in technical and "readonly" not in technical
@@ -2291,7 +2292,7 @@ def test_task_change_panel_never_fakes_no_changes(task_server, browser):
     # 只读任务给可执行出口，不让用户卡在一条本来就不能写的任务上
     page.goto(f"{base}/tasks?task={cases[0][0]}")
     assert page.get_by_test_id("change-readonly").get_by_role(
-        "link", name="去发起一次可写任务").get_attribute("href") == "/"
+        "link", name="去发起一次可写任务").get_attribute("href") == "/?compose=task"
     page.close()
 
 
@@ -3636,11 +3637,11 @@ def test_coding_entry_to_merge_chain(task_server, browser):
     _json_request(f"{base}/api/projects", {"name": name, "repo_root": str(repo)})
 
     page = browser.new_page()
-    page.goto(base)
-    page.select_option("#code-repo", name)
-    page.fill("#code-goal", "在仓库里加一个 feat.py 并跑一次检查")
+    page.goto(f"{base}/?compose=task")
+    page.select_option("#task-project", name)
+    page.fill("#input", "在仓库里加一个 feat.py 并跑一次检查")
     with page.expect_navigation():
-        page.click("#code-start")
+        page.click("#send")
     assert "/tasks?task=" in page.url
 
     # 检查段：沙箱里真跑过一条命令，通过的记录直接进交付主列。

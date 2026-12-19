@@ -1779,22 +1779,17 @@ def test_static_assets_carry_no_cache_header():
         assert resp.headers["cache-control"] == "no-cache"
 
 
-def test_default_entry_is_coding_and_chat_keeps_its_shell():
-    """ADR 121 第一批：默认落到 Coding 入口；对话壳内容不动，URL 平移到 /chat。"""
+def test_default_entry_is_chat_shell_and_chat_alias_stays():
+    """PRD prd-entry-consolidation：/ 回到对话壳（发起面），/chat 同页兼容旧书签。"""
     client = _make_client()
     entry = client.get("/")
     assert entry.status_code == 200
-    assert "代码交付" in entry.text
+    assert 'id="composer"' in entry.text          # 发起面 = 对话壳
+    assert "代码交付" not in entry.text
     chat = client.get("/chat")
     assert chat.status_code == 200
-    assert 'id="composer"' in chat.text          # 仍是原来那份对话壳
-    assert "代码交付" not in chat.text
+    assert 'id="composer"' in chat.text           # 旧书签仍开同一页
 
-
-def test_demo_mode_keeps_chat_as_default_entry(monkeypatch):
-    """演示工作区不是 Git 仓库：演示模式默认仍落对话页（ADR 121 的例外）。"""
-    monkeypatch.setenv("FACTA_DEMO", "1")
-    assert 'id="composer"' in _make_client().get("/").text
 
 
 def test_skill_sample_zip_is_a_downloadable_zip():

@@ -37,6 +37,8 @@
           <button type="button" id="compose-task" aria-pressed="false">委派</button>
         </div>
         <button type="button" id="convert-task" hidden>转为任务</button>
+        <!-- PRD prd-entry-consolidation：D01 次级入口随入口页退役挂到发起面 -->
+        <a class="composer-secondary composer-review" href="/review">先评审方案（只读）</a>
       </div>
       <div id="composer-input-group">
         <label class="composer-input-label" for="input" id="composer-input-label">消息</label>
@@ -68,6 +70,7 @@
         <label id="task-path-row" for="task-path" hidden>仓库路径
           <input id="task-path" type="text" autocomplete="off" placeholder="/path/to/repository">
         </label>
+        <p id="task-repo-check" class="composer-secondary" data-testid="task-repo-check" hidden></p>
         <label id="task-subject-row" for="task-subject" hidden>
           <span id="task-subject-label"></span>
           <input id="task-subject" type="text" autocomplete="off">
@@ -79,7 +82,8 @@
           <summary>其他设置</summary>
           <div class="task-field-grid">
             <label id="task-branch-row" for="task-branch" hidden>目标分支
-              <input id="task-branch" type="text" autocomplete="off" placeholder="默认使用仓库当前分支">
+              <input id="task-branch" type="text" list="task-branch-list" autocomplete="off" placeholder="默认使用仓库当前分支">
+              <datalist id="task-branch-list"></datalist>
             </label>
             <label id="task-limit-row" class="task-checkbox" hidden>
               <input id="task-limit" type="checkbox">
