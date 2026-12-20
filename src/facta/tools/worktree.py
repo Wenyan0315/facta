@@ -266,30 +266,32 @@ def _merge_precheck(dest: Path, target_branch: str, branch: str) -> tuple[str, s
     """合入前置核对（Spec 2.3）：返回 (错误串, 目标当前分支)。
 
     错误串非空 = 不满足前置 → 调用方拒绝合入，目标零改动、候选保留。
+    调用点在 add/commit **之前**：失败零提交，候选指纹（HEAD + 工作区内容）
+    原样不动，修好环境后同一预览即可重试。
     核对顺序：目标分支匹配 → 无 MERGE_HEAD（合并中）→ 工作区干净——
     合并中是更具体的现场状态，先报它（失败处理表两场景分列）。
     """
     code_b, cur = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=dest)
     if code_b != 0:
-        return f"无法确定合入目标分支：{cur}（目标零改动，产物保留在分支 {branch}）", ""
+        return f"无法确定合入目标分支：{cur}（目标零改动，本次未提交，产物保留在分支 {branch}）", ""
     cur = cur.strip()
     if target_branch and cur != target_branch:
         return (
             f"目标分支不匹配：合入目标当前检出 {cur}，绑定 target_branch={target_branch}"
-            f"（目标零改动，产物保留在分支 {branch}）"
+            f"（目标零改动，本次未提交，产物保留在分支 {branch}）"
         ), cur
     code_mh, _ = _git("rev-parse", "--verify", "-q", "MERGE_HEAD", cwd=dest)
     if code_mh == 0:
         return (
             f"目标处于合并中（存在 MERGE_HEAD），请先完成或中止合并"
-            f"（目标零改动，产物保留在分支 {branch}）"
+            f"（目标零改动，本次未提交，产物保留在分支 {branch}）"
         ), cur
     code_st, dest_status = _git("--no-optional-locks", "status", "--porcelain", cwd=dest)
     if code_st != 0:
-        return f"目标状态检查失败：{dest_status}（目标零改动，产物保留在分支 {branch}）", cur
+        return f"目标状态检查失败：{dest_status}（目标零改动，本次未提交，产物保留在分支 {branch}）", cur
     if dest_status:
         return (
-            f"目标工作区不干净，合入前置不满足（目标零改动，产物保留在分支 {branch}）：\n{dest_status}"
+            f"目标工作区不干净，合入前置不满足（目标零改动，本次未提交，产物保留在分支 {branch}）：\n{dest_status}"
         ), cur
     return "", cur
 
@@ -324,7 +326,7 @@ def commit_and_merge_back(
     target_branch: str = "",
     baseline: str = "",
 ) -> tuple[str, str]:
-    """合入：四段检查 → 按需 commit → 合入前置核对 → merge → 成功才清理。
+    """合入：四段检查 → 合入前置核对 → 按需 commit → merge → 成功才清理。
 
     返回 (status, detail)，status ∈ {"merged","empty","conflict","failed"}；
     detail 是给人/模型读的中文串（「错误也返回字符串」反馈环惯例不变）。
@@ -351,34 +353,40 @@ def commit_and_merge_back(
             detail += f"（清理失败：{err}）"
         return "empty", detail
 
-    # ② 按需 commit（Spec 2.2）：仅工作区有未提交改动才 add+commit——
-    # 已提交产物直接参与合入，不补空 commit（nothing-to-commit 防御）
+    # ② 未提交改动检查（只读）：决定 ④ 要不要 add+commit，不改现场
     code_s, porcelain = _git("--no-optional-locks", "status", "--porcelain", cwd=wt)
     if code_s != 0:
         return "failed", f"改动检查失败：{porcelain}（产物保留在分支 {branch}，worktree：{wt}）"
-    if porcelain:
-        code_a, out_a = _git("add", "-A", cwd=wt)
-        if code_a != 0:
-            return "failed", f"staging 失败：{out_a}（产物保留在 worktree：{wt}）"
-        # commit 身份显式带（CI runner 无全局 git 配置会 commit 失败——
-        # 本地全绿 CI 红的坑）；且语义正确：spawn 的 commit 本就是 agent 干的，
-        # 归属标注清楚（不覆盖用户主分支上自己的 commit 身份）
-        code_c, out_c = _git(
-            "-c", "user.name=cortex-agent", "-c", "user.email=agent@cortex.local",
-            "commit", "-m", message, cwd=wt,
-        )
-        if code_c != 0:
-            return "failed", f"commit 失败：{out_c}（产物仍在 worktree：{wt}）"
 
-    # ③~⑥ 合入段持锁：与另一会话的合回/回收互斥（主仓库 refs/index 竞写）。
-    # worktree 内的 add/commit 已在上面跑完（私有 index，不抢主仓库锁）。
+    # ③~⑥ 合入段持锁：与另一会话的合回/回收互斥（主仓库 refs/index 竞写）
     with WORKTREE_LOCK:
-        # ③ 合入前置检查（Spec 2.3）：不满足 = failed，目标零改动、候选保留
+        # ③ 合入前置检查（Spec 2.3）：不满足 = failed，目标零改动、候选保留。
+        # 必须在 ④ 的 commit 之前——前置失败不留任何提交，候选指纹（HEAD +
+        # 工作区内容）保持原样，用户按提示修好环境后用同一预览就能合入。
+        # （B2 实测：先 commit 再核对，一次「目标分支不匹配」把候选从
+        # xxx.bcb6765c 改成 xxx.clean，之后两次 409 只能靠续跑绕过而续跑
+        # 并未重跑测试。）
         precheck_err, cur = _merge_precheck(dest, target_branch, branch)
         if precheck_err:
             return "failed", precheck_err
 
-        # ④ 合入（Spec 2 分歧二：维持 git merge 默认——ff 可行则 ff，否则 merge commit）
+        # ④ 按需 commit（Spec 2.2）：仅工作区有未提交改动才 add+commit——
+        # 已提交产物直接参与合入，不补空 commit（nothing-to-commit 防御）
+        if porcelain:
+            code_a, out_a = _git("add", "-A", cwd=wt)
+            if code_a != 0:
+                return "failed", f"staging 失败：{out_a}（产物保留在 worktree：{wt}）"
+            # commit 身份显式带（CI runner 无全局 git 配置会 commit 失败——
+            # 本地全绿 CI 红的坑）；且语义正确：spawn 的 commit 本就是 agent 干的，
+            # 归属标注清楚（不覆盖用户主分支上自己的 commit 身份）
+            code_c, out_c = _git(
+                "-c", "user.name=cortex-agent", "-c", "user.email=agent@cortex.local",
+                "commit", "-m", message, cwd=wt,
+            )
+            if code_c != 0:
+                return "failed", f"commit 失败：{out_c}（产物仍在 worktree：{wt}）"
+
+        # ⑤ 合入（Spec 2 分歧二：维持 git merge 默认——ff 可行则 ff，否则 merge commit）
         # merge commit 身份显式带（与上面 commit 同一坑：无 git 身份的环境里
         # merge 建 merge commit 前置校验身份直接失败——本地全绿 CI 红。ff 合入
         # 不建 commit 所以平时无感，目标一前进就炸）
@@ -387,7 +395,7 @@ def commit_and_merge_back(
             "merge", "--no-edit", branch, cwd=dest,
         )
         if code_m != 0:
-            # ⑤ 失败分岔：conflict（abort 恢复目标）或 failed，都保留候选
+            # ⑤' 失败分岔：conflict（abort 恢复目标）或 failed，都保留候选
             return _merge_failed(dest, wt, branch, out_m)
 
         # ⑥ 成功才清理（Spec 2.7）：清理失败不影响已合入产物，如实标注可单独重试

@@ -80,12 +80,14 @@ def test_commit_status_stage_commit_failures(tmp_path, monkeypatch):
     monkeypatch.setattr(wt, "_git", lambda *a, **k: (1, "status boom"))
     assert wt.commit_and_merge_back(tmp_path, "msg", merge_into=tmp_path)[0] == "failed"
 
-    responses = iter([(0, " M a"), (1, "add boom")])
+    # 合入前置核对在 add/commit 之前：目标分支 → MERGE_HEAD → 目标工作区
+    precheck_ok = [(0, "main\n"), (1, ""), (0, "")]
+    responses = iter([(0, " M a"), *precheck_ok, (1, "add boom")])
     monkeypatch.setattr(wt, "_git", lambda *a, **k: next(responses))
     status, detail = wt.commit_and_merge_back(tmp_path, "msg", merge_into=tmp_path)
     assert status == "failed" and "staging 失败" in detail
 
-    responses = iter([(0, " M a"), (0, ""), (1, "commit boom")])
+    responses = iter([(0, " M a"), *precheck_ok, (0, ""), (1, "commit boom")])
     monkeypatch.setattr(wt, "_git", lambda *a, **k: next(responses))
     status, detail = wt.commit_and_merge_back(tmp_path, "msg", merge_into=tmp_path)
     assert status == "failed" and "commit 失败" in detail
