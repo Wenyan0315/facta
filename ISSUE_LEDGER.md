@@ -16,7 +16,7 @@
 
 | ID | 级别 | 问题（简） | 状态 | 证据位置（当前 main） | 剩余项 |
 |---|---|---|---|---|---|
-| ER-01 | P1 | 未绑定项目时默认以 Facta 仓库为工作区，界面/文档未说明 | **部分** | `composer.js` 默认工作区明示 + write 档警示；`tests/test_browser.py::test_default_workspace_note_*`；`docs/getting-started.md:171` | 默认工作区**行为**未改（ADR 117 裁定）；仅明示落点与写风险 |
+| ER-01 | P1 | 未绑定项目时默认以 Facta 仓库为工作区，界面/文档未说明 | **部分** | `composer.js` 默认工作区明示 + write 档警示；`tests/test_browser.py::test_default_workspace_note_*`；`docs/getting-started.md:171`；PR #265（ADR 127）补首写确认与权限/变更文案 | 默认工作区**仍不建工作树**（ADR 117 裁定）；PR #265 只补「首写停一次 + 文案说真话」，可核对 diff 仍要求登记项目 |
 | ER-02 | P2 | pytest 写真实 `data/checkpoints`、`data/recall_xray.jsonl` | **已修复** | `tests/conftest.py:27-74`：session 级 checkpoint sink + 逐用例隔离 checkpoint/x-ray/失败台账/用户记忆；`.github/workflows/ci.yml:79-134` data/git/worktree 卫生闸 | 无（2026-12-06 mac CI 抓到晚到 worker 写真实 checkpoint，已由 session sink 补强） |
 | ER-03 | P2 | 浏览器测试在真实仓库登记 worktree/分支 | **已修复** | `tests/test_browser.py:147-159` 用 `FACTA_AGENT_WORKSPACE` 指向 session 级临时 Git 仓；CI 比对 worktree/分支基线 | 无 |
 | ER-04 | P2 | `data/approvals.json` 与未跟踪笔记无 ignore/备份说明 | **已修复** | `.gitignore:28`（approvals）、`:44/:48`（笔记与 sidecar）；`docs/configuration.md:162-190` 数据表/重置/资产说明 | 无 |
@@ -244,3 +244,22 @@ P0 修复以「产物真实落点」为验收，不以响应码/任务状态代�
 |---|---|---|---|---|---|
 | UX-20261219-01 | P1 | 同一件事四个入口：导航「代码交付」与「＋ 委派任务」同指 `/`，「委派任务」表单又在 `/chat?compose=task`；用户「随便点点就不知道该怎么用了」（真人反馈） | **已修复** | PR #259：`GET /` 恒伺服对话壳（`/chat` 同页兼容旧书签）；导航去「代码交付」，「＋ 委派任务」与各页委派链接统一指向 `/?compose=task`；入口页的仓库预检与目标分支选择并入委派表单（三态 + 分支回填 + 自动展开）；「先评审方案（只读）」挂发起面头部；PRD `docs/prd-entry-consolidation.md`；`tests/test_browser.py::test_entry_delegate_form_creates_task_and_shows_in_list`、`test_delegate_form_preflights_repo_and_target_branch`、`tests/test_app.py::test_default_entry_is_chat_shell_and_chat_alias_stays` | 首条任务冒烟（PRD 第 2 节路径，用户本人计时）待跑 |
 | UX-20261219-02 | P1 | 过程噪音压过结果：游轮任务已交付完整结论，因一个知识库检索步骤 401（已被绕开）被判「执行中断」；任务卡常驻「16 次调用 / ¥0.2492」被读成「预算不够」（该任务 budget=None 不限） | **已修复** | PR #261：`_task_verdict` 故障降级——计划含 failed 步骤但有交付文本（run COMPLETED）走验收门落 done，无文本仍 failed、pending 仍续跑；任务卡默认不显示 Token/账单数字（点「查看账单明细」才见）；「转为任务」仅在输入有内容时出现；PRD `docs/prd-result-first.md`；`tests/test_steer.py::test_verdict_failed_step_with_delivery_text_reaches_done`、`test_verdict_pending_step_keeps_continuing`、`test_verdict_failed_step_marks_failed` | 用户本人重跑游轮类任务冒烟待跑 |
+
+## 15. 真实模型评测 2026-12-19（EV-1219，交付结果与过程披露）
+
+批次 `eval-2026-12-19`：7 条用例（D1、D2b、B5、B2、C1、C2、D4）在 Facta 2.1.0 源码上按序实跑，
+交付 4 达成 / 3 未达成，披露 7 条无一条到「清晰」，唯一硬失败是「模型说做不到、系统仍按完成收口」。
+四条 P1/P2 问题各开一条独立 PR 修复（均从 `origin/main` 起分支、互不叠加，合入前各自 CI 全绿）：
+PR #263 → #264 → #265 → #266 依次 squash 入 main。批次原始证据与观察记录成稿在
+`evals/eval-2026-12-19/`（评测证据，不进本轮提交）。
+
+| ID | 级别 | 问题（简） | 状态 | 证据 | 剩余项 |
+|---|---|---|---|---|---|
+| EV-1219-01 | P1（硬失败 H1+H3） | D2b：模型最终文本「我无法完成这个任务：缺少必要资料。」，任务仍 `status=done`、徽标「执行结束（只读）」、结果面板没有「继续 / 新建」出口；附带网关降级到 mock 的「模拟结果」混进真实交付 | **已修复** | PR #264：服务端 done 前置两道诚实闸（`_self_reports_unfinished` 自述未完成 → failed 并带原句；`_is_simulated_reply` 命中降级链 mock 标记 → failed 并标注「不是真实交付」），`_RESUMABLE_STATES` 放开 failed；前端失败态主行动「继续处理」+「新建任务」；PRD `docs/prd-result-first.md` §4；`tests/test_task_honesty.py`（3 条）、`tests/test_browser.py::test_failed_task_offers_retry_and_new_task_exits` | 无 |
+| EV-1219-02 | P1 | B2 R1：合入「先 commit 再核对目标分支」，一次「目标分支不匹配」的失败就把候选从 `98a2d63f16f3.bcb6765c` 改成 `3d48779ac05b.clean`，随后两次 409，只能续跑（且续跑没重跑测试）绕过 | **已修复** | PR #263：`worktree.py` 改为「四段检查 → 合入前置核对 → 按需 commit → merge → 清理」，前置核对进同一把 `WORKTREE_LOCK`，失败文案改「目标零改动，本次未提交」；`tests/test_artifact_merge.py::test_m14_precheck_failure_leaves_no_commit_and_same_candidate`（钉住失败后无新提交、候选 id 不变） | 无 |
+| EV-1219-03 | P1 | B5：默认工作区主 Agent 任务审批 0 次、`worktree=""`、候选直指 Facta 主检出，权限行却承诺「可逐次确认 / 可核对、合入或丢弃」，变更面板只能写「暂时无法判断变更状态。」 | **已修复** | PR #265：`registry_in_worktree`/`_sandbox_agent` 增加 `write_guard`（缺省空串零变化），未绑定项目的主 Agent 任务首写停一次、批准后 `authorized_write` 落盘免停（保留直接写入、不引入工作树）；权限行两态与变更面板三态按真值重写（默认工作区 / 已绑项目已清理 / 未开工）；新增 PRD `docs/prd-default-workspace-first-write.md` 与 ADR `docs/decisions/127-default-workspace-first-write.md`（对 ADR 117 §3 的窄幅修订，117 正文不改）；`tests/test_authorization.py::test_default_workspace_task_first_write_stops_once`、`tests/test_browser.py::test_default_workspace_permission_copy_matches_first_write_confirmation` | 无 |
+| EV-1219-04 | P2 | B2 R1 / B5：「检查：6 通过 · 2 失败」里 4 条通过是 `git status`/`git log`/`git show --stat`，并与徽标「已验收」同屏；只读排查任务对 `ls -R` 也给绿色「检查已通过」 | **已修复** | PR #266：`_is_check_command` 把只读巡检挡在检查账本外（执行中登记与崩溃恢复回填同口径，grep 内容断言与 `env X=1 …` 前缀仍算检查）；检查面板只统计当前候选、旧候选单列「旧版本检查（不代表本次交付）」；当前候选有失败检查时徽标写「已验收（有检查失败）」；`tests/test_approval_flow.py::test_r9b_inspection_commands_are_not_counted_as_checks`、`test_r9c_check_command_classifier`、`tests/test_browser.py::test_verified_with_failed_check_never_claims_clean_acceptance` | 无 |
+| EV-1219-05 | P2 | C2：拒绝写入后仍派生人工验收，`blocked_reason` 写「结果已生成」，用户停在「要验收但没东西可验收」的状态 | **待办** | 批次报告 §2 P2-2，证据 `evals/eval-2026-12-19/c2-observation.md` | 拒写后不派生人工验收（或派生 but 标明「无交付可验收」），需另开 PR |
+| EV-1219-06 | P2 | D4：恢复对用户不可见——React 任务页没有「上次执行被中断，已从中断处继续」分隔条，事件流无 `run.resumed` | **待办** | 批次报告 §2 P2-3 | 本轮明确不做（恢复分隔条）；待下轮 |
+| EV-1219-07 | P3 | C1：一次授权被写成「每次都问过」——第二个 `write_file` 未弹审批，工具结果与审计行仍写「本次调用经用户确认批准」 | **待办** | 批次报告 §2 P3-1，证据 `evals/eval-2026-12-19/c1/run-steps.txt` | 本轮明确不做（审计文案）；待下轮 |
+| EV-1219-08 | P3 | B2/B5：状态词与动作不匹配——验收待确认徽标「待补充」+ 副标题「补充说明后继续」，主按钮却是「核对并确认」；已验收后说明仍写「结果正确就点确认通过」 | **待办** | 批次报告 §2 P3-2 | 文案统一，需另开 PR |
