@@ -530,6 +530,8 @@ def test_m9_candidate_changed_preview_stale(repo):
 
 def test_m10_verification_honest_failed_not_run(repo, monkeypatch):
     monkeypatch.setattr("facta.tools.terminal.TIMEOUT_SECONDS", 1)   # 跑不完的检查→not_run
+    # 命令要真跑不完：/dev/urandom 在 Linux 上会被 grep 立刻命中"zzz"并以 0 退出（记 passed），
+    # 改用必须全盘遍历的根目录，1s 超时在 Linux/macOS 上同时成立。
     llm = ScriptedLLM([
         Message(
             role="assistant", content="",
@@ -537,7 +539,7 @@ def test_m10_verification_honest_failed_not_run(repo, monkeypatch):
         ),
         Message(
             role="assistant", content="",
-            tool_calls=[_call("run_command", {"command": "grep -r zzz /dev/urandom"})],
+            tool_calls=[_call("run_command", {"command": "grep -rs zzz /"})],
         ),
         Message(
             role="assistant", content="",
@@ -550,7 +552,7 @@ def test_m10_verification_honest_failed_not_run(repo, monkeypatch):
     d = client.get(f"/api/tasks/{tid}/worktree").json()
     assert [v["result"] for v in d["verifications"]] == ["failed", "not_run"]   # 不装绿
     assert [v["name"] for v in d["verifications"]] == [
-        "grep zzz base.py", "grep -r zzz /dev/urandom",
+        "grep zzz base.py", "grep -rs zzz /",
     ]
     assert all(v["candidate"] for v in d["verifications"])   # 与候选版本绑定
     assert client.get(f"/api/tasks/{tid}").json()["verifications"] == d["verifications"]
