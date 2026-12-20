@@ -1463,6 +1463,11 @@ _SELF_UNFINISHED_RE = re.compile(
 # 不算降级——它的回复自带「[mock] 演示模式」前缀，首条任务冒烟要能正常 done。
 _SIMULATED_REPLY_RE = re.compile(r"这是降级回复")
 
+# 写确认被拒的固定回灌文案（registry.execute 拒绝路径）。评测 C2：拒绝后
+# 任务没有交付、没有工作树，却仍派生 AUTO-EVIDENCE 要求验收——拒写不是
+# 「结果已生成」，本轮直接按拒绝收口，不进入验收门。
+_WRITE_CONFIRM_DENIED_RE = re.compile(r"操作被确认闸门拒绝")
+
 # 可 resume 的终态：失败也算（D2b：模型自述没做成后用户要能重试，而不是只剩新建）
 _RESUMABLE_STATES = (TASK_WAITING_STEER, TASK_BLOCKED, TASK_FAILED)
 
@@ -1562,6 +1567,29 @@ def _honest_failure(task: Task, session: Session | None, run: Run) -> bool:
     return True
 
 
+def _write_refused_without_delivery(run: Run) -> bool:
+    """本轮写确认被拒，且没有任何成功写入 → 拒写收口（评测 C2 / EV-1219-05）。
+
+    只认写两件的工具结果：命中「操作被确认闸门拒绝」说明用户拒绝了写入；
+    同一轮里出现任何非拒绝、非错误的写结果，说明产物已落地，照常走验收门。
+    只看本轮 Run，不回溯历史轮次——上一轮已有的交付不能被这一轮的拒绝抹掉。
+    """
+    refused = False
+    delivered = False
+    for event in run.events:
+        if event.type != "tool.result":
+            continue
+        name = str(event.data.get("name") or "")
+        if name not in ("write_file", "write_note"):
+            continue
+        result = str(event.data.get("result") or "")
+        if _WRITE_CONFIRM_DENIED_RE.search(result):
+            refused = True
+        elif not result.startswith("错误"):
+            delivered = True
+    return refused and not delivered
+
+
 def _acceptance_or_done(task: Task, workspace: Path | None) -> str | None:
     """无契约先试派生（新任务 V2），派生不出就维持 done；有契约走验收门。
 
@@ -1587,6 +1615,33 @@ def _capture_candidate(task: Task, workspace: Path | None) -> None:
     current = _candidate_of(workspace, _task_binding(task))
     if current:
         task.candidate = current
+
+
+def _post_run_next(
+    task: Task, run: Run, session: Session | None,
+) -> tuple[str | None, bool]:
+    """收尾段三件事：自动续跑 / 收下的 steer / 拒写收口。
+
+    返回 (next_text, closed)：next_text 非 None 时起下一轮；closed=True 表示
+    终态已置。拒写收口（EV-1219-05）优先于自动续跑——本轮写确认被拒且零
+    写入时不自动再跑，停在 waiting-steer 等用户补说明或新建任务。
+    """
+    write_refused = _write_refused_without_delivery(run)
+    if not write_refused and session is not None and should_continue(task, run, session):
+        task.continuations += 1
+        return continue_message(session), False
+    steer = run.take_steer()   # 收尾段到达的 steer → 拿它起新 Run
+    if steer is not None:
+        return steer, False
+    if write_refused:
+        task.status = TASK_WAITING_STEER
+        task.outcome_evidence = ""
+        task.blocked_reason = (
+            "写入被拒绝：本任务没有产生交付，不进入验收。"
+            "可补充说明后重试，或新建任务。"
+        )
+        return None, True
+    return None, False
 
 
 def _task_verdict(
@@ -1621,12 +1676,11 @@ def _task_verdict(
     elif any(e.type == "stuck" for e in run.events):
         task.status = TASK_WAITING_STEER   # 原地踏步：等人给方向，resume 续
     else:
-        if session is not None and should_continue(task, run, session):
-            task.continuations += 1
-            return continue_message(session)
-        steer = run.take_steer()   # 收尾段到达的 steer → 拿它起新 Run
-        if steer is not None:
-            return steer
+        next_text, closed = _post_run_next(task, run, session)
+        if closed:
+            return None
+        if next_text is not None:
+            return next_text
         # ADR 115 补注四（116 顺手件 3）：本可 done 但 skipped 超闸 → 不落 done，
         # 转 waiting-steer（skipped 被批量滥用成假收官后门的机械约束）。解锁 =
         # resume 后模型修订计划（skipped 改回 pending/done 或新建计划），再次
