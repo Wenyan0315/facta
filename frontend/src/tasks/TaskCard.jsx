@@ -33,7 +33,7 @@ const NEXT_ACTION = {
   "waiting-steer": "补充说明后继续，或按现有计划继续",
   blocked: "执行已暂停，请查看原因后决定是否继续",
   done: "查看交付物、检查与验收记录",
-  failed: "任务未完成，请查看错误和可恢复项",
+  failed: "任务未完成，可查看原因后继续处理，或新建任务",
   cancelled: "任务已取消，历史记录与结果仍可查看",
 };
 const TERMINAL = ["done", "failed", "cancelled"];
@@ -100,7 +100,9 @@ export default function TaskCard({
   const steerable = task.status === "running" && lastRun?.status === "running" && !cancelling;
   // 合入是交付终点（PRD prd-task-block-resume-after-merge.md）：已合入任务不再
   // 提供继续入口，追加内容走新任务；验收确认入口不受影响。
-  const resumable = ["waiting-steer", "blocked"].includes(task.status)
+  // failed 也可继续（评测 D2b 硬失败 H3）：模型自述没做成时任务按 failed 收口，
+  // 若这里不给续跑，用户只剩「新建任务」一条路。
+  const resumable = ["waiting-steer", "blocked", "failed"].includes(task.status)
     && task.merge_status !== "merged" && !cancelling;
   const stopAllowed = !TERMINAL.includes(task.status) && !cancelling;
   const waitingApproval = task.status === "waiting-approval" && !cancelling;
@@ -209,7 +211,7 @@ export default function TaskCard({
         : "写入前会逐个操作向你确认；产生的改动可在「文件变更」里核对、合入或丢弃。";
   const primaryLabel = waitingApproval ? "去确认"
     : task.status === "done" ? "查看结果"
-      : task.status === "failed" ? "查看问题"
+      : task.status === "failed" ? (resumable ? "继续处理" : "查看问题")
         : needsAcceptance ? "核对并确认"
           : resumable ? "继续处理"
           : task.status === "running" ? "查看进展" : "查看任务";
@@ -228,7 +230,10 @@ export default function TaskCard({
   const primaryHref = waitingApproval ? "#task-pending"
     : needsAcceptance ? "#task-delivery"
       : task.status === "done" ? "#task-delivery"
-        : task.status === "failed" ? (redHint ? "#task-red-hint" : hasRuns ? "#task-runs" : "")
+        : task.status === "failed"
+          // failed 先给续跑出口（右侧「文件变更」等区块照常展开）；没有
+          // 继续区（已合入）时退回原因/运行记录。
+          ? (resumable ? "#task-steer" : redHint ? "#task-red-hint" : hasRuns ? "#task-runs" : "")
           : resumable ? "#task-steer"
             : hasRuns ? "#task-runs" : "";
   const Heading = detail ? "div" : "a";
@@ -314,6 +319,11 @@ export default function TaskCard({
         {!detail ? <a class="tp-btn tp-btn-primary" href={taskHref}>{primaryLabel}</a> : null}
         {detail && primaryHref ? (
           <a class="tp-btn tp-btn-primary" data-testid="task-primary-action" href={primaryHref}>{primaryLabel}</a>
+        ) : null}
+        {/* 失败任务的第二条出口（评测 D2b H3）：续跑走上面的「继续处理」，
+            不想修旧任务就直接去发起面新建一条。 */}
+        {detail && task.status === "failed" ? (
+          <a class="tp-btn" data-testid="task-new-after-failure" href="/?compose=task">新建任务</a>
         ) : null}
         {detail && task.session_id ? (
           <a class="tp-btn" href={`/chat?${new URLSearchParams({ session: task.session_id, task: task.task_id })}`}>查看执行对话</a>

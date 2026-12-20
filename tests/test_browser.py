@@ -1621,6 +1621,34 @@ def test_failed_check_stays_visible_in_checks_panel(task_server, browser):
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_failed_task_offers_retry_and_new_task_exits(task_server, browser):
+    """失败任务必须留两条出口（评测 D2b H3）：继续处理（续跑）与新建任务。
+
+    模型自述「无法完成」时任务按 failed 收口；若界面只有「查看问题」，用户
+    能做的只剩另起任务或放弃——这里钉住续跑入口与新建入口同时在首屏。
+    """
+    base, repo = task_server
+    task_id = _seed_task(
+        repo.parent, "资源缺失无法完成",
+        status="failed",
+        blocked_reason="模型自述未完成：我无法完成这个任务：缺少必要资料。",
+    )
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={task_id}")
+    card = page.get_by_test_id("task-card")
+    card.wait_for()
+    assert "执行中断" in card.inner_text()
+    primary = page.get_by_test_id("task-primary-action")
+    assert primary.inner_text() == "继续处理"
+    assert primary.get_attribute("href") == "#task-steer"
+    page.get_by_test_id("task-steer").wait_for()          # 续跑入口真实存在
+    new_task = page.get_by_test_id("task-new-after-failure")
+    assert new_task.inner_text() == "新建任务"
+    assert "compose=task" in (new_task.get_attribute("href") or "")
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
 def test_task_list_defaults_to_all_and_keeps_manual_filter(task_server, browser):
     """默认显示全部任务；待处理任务靠样式突出；主动筛选在刷新与 SSE 后保持。"""
     base, repo = task_server
@@ -2219,8 +2247,9 @@ def test_task_detail_primary_action_targets_section(task_server, browser):
         ), "核对并确认", "#task-delivery"),
         (_seed_task(repo.parent, "完成态的主行动", acceptance=contract),
          "查看结果", "#task-delivery"),
+        # 失败态改给续跑出口（评测 D2b H3）：主行动落到续跑区，原因仍在红字块
         (_seed_task(repo.parent, "失败态的主行动", status="failed", blocked_reason="执行中断：无法定位文件"),
-         "查看问题", "#task-red-hint"),
+         "继续处理", "#task-steer"),
     ]
     page = browser.new_page()
     for task_id, label, target in cases:

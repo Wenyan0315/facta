@@ -1429,6 +1429,21 @@ _AWAIT_USER_RE = re.compile(
     r"说一声我就继续|需要我继续|是否继续|要我继续|请确认后继续|等你确认|确认后我就继续"
 )
 
+# 模型自述未完成的显式短语（PRD prd-result-first §4）。只认「做不成」与
+# 「拒绝做」两类直陈，不收「有一些风险」「暂时没验证」这类保留意见——
+# 误判会把正常交付打成失败，比漏判更伤（漏判还有验收门兜底）。
+_SELF_UNFINISHED_RE = re.compile(
+    r"无法完成|未能完成|没能完成|没法完成|不能完成|无法交付|无法继续完成|拒绝执行"
+)
+
+# 降级兜底的诚实标记（见 facta/core/llm.py 的 MockLLM.degraded）：只有
+# 「真模型全挂、被 mock 顶替」才算出假交付。演示模式（`facta demo` 显式选 mock）
+# 不算降级——它的回复自带「[mock] 演示模式」前缀，首条任务冒烟要能正常 done。
+_SIMULATED_REPLY_RE = re.compile(r"这是降级回复")
+
+# 可 resume 的终态：失败也算（D2b：模型自述没做成后用户要能重试，而不是只剩新建）
+_RESUMABLE_STATES = (TASK_WAITING_STEER, TASK_BLOCKED, TASK_FAILED)
+
 
 def _awaits_user_confirmation(session: Session | None) -> bool:
     """末条非空 assistant 回答是否明确在等用户说继续。
@@ -1444,6 +1459,76 @@ def _awaits_user_confirmation(session: Session | None) -> bool:
         if msg.role == "assistant" and content:
             return bool(_AWAIT_USER_RE.search(content))
     return False
+
+
+def _self_reports_unfinished(session: Session | None) -> str:
+    """末条非空 assistant 回答是否明确自述「没做成 / 拒绝执行」，是则返回那句原文。
+
+    PRD prd-result-first §4：模型明确表示未完成 → 任务 failed。计划步骤全 done
+    也不翻案——「执行结束（只读）」不是交付（评测 D2b 硬失败 H1/H3：模型说
+    「我无法完成这个任务：缺少必要资料」，任务却是 done，界面无续跑/新建出口）。
+    只认显式短语；普通的风险提示、部分保留意见不误判（与
+    `_awaits_user_confirmation` 同一克制口径）。
+    """
+    if session is None:
+        return ""
+    for msg in reversed(session.messages):
+        content = (msg.content or "").strip()
+        if msg.role == "assistant" and content:
+            match = _SELF_UNFINISHED_RE.search(content)
+            if not match:
+                return ""
+            line = next(
+                (ln.strip() for ln in content.splitlines() if match.group(0) in ln),
+                match.group(0),
+            )
+            return line[:80]
+    return ""
+
+
+def _is_simulated_reply(run: Run) -> bool:
+    """本轮最终文本是否来自降级兜底的模拟模型（真模型全挂被 mock 顶替）。
+
+    判据是 `llm.py` 降级链末位 MockLLM 自带的诚实前缀「这是降级回复」——
+    评测 D2b 实测装置空流触发降级链，mock 的假 diff 与「1 passed（模拟结果）」
+    被当成交付收口。演示模式是用户显式选的 mock（非降级），不在此列。
+    """
+    return bool(_SIMULATED_REPLY_RE.search(run.reply_text or ""))
+
+
+def _guard_before_done(task: Task, session: Session | None, run: Run) -> bool:
+    """落 done 前的两道闸（返回 True = 已收口，不要再走 done 判定）。
+
+    ① 模型明确在等用户确认 → waiting-steer（否则任务级继续入口消失）；
+    ② 假成功 → failed：模拟结果 / 模型自述没做成 / 拒绝执行（评测 D2b H1/H3）。
+    """
+    if _awaits_user_confirmation(session):
+        task.status = TASK_WAITING_STEER
+        return True
+    return _honest_failure(task, session, run)
+
+
+def _honest_failure(task: Task, session: Session | None, run: Run) -> bool:
+    """交付前的诚实闸：模拟结果 / 模型自述未完成 → failed，返回 True=已收口。
+
+    两条都给出可走的出口：failed 任务支持 resume（续跑重试）与新建任务；
+    blocked_reason 写清原因，不依赖用户翻运行记录才看出来。
+    """
+    if _is_simulated_reply(run):
+        task.status = TASK_FAILED
+        task.blocked_reason = (
+            "结果来自模拟模型（真模型不可用时的降级回复），不是真实交付；"
+            "接入可用模型后可继续处理（续跑重试）或新建任务"
+        )
+        return True
+    unfinished = _self_reports_unfinished(session)
+    if not unfinished:
+        return False
+    task.status = TASK_FAILED
+    task.blocked_reason = (
+        f"模型自述未完成：{unfinished}（按未完成收口，可继续处理或新建任务）"
+    )
+    return True
 
 
 def _acceptance_or_done(task: Task, workspace: Path | None) -> str | None:
@@ -1518,10 +1603,10 @@ def _task_verdict(
         if session is not None and _is_task_done(session) and _plan_skipped_over_limit(session):
             task.status = TASK_WAITING_STEER
             return None
-        # 模型明确在等用户确认（「说一声我就继续」）→ 待继续，不落 done：
-        # 否则任务级继续入口消失，用户只能另起任务（真实验收 5cc3a0e7…）
-        if _awaits_user_confirmation(session):
-            task.status = TASK_WAITING_STEER
+        # 落 done 前的两道闸（评测 D2b）：等用户确认 → 待继续；模拟结果 /
+        # 模型自述没做成 / 拒绝执行 → failed。必须先于下面的 done 自数判据——
+        # 否则计划全 done 的「我无法完成这个任务」会被当成执行结束。
+        if _guard_before_done(task, session, run):
             return None
         # done 自数判据（评审问题 4）：全 done/skipped 才 done。
         # PRD prd-result-first 例外：含 failed 步骤但有交付文本 → 走验收门
@@ -3814,7 +3899,10 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
 
     @app.post("/api/tasks/{task_id}/resume")
     def resume_task(task_id: str, body: ResumeRequest):
-        """恢复任务（§3 + ADR 117 §1）：只有 waiting-steer / blocked 可恢复。
+        """恢复任务（§3 + ADR 117 §1）：waiting-steer / blocked / failed 可恢复。
+
+        failed 也开放（评测 D2b 硬失败 H3：模型自述没做成时任务落 failed，
+        界面必须还留一条「重试」的路，否则用户只剩新建任务）。
 
         保险丝基线全部重置（continuations/started_at/cost_base/fuse_fired）——
         不重置就「一恢复就再熔断」。text 可省：省略即续跑注入消息代打
@@ -3823,8 +3911,10 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         调度器一个入口，尊重并发上限），不再直起新线程。
         """
         task = _require_task(task_id)
-        if task.status not in (TASK_WAITING_STEER, TASK_BLOCKED):
-            raise HTTPException(409, f"状态 {task.status} 不可恢复（只有 waiting-steer / blocked）")
+        if task.status not in _RESUMABLE_STATES:
+            raise HTTPException(
+                409, f"状态 {task.status} 不可恢复（只有 waiting-steer / blocked / failed）"
+            )
         # 外评 01 收紧项（PRD prd-task-block-resume-after-merge.md）：合入是交付
         # 终点，已合入任务不再续跑——新一轮内容与第一轮的验收/预览/版本混在
         # 同一任务里才是误导。多轮交付走新任务。沙箱级处置（防丢产物）照旧兜底。
@@ -3844,7 +3934,7 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         # 检查后双入队、后者静默覆盖前者补充说明。第二个请求明确 409，
         # 丢的是操作而不是用户输入。
         with task_store.sched_lock:
-            if task.status not in (TASK_WAITING_STEER, TASK_BLOCKED):
+            if task.status not in _RESUMABLE_STATES:
                 raise HTTPException(409, "任务已被其他请求恢复，正在排队或执行")
             task.cancel_requested = False
             task.fuse_fired = False
