@@ -276,17 +276,30 @@ def test_write_first_stop_approve_then_free(tmp_path):
 
 
 def test_write_reject_not_authorized(tmp_path):
-    """reject 不置位：本次写被拒（文件不落地），下次写再停。"""
+    """reject 不置位、零交付不进入验收门（评测 C2 / EV-1219-05）。
+
+    拒绝写入后没有产物、没有工作树；任务应如实停在 waiting-steer，文案说
+    「没有产生交付，不进入验收」，而不是「结果已生成，但验收未完成」。
+    """
     llm = ScriptedLLM([
         _write_call("c1", "pwned.txt"),
         Message(role="assistant", content="好的，不写了"),
     ])
-    done, _client = _run_write_task(tmp_path, llm, approves=[False])
+    done, client = _run_write_task(tmp_path, llm, approves=[False])
 
-    assert done["status"] == "done"
+    assert done["status"] == "waiting-steer"
     assert done["authorized_write"] is False
     assert not (tmp_path / "repo" / "pwned.txt").exists()
+    # 收口在 worker 退出的 finally 里，状态先落盘；等空沙箱清理完再断言
+    deadline = time.time() + 5
+    while time.time() < deadline and done["worktree"]:
+        time.sleep(0.02)
+        done = client.get(f"/api/tasks/{done['task_id']}").json()
     assert done["worktree"] == ""                       # 零产物沙箱就地清理
+    assert done.get("acceptance") is None                # 不派生人工验收
+    assert "写入被拒绝" in done["blocked_reason"]
+    assert "不进入验收" in done["blocked_reason"]
+    assert "结果已生成" not in done["blocked_reason"]
 
 
 def test_run_command_approve_does_not_set_write_auth(tmp_path):
