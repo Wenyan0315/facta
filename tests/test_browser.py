@@ -1649,6 +1649,42 @@ def test_failed_task_offers_retry_and_new_task_exits(task_server, browser):
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_verified_with_failed_check_never_claims_clean_acceptance(task_server, browser):
+    """「已验收」不许与「检查 1 失败」同屏无解释（评测 P2-1）。
+
+    当前候选有失败检查 → 徽标带出「有检查失败」；失败留在旧候选 → 归「旧版本
+    检查」，既不冒充本次交付的通过，也不与验收徽标打架。
+    """
+    base, repo = task_server
+    current_id = _seed_task(
+        repo.parent, "已验收但本版本有失败检查", outcome_evidence="verified",
+        candidate="cand-new",
+        verifications=[{"name": "单测", "result": "failed", "candidate": "cand-new"}],
+    )
+    stale_id = _seed_task(
+        repo.parent, "已验收，失败在旧版本", outcome_evidence="verified",
+        candidate="cand-new",
+        verifications=[{"name": "单测", "result": "failed", "candidate": "cand-old"}],
+    )
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={current_id}")
+    page.wait_for_selector('[data-testid="task-card"]')
+    assert page.locator('[data-testid="task-card"] .task-badge').first.inner_text() == "已验收（有检查失败）"
+    assert "1 失败" in page.get_by_test_id("task-check-summary").inner_text()
+
+    page.goto(f"{base}/tasks?task={stale_id}")
+    page.wait_for_selector('[data-testid="task-card"]')
+    assert page.locator('[data-testid="task-card"] .task-badge').first.inner_text() == "已验收"
+    assert page.get_by_test_id("task-check-summary").inner_text() == "本版本未记录检查"
+    assert "旧版本检查（1 条，不代表本次交付）" in (
+        page.get_by_test_id("task-check-stale-note").inner_text()
+    )
+    assert page.get_by_test_id("task-check-stale-row").count() == 1
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
 def test_task_list_defaults_to_all_and_keeps_manual_filter(task_server, browser):
     """默认显示全部任务；待处理任务靠样式突出；主动筛选在刷新与 SSE 后保持。"""
     base, repo = task_server

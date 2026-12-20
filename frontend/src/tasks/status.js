@@ -3,8 +3,21 @@
 export const isVerifiedDone = (task) =>
   task.status === "done" && task.outcome_evidence === "verified";
 
+// 当前候选上有没有失败的检查（评测 P2-1）：有就不许只写「已验收」——「已验收」
+// 与「检查 1 通过 2 失败」同屏读起来自相矛盾。旧候选上的失败不算（那是上一版
+// 的现场，检查面板另有「旧版本检查」一栏）。任务没有候选时不切分（历史数据）。
+export const hasFailedCurrentCheck = (task) => {
+  const current = task.candidate || "";
+  return (Array.isArray(task.verifications) ? task.verifications : []).some(
+    (item) => item.result === "failed"
+      && (!current || !item.candidate || item.candidate === current),
+  );
+};
+
 export function doneStatusLabel(task) {
-  if (isVerifiedDone(task)) return "已验收";
+  if (isVerifiedDone(task)) {
+    return hasFailedCurrentCheck(task) ? "已验收（有检查失败）" : "已验收";
+  }
   if (task.authorization === "readonly") return "执行结束（只读）";
   return "执行结束（未验收）";
 }

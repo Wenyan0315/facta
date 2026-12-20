@@ -584,6 +584,38 @@ def test_r8_fail_then_fix_same_command_executes_again(repo):
     assert all(v["source"] == "executed" for v in verifications)
 
 
+def test_r9b_inspection_commands_are_not_counted_as_checks(repo):
+    """只读巡检不算检查（评测 P2-1）：git status / git log / ls 不进「N 通过」。
+
+    B2 实测「检查：6 通过 · 2 失败」里 4 条通过是 git status/log/show——把执行
+    记录当验收证据。这里只留一条真检查（grep 内容断言）进账本。
+    """
+    commands = ["git status --short", "git log --oneline -1", "ls", "grep base base.py"]
+    llm = ScriptedLLM([
+        *[Message(role="assistant", content="",
+                  tool_calls=[_repo_call("run_command", {"command": cmd})])
+          for cmd in commands],
+        Message(role="assistant", content="完成"),
+    ])
+    client, tid = _repo_task(llm, repo)
+
+    verifications = client.get(f"/api/tasks/{tid}").json()["verifications"]
+    assert [v["name"] for v in verifications] == ["grep base base.py"]
+    assert [v["result"] for v in verifications] == ["passed"]
+
+
+def test_r9c_check_command_classifier():
+    """分类口径：测试/构建/断言算检查，摸现场的只读命令不算。"""
+    from facta.server.app import _is_check_command
+
+    for command in ("pytest -q", "python3 -m pytest tests/", "npm test", "ruff check src/",
+                    "mypy", "make build", "echo ok", "grep -rn TODO src/"):
+        assert _is_check_command(command), command
+    for command in ("git status --short", "git log --oneline -6", "git show HEAD",
+                    "git diff", "ls -la", "cat README.md",
+                    "head -20 a.txt", "pwd", "find . -name '*.py'"):
+        assert not _is_check_command(command), command
+
 def test_r9_restart_restores_same_operation_evidence(tmp_path):
     # R9：崩溃恢复同一已完成操作（同 ID）——heal 原样回注不重跑，
     # 回填证据 source=restored 且携带执行时候选；同参新操作存在时不得回填旧结果
