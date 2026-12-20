@@ -394,9 +394,9 @@ def test_b6_sandbox_registry_inherits_binding(git_repo, monkeypatch):
     real = app_mod.registry_in_worktree
     seen: dict = {}
 
-    def spy(registry, wt, binding=None):
+    def spy(registry, wt, binding=None, write_guard=""):
         seen["binding"] = binding
-        return real(registry, wt, binding=binding)
+        return real(registry, wt, binding=binding, write_guard=write_guard)
 
     monkeypatch.setattr("facta.server.app.registry_in_worktree", spy)
     baseline = _git(git_repo, "rev-parse", "HEAD")

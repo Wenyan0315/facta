@@ -2097,7 +2097,11 @@ def test_task_detail_delivery_panels_show_honest_empty_facts(task_server, browse
     delivery = page.get_by_test_id("task-detail-delivery")
     delivery.wait_for()
     assert page.get_by_test_id("task-changes").count() == 1
-    assert "暂时无法判断变更状态。" in page.get_by_test_id("change-undetermined").inner_text()
+    # ADR 127：默认工作区任务不再含糊「暂时无法判断」，而是把机制说清
+    assert "本任务在 Facta 默认工作区执行（未绑定项目）" in (
+        page.get_by_test_id("change-default-workspace").inner_text()
+    )
+    assert "暂时无法判断变更状态" not in page.get_by_test_id("task-changes").inner_text()
     # 检查空态与验收空态分开说，不能因为任务 done 就显示通过
     assert "未记录检查" in page.get_by_test_id("task-check-empty").inner_text()
     assert page.get_by_test_id("acceptance-panel").count() == 1
@@ -2232,6 +2236,33 @@ def test_task_detail_coding_context_and_permission_hint(task_server, browser):
 
 
 @pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_default_workspace_permission_copy_matches_first_write_confirmation(task_server, browser):
+    """ADR 127：默认工作区任务说「首次批准后免确认」，且不再承诺可核对/合入。
+
+    B5 实测旧文案「可写 · 逐次确认」+「产生的改动可在「文件变更」里核对、合入
+    或丢弃」两头都不成立：审批 0 次、面板也给不出 diff。
+    """
+    base, repo = task_server
+    fresh_id = _seed_task(repo.parent, "默认工作区任务未批准")
+    approved_id = _seed_task(repo.parent, "默认工作区任务已授权", authorized_write=True)
+
+    page = browser.new_page()
+    page.goto(f"{base}/tasks?task={fresh_id}")
+    page.locator(f'[data-testid="task-card"][data-task-id="{fresh_id}"]').wait_for()
+    assert page.get_by_test_id("task-context-permission").inner_text() == "权限：可写 · 首次批准后免确认"
+    note = page.get_by_test_id("task-permission-note").inner_text()
+    assert "首次写入前会向你确认一次" in note
+    assert "Facta 默认工作区" in note
+    assert "合入或丢弃" not in note          # 默认工作区没有可合入的沙箱产物
+
+    page.goto(f"{base}/tasks?task={approved_id}")
+    page.locator(f'[data-testid="task-card"][data-task-id="{approved_id}"]').wait_for()
+    assert page.get_by_test_id("task-context-permission").inner_text() == "权限：可写 · 已授权"
+    assert "首次写入已获批准" in page.get_by_test_id("task-permission-note").inner_text()
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
 def test_task_detail_primary_action_targets_section(task_server, browser):
     """P0-05 第二批：详情首屏只有一个主行动，href 指向既有区块（不新增写路径）。"""
     base, repo = task_server
@@ -2279,7 +2310,7 @@ def test_task_change_panel_never_fakes_no_changes(task_server, browser):
         (_seed_task(
             repo.parent, "变更面板 · 可写技能待开工", skill="demo", authorization="write",
             repo_root=str(repo),
-        ), "change-undetermined", "暂时无法判断变更状态。"),
+        ), "change-no-worktree", "任务结束后沙箱已清理：没有留下改动，也没有可核对或合入的内容。"),
         (_seed_task(
             repo.parent, "变更面板 · 已合入", merge_status="merged",
             merge_commit="a" * 40, disposition={"status": "merged", "detail": "已合入"},
@@ -2292,8 +2323,11 @@ def test_task_change_panel_never_fakes_no_changes(task_server, browser):
             repo.parent, "变更面板 · 沙箱无产出",
             disposition={"status": "empty", "detail": "沙箱里没有产物可合入"},
         ), "change-settled", None),
-        (_seed_task(repo.parent, "变更面板 · 无法判断"),
-         "change-undetermined", "暂时无法判断变更状态。"),
+        # ADR 127：默认工作区任务不再写「暂时无法判断变更状态」
+        (_seed_task(repo.parent, "变更面板 · 默认工作区"),
+         "change-default-workspace", "本任务在 Facta 默认工作区执行（未绑定项目）"),
+        (_seed_task(repo.parent, "变更面板 · 未开工", status="running"),
+         "change-not-started", "任务还没开工，还没有可核对的改动。"),
     ]
     # 已收口按服务端事实逐字给结论与「遗留」两句，不再用一句「无沙箱改动」盖住。
     settled_copy = {

@@ -326,6 +326,77 @@ def test_confirm_event_kind_marks_write_auth(tmp_path):
 # ---------- 覆盖规则：缺省=声明档，请求只收严 ----------
 
 
+def test_default_workspace_task_first_write_stops_once(tmp_path, monkeypatch):
+    """ADR 127：未绑定项目的主 Agent 任务首写停一次，批准后同任务免停。
+
+    B5 实测旧行为：默认工作区任务审批 0 次（`write_file` 免确认直写），任务卡
+    却写「可写 · 逐次确认」。这里钉服务端真值——第一次写挂确认、批准后置位
+    `authorized_write`，第二次写不再停。
+    """
+    from facta.tools import worktree as wt_mod
+
+    monkeypatch.delenv("FACTA_AGENT_WORKSPACE", raising=False)
+    ws = tmp_path / "default-ws"
+    ws.mkdir()
+    (ws / "seed.txt").write_text("seed\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=ws, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=ws, check=True)
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"],
+        cwd=ws, check=True,
+    )
+    # 默认工作区 = 本任务的沙箱根；沙箱目录住仓外（合入前置要求目标干净）
+    monkeypatch.setattr(wt_mod, "WORKSPACE_ROOT", ws)
+    monkeypatch.setattr(wt_mod, "WORKTREES_DIR", tmp_path / "worktrees")
+
+    spec = SkillSpec(
+        name="demo", system_prompt="测试技能", authorization=AUTH_WRITE,
+        tools=frozenset(SKILL_TOOLS | SKILL_WRITE_TOOLS), max_tool_rounds=5,
+    )
+    llm = ScriptedLLM([
+        _write_call("c1", "a.txt"),
+        _write_call("c2", "b.txt"),
+        Message(role="assistant", content="写完了"),
+    ])
+    client = TestClient(create_app(_skill_ctx(tmp_path, spec, llm)))
+    tid = client.post("/api/tasks", json={"goal": "改默认工作区"}).json()["task_id"]
+
+    # 首写必须停一次确认（不批准就不往下走）
+    deadline = time.time() + 10
+    confirmed = 0
+    while time.time() < deadline:
+        view = client.get(f"/api/tasks/{tid}").json()
+        if view["run_ids"]:
+            resp = client.post(
+                f"/api/runs/{view['run_ids'][0]}/confirm", json={"approve": True},
+            )
+            if resp.status_code == 200:
+                confirmed += 1
+                break
+        time.sleep(0.02)
+    assert confirmed == 1, "首写未停确认（ADR 127 的授权缝没接上）"
+
+    while time.time() < deadline:
+        view = client.get(f"/api/tasks/{tid}").json()
+        if view["status"] == "waiting-steer" and (view.get("acceptance") or {}).get("derived"):
+            client.post(
+                f"/api/tasks/{tid}/acceptance/{DERIVED_CRITERION_ID}/confirm",
+                json={"status": "passed", "detail": "测试夹具确认"},
+            )
+            time.sleep(0.02)
+            continue
+        if view["status"] in ("done", "failed", "cancelled", "blocked", "waiting-steer"):
+            break
+        time.sleep(0.02)
+
+    assert view["status"] == "done", view
+    assert view["authorized_write"] is True        # 批准后置位（同任务免确认）
+    assert view["repo_root"] == ""                 # 前提：未绑定项目
+    wt = Path(view["worktree"])
+    # 第二次写没再停确认：单次批准后两个文件都落地（否则会卡在第二个确认上）
+    assert (wt / "a.txt").exists() and (wt / "b.txt").exists()
+
+
 def test_task_authorization_override_rules(tmp_path, monkeypatch):
     write_spec = SkillSpec(name="demo", system_prompt="写技能", authorization=AUTH_WRITE)
     read_spec = SkillSpec(name="lite", system_prompt="读技能", authorization=AUTH_READONLY)
