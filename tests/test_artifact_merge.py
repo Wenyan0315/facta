@@ -537,7 +537,7 @@ def test_m10_verification_honest_failed_not_run(repo, monkeypatch):
         ),
         Message(
             role="assistant", content="",
-            tool_calls=[_call("run_command", {"command": "tail -f base.py"})],
+            tool_calls=[_call("run_command", {"command": "grep -r zzz /dev/zero"})],
         ),
         Message(
             role="assistant", content="",
@@ -549,7 +549,7 @@ def test_m10_verification_honest_failed_not_run(repo, monkeypatch):
     assert status == TASK_DONE
     d = client.get(f"/api/tasks/{tid}/worktree").json()
     assert [v["result"] for v in d["verifications"]] == ["failed", "not_run"]   # 不装绿
-    assert [v["name"] for v in d["verifications"]] == ["grep zzz base.py", "tail -f base.py"]
+    assert [v["name"] for v in d["verifications"]] == ["grep zzz base.py", "grep -r zzz /dev/zero"]
     assert all(v["candidate"] for v in d["verifications"])   # 与候选版本绑定
     assert client.get(f"/api/tasks/{tid}").json()["verifications"] == d["verifications"]
 

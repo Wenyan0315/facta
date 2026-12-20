@@ -1195,12 +1195,15 @@ def _run_worker(
         if data.get("name") != "run_command":
             return
         if type_ == "tool_started":
-            pending_verifications[str(data.get("id", ""))] = _command_of(data)
+            name = _command_of(data)
+            # 只读巡检（git status/log/ls…）不进检查账本：不记「通过」也不记「失败」
+            if _is_check_command(name):
+                pending_verifications[str(data.get("id", ""))] = name
             return
         if type_ != "tool_result":
             return
-        name = pending_verifications.pop(str(data.get("id", "")), None)
-        if name is None:
+        name = pending_verifications.pop(str(data.get("id", "")), "")
+        if not name:
             return
         task.verifications.append(_verification(
             name, str(data.get("result") or ""), _candidate_of(workspace, _task_binding(task)),
@@ -1701,6 +1704,24 @@ def _command_of(data: dict) -> str:
     return str(args.get("command") or raw)
 
 
+# 只读巡检 ≠ 检查（评测 P2-1）：git status/log/show/diff、ls、cat 这类命令用来
+# 摸清现场，不证明交付正确。把它们计进「检查：N 通过」等于拿执行记录冒充验收
+# 证据——B2 实测「6 通过」里 4 条是 git status/log/show。
+# 边界：grep/rg 仍算检查——它们是「内容断言」的常用手段（同参重跑 pass→fail
+# 的证据链就靠它）；env 前缀（`env FOO=1 pytest …`）也是真检查，不能只看首词。
+_INSPECTION_CMD_RE = re.compile(
+    r"^\s*(?:"
+    r"git\s+(?:status|log|show|diff|branch|rev-parse|remote|config|ls-files)\b"
+    r"|ls|dir|cat|head|tail|pwd|find|tree|wc|which|file|stat"
+    r")\b"
+)
+
+
+def _is_check_command(command: str) -> bool:
+    """这条 run_command 算不算「检查」：只读巡检不算，测试/构建/断言算。"""
+    return not _INSPECTION_CMD_RE.match(command or "")
+
+
 def _verification(
     name: str,
     result: str,
@@ -1765,12 +1786,13 @@ def _restore_verifications(
             args = json.loads(raw) if raw.strip() else {}
         except json.JSONDecodeError:
             continue
+        name = str(args.get("command") or raw)
         item = approvals.find(
             task.task_id, "run_command", args, _approval_target("run_command", args)
         )
-        if item is None:
+        # 无审批项，或历史 run_command 只是只读巡检（git status 等）→ 不进检查账本
+        if item is None or not _is_check_command(name):
             continue
-        name = str(args.get("command") or raw)
         if item.status == APPROVAL_UNKNOWN:
             task.verifications.append(_verification(
                 name, "", current_candidate, source="unknown", approval_id=item.id,

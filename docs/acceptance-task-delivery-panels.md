@@ -25,6 +25,8 @@
 | 12 | 检查面板五种结果 | 分别打开无记录、全通过、部分失败、未运行、跳过任务 | 汇总与逐条结果如实呈现；后四种不出现「检查已通过」 | 通过 | `tests/test_browser.py::test_check_truth_never_writes_unrun_as_passed`（6 组 fixture） |
 | 13 | 检查逐条读数 | 打开有检查记录的任务 | 每条给命令／名称、结果、候选短 SHA、时间；不伪造日志 | 通过 | 同上（断言「检查0」「候选 cccccccccc」与 `YYYY-MM-DD HH:MM` 时间格式，不钉时区日期） |
 | 14 | 失败检查仍醒目 | 打开含 failed 与 passed 的任务 | 汇总为「1 失败 · 1 通过」，徽标保持 failed 色，不写「检查已通过」 | 通过 | `tests/test_browser.py::test_failed_check_stays_visible_in_checks_panel` |
+| 14b | 只读巡检不算检查（评测 P2-1） | 任务里依次跑 `git status` / `git log` / `ls` / `grep` | 检查账本只留 grep 一条；`git status`/`git log`/`ls` 不进「N 通过」 | 通过 | `tests/test_approval_flow.py::test_r9b_inspection_commands_are_not_counted_as_checks`、`test_r9c_check_command_classifier` |
+| 14c | 已验收不与检查失败矛盾 | 打开 done+verified：①当前候选有失败检查 ②失败在旧候选 | ①徽标「已验收（有检查失败）」+「检查：1 失败」 ②徽标「已验收」+「本版本未记录检查」+「旧版本检查（1 条，不代表本次交付）」 | 通过 | `tests/test_browser.py::test_verified_with_failed_check_never_claims_clean_acceptance` |
 | 15 | 检查空与验收空分开 | 打开无检查、无契约任务 | 检查面板「未记录检查。…」；验收面板「未设置验收」两条独立显示 | 通过 | `test_task_detail_normal_states_live_in_delivery_panels`、`test_task_detail_delivery_panels_show_honest_empty_facts` |
 | 16 | 验收空与待验收 | 打开无契约任务与待验收任务 | 无契约显示「未设置验收」；待验收不展开 Run 也能「确认通过」 | 通过 | `test_task_detail_delivery_panels_show_honest_empty_facts`、`test_delegate_task_confirm_approve_done`、`test_acceptance_rows_follow_server_order` |
 | 17 | 入口→交付整链 | 从 `/` 入口选仓库、填目标、建任务；等检查记录出现后确认验收，再展开 diff 并合入 | 检查面板出现「检查已通过」与真命令；`done` 后 diff 含真实产物；合入后 `change-settled` 写「已合入 <sha>」，目标分支出现该文件、接口 `merge_status=merged` | 通过 | `tests/test_browser.py::test_coding_entry_to_merge_chain`（真沙箱任务，不用 seed／route 假数据） |
