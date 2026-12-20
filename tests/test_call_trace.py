@@ -8,10 +8,12 @@
 import json
 import time
 from dataclasses import asdict
+from types import SimpleNamespace
 
 import pytest
 
 from evals import frozen_eval as fe
+from facta.core import obs
 from facta.core.gateway import FallbackLLM, GatewayConfig, RobustLLM
 from facta.core.llm import LLM, ScriptedLLM, StreamChunk
 from facta.core.telemetry import (
@@ -187,6 +189,63 @@ def test_t3_delivery_review_purpose():
 
     assert _verify_delivery(llm, plan, "总结") is None
     assert [e.purpose for e in calls.entries] == ["delivery_review"]
+
+
+class _RecBackend:
+    """最小记录后端：只记计数器（回验计数断言用，与 test_obs 的录制后端同形）。"""
+
+    def __init__(self) -> None:
+        self.metrics: list[tuple[str, float, dict]] = []
+
+    def counter(self, name: str, value: float, attributes: dict) -> None:
+        self.metrics.append((name, value, dict(attributes)))
+
+    def histogram(self, name: str, value: float, attributes: dict) -> None:
+        return None
+
+    def flush(self) -> None:
+        return None
+
+
+def test_t3b_delivery_review_outcomes_counted(tmp_path):
+    """外评 ER-20261220-09：回验每个出口都进观测计数，放行不静默。"""
+    obs.configure(enabled=True, exporter="none", data_dir=tmp_path, force=True)
+    obs._state.alerts = False
+    rec = _RecBackend()
+    obs._state.backend = rec
+
+    class _Boom:
+        def generate(self, messages):
+            raise RuntimeError("boom")
+
+    class _Unparseable:
+        def generate(self, messages):
+            return SimpleNamespace(content="不是 JSON")
+
+    class _Consistent:
+        def generate(self, messages):
+            return SimpleNamespace(content='{"score": 1, "reason": ""}')
+
+    class _Drift:
+        def generate(self, messages):
+            return SimpleNamespace(content='{"score": 0, "reason": "承诺漂移"}')
+
+    plan = Plan(steps=(Step(id=1, title="做事", status=StepStatus.DONE),))
+    try:
+        assert _verify_delivery(None, plan, "总结") is None
+        assert _verify_delivery(_Boom(), plan, "总结") is None
+        assert _verify_delivery(_Unparseable(), plan, "总结") is None
+        assert _verify_delivery(_Consistent(), plan, "总结") is None
+        assert _verify_delivery(_Drift(), plan, "总结") == "承诺漂移"
+    finally:
+        obs.reset()
+
+    outcomes = [
+        attrs["facta.plan.delivery_review.outcome"]
+        for name, _value, attrs in rec.metrics
+        if name == "facta.plan.delivery_review"
+    ]
+    assert outcomes == ["no_llm", "call_failed", "unparseable", "consistent", "drift"]
 
 
 # ---- T4：子 Agent ----
