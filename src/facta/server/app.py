@@ -652,17 +652,29 @@ def _billing_closeout(
         run.fuse_fired = task.fuse_fired
 
 
-def _sandbox_agent(agent: Agent, workspace: Path | None, binding: WorkspaceBinding | None = None) -> Agent:
+def _sandbox_agent(
+    agent: Agent,
+    workspace: Path | None,
+    binding: WorkspaceBinding | None = None,
+    write_guard: str = "",
+) -> Agent:
     """线五①：沙箱重锚——file/terminal 五件换锚进任务 worktree，其余共享
     （registry_in_worktree，spawn 沙箱同一份）。workspace=None 原样返回。
     Agent 是 frozen 配置，replace 换 registry（人设/轮数预算原样保留）。
     P0：binding 透传——沙箱里的工具继承任务工作区绑定（仓库/目标分支/基线），
     子 agent 的 git 落点与任务同一绑定，父子不串仓（Spec 1 §2.4）。
+    write_guard（ADR 127）：非空=给写两件补任务级首写确认标记（默认工作区
+    主 Agent 任务）；空串=逐字节零变化。
     抽独立函数：_run_worker 的 branch 预算（PLR0912）。
     """
     if workspace is None:
         return agent
-    return replace(agent, registry=registry_in_worktree(agent.registry, workspace, binding=binding))
+    return replace(
+        agent,
+        registry=registry_in_worktree(
+            agent.registry, workspace, binding=binding, write_guard=write_guard,
+        ),
+    )
 
 
 # ---- P1 审批恢复：run_store 审批原语的消费面（spec 2.1/2.2/2.3/2.5）----
@@ -1143,8 +1155,13 @@ def _run_worker(
     if (
         task is not None
         and task_store is not None
-        and task.skill
-        and task.authorization == "write"
+        and (
+            (task.skill and task.authorization == "write")
+            # ADR 127：默认工作区任务同样走「首写停一次、批准后免停」——
+            # 主 agent 的写两件平时免确认，确认标记由 _sandbox_agent 的
+            # write_guard 补上，这里的置位/透传语义与技能任务一字不差。
+            or _default_workspace_task(task)
+        )
     ):
         def on_confirm(tool: str, arguments: dict, kind: str = "") -> bool:   # noqa: F811
             if tool in ("write_file", "write_note") and task.authorized_write:
@@ -1224,6 +1241,8 @@ def _run_worker(
         agent = _sandbox_agent(
             agent, workspace,
             binding=_task_binding(task) if task is not None else None,
+            # ADR 127：默认工作区任务（未绑定项目的主 Agent 任务）补首写确认
+            write_guard=WRITE_AUTH_GUARD if task is not None and _default_workspace_task(task) else "",
         )
         # R5 PR2：durable fan-out 现场接管（p1-spec-durable-recovery §3）
         if _recover_barrier_or_stuck(ctx, run, session, agent, on_confirm, task, task_store):
@@ -1443,6 +1462,15 @@ _SIMULATED_REPLY_RE = re.compile(r"这是降级回复")
 
 # 可 resume 的终态：失败也算（D2b：模型自述没做成后用户要能重试，而不是只剩新建）
 _RESUMABLE_STATES = (TASK_WAITING_STEER, TASK_BLOCKED, TASK_FAILED)
+
+
+def _default_workspace_task(task: Task) -> bool:
+    """未绑定项目的任务（默认工作区）：ADR 127 首写确认的作用域。
+
+    真值源是 Task.repo_root 为空（绑定三元组才代表用户选过项目）；与技能
+    授权档正交——技能任务仍按 117 的档位走，不重复叠确认。
+    """
+    return not task.repo_root and not task.skill
 
 
 def _awaits_user_confirmation(session: Session | None) -> bool:

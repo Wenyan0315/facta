@@ -168,9 +168,28 @@ export default function ChangePanel({ task, canSettle, readonly, onChanged }) {
         </div>
       );
     }
+    if (["queued", "running"].includes(task.status)) {
+      // 还没开工：没有 worktree 是正常中间态，不写成「无法判断」。
+      return (
+        <p class="task-panel__empty" data-testid="change-not-started">
+          任务还没开工，还没有可核对的改动。
+        </p>
+      );
+    }
+    if (!task.repo_root) {
+      // 默认工作区任务（ADR 127）：没有可核对的 diff 是机制事实，说清是什么、
+      // 下一步怎么拿到可核对的东西——旧文案「暂时无法判断变更状态」两头都不答。
+      return (
+        <p class="task-panel__empty" data-testid="change-default-workspace">
+          本任务在 Facta 默认工作区执行（未绑定项目）：没有可核对的隔离工作树，
+          改动无法与基线比对。要看可核对的 diff，请先登记项目或填写仓库路径再发起任务。
+        </p>
+      );
+    }
+    // 已绑项目：沙箱收口后没有遗留改动（不是「无法判断」，也不是「没有改动」）。
     return (
-      <p class="task-panel__empty" data-testid="change-undetermined">
-        暂时无法判断变更状态。
+      <p class="task-panel__empty" data-testid="change-no-worktree">
+        任务结束后沙箱已清理：没有留下改动，也没有可核对或合入的内容。
       </p>
     );
   }

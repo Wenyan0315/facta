@@ -192,11 +192,17 @@ export default function TaskCard({
       : task.skill ? (task.authorization === "write" ? "sandbox" : "direct")
       : task.repo_root ? "direct" : "default");
   // Coding 外壳（P0-05 第二批）：首屏回答「改哪个仓库、哪条分支、我能写吗」。
-  // 主 Agent 任务不消费技能授权档（服务端恒报 readonly），写操作由逐次确认把关，
-  // 不能把主 Agent 任务标成只读。
+  // 主 Agent 任务不消费技能授权档（服务端恒报 readonly），不能标成只读。
   // ADR 126：可写技能 = 沙箱任务，改动在隔离工作树中进行——说明与行为一致
   // （外评 07：不能承诺「不保留沙箱副本」），可核对、合入或丢弃。
-  const permission = !task.skill ? "可写 · 逐次确认"
+  // ADR 127：默认工作区任务（未绑定项目）补首写确认——批准一次后本任务免确认；
+  // 它没有可核对的隔离工作树，说明里不再承诺「核对、合入或丢弃」（B5 实测：
+  // 旧文案承诺了面板给不出的动作）。
+  const defaultWorkspaceTask = !task.skill && !task.repo_root;
+  const permission = !task.skill
+    ? (defaultWorkspaceTask
+      ? (task.authorized_write ? "可写 · 已授权" : "可写 · 首次批准后免确认")
+      : "可写 · 逐次确认")
     : task.authorization === "write"
       ? (task.authorized_write ? "可写 · 已授权" : "可写 · 首次批准后免确认")
       : "只读";
@@ -206,9 +212,13 @@ export default function TaskCard({
       ? (task.authorized_write
         ? "首次写操作已获批准，本任务后续写入不再逐次确认。改动在隔离工作树中进行，可在「文件变更」里核对、合入或丢弃。"
         : "首次写入前会向你确认；批准后本任务后续写入不再逐次确认。改动在隔离工作树中进行，可在「文件变更」里核对、合入或丢弃。")
-      : task.authorized_write
-        ? "本任务的写操作已获授权，后续写入不再逐次确认；改动仍可在「文件变更」里核对、合入或丢弃。"
-        : "写入前会逐个操作向你确认；产生的改动可在「文件变更」里核对、合入或丢弃。";
+      : defaultWorkspaceTask
+        ? (task.authorized_write
+          ? "首次写入已获批准，本任务后续写入不再逐次确认。未绑定项目时改的是 Facta 默认工作区，没有可核对的 diff。"
+          : "首次写入前会向你确认一次；批准后本任务后续写入不再逐次确认。未绑定项目时改的是 Facta 默认工作区，没有可核对的 diff。")
+        : task.authorized_write
+          ? "本任务的写操作已获授权，后续写入不再逐次确认；改动仍可在「文件变更」里核对、合入或丢弃。"
+          : "写入前会逐个操作向你确认；产生的改动可在「文件变更」里核对、合入或丢弃。";
   const primaryLabel = waitingApproval ? "去确认"
     : task.status === "done" ? "查看结果"
       : task.status === "failed" ? (resumable ? "继续处理" : "查看问题")

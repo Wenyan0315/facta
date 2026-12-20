@@ -9,10 +9,12 @@
 
 | # | 场景 | 步骤 | 预期 | 结果 | 证据 |
 |---|---|---|---|---|---|
-| 1 | 变更空态：直接写 | 打开无沙箱的可写任务详情 | 「当前无法提供变更预览。本任务直接写在仓库里，Facta 没有保留它的改动快照。」且全页不出现「无改动」 | 通过 | `tests/test_browser.py::test_task_change_panel_never_fakes_no_changes` |
+| 1 | 变更空态：已绑项目、沙箱无遗留 | 打开已绑项目但没有保留工作树的任务详情 | 「任务结束后沙箱已清理：没有留下改动，也没有可核对或合入的内容。」且全页不出现「无改动」 | 通过 | `tests/test_browser.py::test_task_change_panel_never_fakes_no_changes` |
 | 2 | 变更空态：只读 | 打开只读技能任务详情 | 「只读任务不会修改仓库文件。」+「去发起一次可写任务」→ `/` | 通过 | 同上 |
-| 3 | 变更空态：已收口 | 打开 `merge_status=merged` 且沙箱已清理的任务 | 「已确认无沙箱改动。」+ 合入短 SHA | 通过 | 同上 |
-| 4 | 变更空态：无法判断 | 打开没有沙箱也没有收口记录的旧任务 | 「暂时无法判断变更状态。」 | 通过 | 同上 |
+| 3 | 变更空态：已收口 | 打开 `merge_status=merged` 且沙箱已清理的任务 | 「改动已合入 `<sha>`。」+「沙箱已清理，没有遗留待合内容。」 | 通过 | 同上 |
+| 4 | 变更空态：默认工作区（ADR 127） | 打开 `repo_root` 为空、没有工作树的任务 | 「本任务在 Facta 默认工作区执行（未绑定项目）：没有可核对的隔离工作树…」；全页不再出现「暂时无法判断变更状态」 | 通过 | `tests/test_browser.py::test_task_change_panel_never_fakes_no_changes`、`test_task_detail_delivery_panels_show_honest_empty_facts` |
+| 4b | 变更空态：未开工 | 打开 `status=running` 且尚无工作树的任务 | 「任务还没开工，还没有可核对的改动。」 | 通过 | `test_task_change_panel_never_fakes_no_changes` |
+| 4c | 默认工作区任务首写确认（ADR 127） | 不带 `repo_root` 发起会写文件的任务 | 首次写入停一次确认；批准后同任务第二次写不再停；权限行由「可写 · 首次批准后免确认」变「可写 · 已授权」，说明不再承诺合入/丢弃 | 通过 | `tests/test_authorization.py::test_default_workspace_task_first_write_stops_once`、`tests/test_browser.py::test_default_workspace_permission_copy_matches_first_write_confirmation` |
 | 5 | 未加载与合入门槛 | 打开有 worktree 的任务 | 「还没有加载文件变更。」+「查看文件变更」；「合并入库」在预览加载前禁用 | 通过 | `tests/test_browser.py::test_task_change_panel_loads_segments_and_warns` |
 | 6 | 四段与逐文件 diff | 点「查看文件变更」 | 四段标签齐全；两处 `diff --git` 各成可展开文件块 | 通过 | 同上 |
 | 7 | 基线推断警示 | 预览返回 `baseline_inferred=true` | 四段上方出现「基线为推断值」 | 通过 | 同上 |

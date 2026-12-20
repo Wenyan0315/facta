@@ -167,6 +167,7 @@ def registry_in_worktree(
     registry: ToolRegistry,
     wt: Path,
     binding: WorkspaceBinding | None = None,
+    write_guard: str = "",
 ) -> ToolRegistry:
     """worktree 内干活的子 registry：file/terminal 五件重锚 wt，其余原样共享。
 
@@ -196,6 +197,14 @@ def registry_in_worktree(
             fresh = sub.get(name)
             assert fresh is not None   # 上面两个 register 恒注册五件
             sub.register(replace(fresh, needs_confirmation=orig.needs_confirmation))
+    # ADR 127：默认工作区任务（未绑定项目的主 Agent 任务）首写确认——主 agent
+    # 的 write_file 本来免确认，重锚时按调用方要求补上任务级授权缝（write_guard
+    # 是规则名，缺省空串 = 逐字节零变化，spawn 子 agent 不受影响）。
+    if write_guard:
+        for name in ("write_file", "write_note"):
+            fresh = sub.get(name)
+            if fresh is not None:
+                sub.register(replace(fresh, needs_confirmation=write_guard))
     for name in registry.names():
         if name not in {"read_file", "search_code", "list_dir", "write_file", "run_command"}:
             tool = registry.get(name)

@@ -24,10 +24,11 @@ from facta.core.telemetry import UsageLedger
 from facta.core.types import Message
 from facta.memory.store import Session, SessionStore
 from facta.memory.todos import TodoStore
+from facta.orchestrator.acceptance import DERIVED_CRITERION_ID
 from facta.orchestrator.agent import Agent
 from facta.orchestrator.assemble import AppContext, ensure_persona
 from facta.orchestrator.loop import run_turn
-from facta.orchestrator.task import TASK_DONE, TASK_FAILED
+from facta.orchestrator.task import TASK_DONE, TASK_FAILED, TASK_WAITING_STEER
 from facta.server.app import create_app
 from facta.tools.context import ToolContext
 from facta.tools.files import register_file_tools
@@ -345,14 +346,38 @@ def _task_ctx(llm):
 
 
 def _run_task(llm):
+    """跑一条 chat 任务到终态。
+
+    ADR 127：不带 `repo_root` = 默认工作区任务，首次写会停一次确认；本文件的
+    断言对象是沙箱隔离与收口，不是授权缝，这里替用户批准一次。
+    """
     app = create_app(_task_ctx(llm))
     client = TestClient(app)
     tid = client.post("/api/tasks", json={"goal": "干活"}).json()["task_id"]
     status = ""
-    for _ in range(200):   # worker 是后台线程，轮询等终态
-        status = client.get(f"/api/tasks/{tid}").json()["status"]
+    approved = False
+    for _ in range(400):   # worker 是后台线程，轮询等终态
+        view = client.get(f"/api/tasks/{tid}").json()
+        status = view["status"]
         if status in (TASK_DONE, TASK_FAILED):
             break
+        if not approved:
+            pending = [
+                it for it in client.get("/api/approvals", params={"task_id": tid}).json()["approvals"]
+                if it["status"] == "pending"
+            ]
+            if pending:
+                approved = client.post(
+                    f"/api/approvals/{pending[0]['id']}/decision",
+                    json={"approved": True},
+                ).status_code == 200
+        if status == TASK_WAITING_STEER and (view.get("acceptance") or {}).get("derived"):
+            # 首写获批后 authorized_write=true → 风险 V2 → 派生契约要人工确认；
+            # 本文件断言的是沙箱与收口，这里替用户确认通过
+            client.post(
+                f"/api/tasks/{tid}/acceptance/{DERIVED_CRITERION_ID}/confirm",
+                json={"status": "passed", "detail": "测试夹具确认"},
+            )
         time.sleep(0.05)
     return client, tid, status
 
