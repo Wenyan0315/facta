@@ -297,6 +297,47 @@ def test_m7_merging_target_rejected(repo):
 # ---------- 原语层补充：M13 回落 / empty 态 / 按需 commit ----------
 
 
+def test_m14_precheck_failure_leaves_no_commit_and_same_candidate(repo):
+    """合入前置失败不得产生提交：沙箱 HEAD/提交数不变，候选指纹原样（B2 R1 回归）。
+
+    旧顺序先 add+commit 再核对目标分支：一次「目标分支不匹配」就把候选从
+    xxx.bcb6765c 改成 xxx.clean（沙箱多出提交 3d48779），用户按提示切好分支
+    后旧预览已失效，只能续跑一轮绕过。现在前置核对在 commit 之前——失败零
+    提交、候选 id 不变，修好环境后同一候选可直接合入。
+    """
+    baseline = _out(repo, "rev-parse", "HEAD")
+    target = _out(repo, "branch", "--show-current")
+    wt, err = create_worktree(repo_root=repo, branch="agent/m14", baseline=baseline)
+    assert err == ""
+    (wt / "feat.py").write_text("y = 1\n", encoding="utf-8")   # 只有未提交改动
+    head_before = _out(wt, "rev-parse", "HEAD")
+    count_before = _out(wt, "rev-list", "--count", "HEAD")
+    candidate_before = app_mod._candidate_of(wt)
+
+    _out(repo, "checkout", "-q", "-b", "other")                # 目标不在绑定分支
+    status, detail = commit_and_merge_back(
+        wt, "merge-back", merge_into=repo, branch="agent/m14",
+        target_branch=target, baseline=baseline,
+    )
+    assert status == "failed"
+    assert "目标分支不匹配" in detail
+    # 沙箱无新提交：HEAD、提交数、未提交现场全不变
+    assert _out(wt, "rev-parse", "HEAD") == head_before
+    assert _out(wt, "rev-list", "--count", "HEAD") == count_before
+    assert "feat.py" in _out(wt, "status", "--porcelain")
+    assert _out(repo, "branch", "--list", "agent/m14") != ""   # 候选分支保留
+    # 候选 id 不变：提示的修正（切回目标分支）完成后同一候选即可合入
+    assert app_mod._candidate_of(wt) == candidate_before
+
+    _out(repo, "checkout", "-q", target)
+    status2, _ = commit_and_merge_back(
+        wt, "merge-back", merge_into=repo, branch="agent/m14",
+        target_branch=target, baseline=baseline,
+    )
+    assert status2 == "merged"
+    assert (repo / "feat.py").read_text(encoding="utf-8") == "y = 1\n"
+
+
 def test_m13_baseline_inferred_fallback(repo):
     # M13 原语层部分：无 baseline 旧任务回落 merge-base，标注「基线为推断值」
     target = _out(repo, "branch", "--show-current")
