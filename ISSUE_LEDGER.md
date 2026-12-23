@@ -274,16 +274,16 @@ PR #263 → #264 → #265 → #266 依次 squash 入 main。批次原始证据�
 |---|---|---|---|---|---|
 | ER-20261220-01 | P1 | 任务 `failed` 是死路：瞬时模型不可用/上下文溢出即落终态，恢复入口拒绝 | **已解决（C 裁定）** | PR #264 放开 `_RESUMABLE_STATES` 含 failed，失败任务可续跑/新建，死路已通；产品裁定 C：不做「模型不可用 → blocked + 自动重试」（自动重试的价值在无人值守场景，而 ≥1h 无人值守本身未验收，见 ER-05），改做需单独开 ADR | 若做无人值守自动重试，另开案 |
 | ER-20261220-04 | P2 | `failed` 显示「执行中断」、提示写「可恢复项」但没有恢复入口 | **已解决** | PR #264 给 failed 补上续跑与新建出口，`NEXT_ACTION.failed` 改「可查看原因后继续处理，或新建任务」，标签「执行中断」与可恢复语义重新自洽 | 无 |
-| ER-20261220-06 | P2 | 工具成败靠「错误：」前缀，read_file/MCP 的非异常失败被计成 ok | **已修复** | `bc30ad2`：`_classify_tool_result` 前缀清单扩「文件不存在：」「MCP 服务器已离线」；`tests/test_obs.py::test_classify_tool_result_known_failure_prefixes` | 中期：工具返回结构化成败标记 |
-| ER-20261220-07 | P2 | ToolRegistry 无锁，MCP 掉线摘除与遍历并发可能炸整轮 | **已修复** | `bc30ad2`：`tool_descriptions`/`schemas` 遍历前取快照 | 两线程压测未做（评审否证条件） |
-| ER-20261220-09 | P2 | 收官回验故障/不可解析时静默放行，放行不可观测 | **已修复** | `bc30ad2`：`_verify_delivery` 五出口（no_llm/call_failed/unparseable/consistent/drift）进观测计数 `facta.plan.delivery_review`，obs 增公开 `counter()`；`tests/test_call_trace.py::test_t3b_delivery_review_outcomes_counted` | 无 |
-| ER-20261220-05 | P2 | README 宣称「委派长任务」，M1 ≥1h 钉子六轮未达成，「已知边界」没有这一条 | **已修复** | `f69ccaa`：已知边界补「长任务无人值守时长未验收」行，指向 M1 报告 | 钉子重排期时以「续跑单位」实验为入口 |
-| ER-20261220-13 | P2 | 四份 ADR（122/124/125/126）状态仍「草案，待评审」，代码已上线 | **已修复** | `f69ccaa`：四份状态行改「已实现上线，评审待补（2026-12-20 标注）」 | 真正评审结论待补 |
-| ER-20261220-17 | P3 | README「Preact 八入口」，实际 11 个 | **已修复** | `f69ccaa`：改十一入口并按页面 title 列全（index=任务视图、code=代码交付、skills=技能） | 无 |
-| ER-20261220-18 | P3 | 9 个 `FACTA_*` 环境变量文档未提（含 README 叫用户去设的 `FACTA_RUN_AUTO_RESUME`） | **已修复** | `f69ccaa`：`docs/configuration.md` 3.2/3.5/3.7 补 9 项 | `.env.example` 未同步（配置全表是文档真值源） |
-| ER-20261220-19 | P3 | README「崩溃恢复」未限定 Web；CLI 只在轮末落盘 | **已修复** | `f69ccaa`：崩溃恢复条目补「逐工具账本由 Web 服务维护；CLI 仅在轮末落盘（ADR 040）」 | 无 |
-| ER-20261220-02 | P1 | 上下文只按条数管理、循环内不复查、溢出无处理无测试 | **待办** | 评审机制已证实；发生率待假设 C 实测（记录请求体估算） | 需先做假设 C 再决定动压缩 |
-| ER-20261220-03 | P2 | 模型看不到剩余预算与自动续跑事实（ADR 100 戊案缓议） | **待办** | 需翻 ADR 100 的案；评审给过否证条件（复跑弃跑场景） | 先实验后定 |
+| ER-20261220-06 | P2 | 工具成败靠「错误：」前缀，read_file/MCP 的非异常失败被计成 ok | **已修复** | PR #269：`_classify_tool_result` 前缀清单扩「文件不存在：」「MCP 服务器已离线」；`tests/test_obs.py::test_classify_tool_result_known_failure_prefixes` | 中期：工具返回结构化成败标记 |
+| ER-20261220-07 | P2 | ToolRegistry 无锁，MCP 掉线摘除与遍历并发可能炸整轮 | **已修复** | PR #269：`tool_descriptions`/`schemas` 遍历前取快照 | 两线程压测未做（评审否证条件） |
+| ER-20261220-09 | P2 | 收官回验故障/不可解析时静默放行，放行不可观测 | **已修复** | PR #269：`_verify_delivery` 五出口（no_llm/call_failed/unparseable/consistent/drift）进观测计数 `facta.plan.delivery_review`，obs 增公开 `counter()`；`tests/test_call_trace.py::test_t3b_delivery_review_outcomes_counted` | 无 |
+| ER-20261220-05 | P2 | README 宣称「委派长任务」，M1 ≥1h 钉子六轮未达成，「已知边界」没有这一条 | **已修复** | PR #269：已知边界补「长任务无人值守时长未验收」行，指向 M1 报告 | 钉子重排期时以「续跑单位」实验为入口 |
+| ER-20261220-13 | P2 | 四份 ADR（122/124/125/126）状态仍「草案，待评审」，代码已上线 | **已修复** | PR #269：四份状态行改「已实现上线，评审待补（2026-12-20 标注）」 | 真正评审结论待补 |
+| ER-20261220-17 | P3 | README「Preact 八入口」，实际 11 个 | **已修复** | PR #269：改十一入口并按页面 title 列全（index=任务视图、code=代码交付、skills=技能） | 无 |
+| ER-20261220-18 | P3 | 9 个 `FACTA_*` 环境变量文档未提（含 README 叫用户去设的 `FACTA_RUN_AUTO_RESUME`） | **已修复** | PR #269：`docs/configuration.md` 3.2/3.5/3.7 补 9 项 | `.env.example` 未同步（配置全表是文档真值源） |
+| ER-20261220-19 | P3 | README「崩溃恢复」未限定 Web；CLI 只在轮末落盘 | **已修复** | PR #269：崩溃恢复条目补「逐工具账本由 Web 服务维护；CLI 仅在轮末落盘（ADR 040）」 | 无 |
+| ER-20261220-02 | P1 | 上下文只按条数管理、循环内不复查、溢出无处理无测试 | **实验进行中** | 本批补离线增长证据：`tests/test_call_trace.py::test_t5_request_growth_across_tool_rounds`（12 轮 × 3 × 6000 字符，请求体只增不减）；逐请求体积估算已有（`CallEntry.context.serialized_bytes`） | 实机复跑任一轮 M1 场景看是否触窗（假设 C 后半）；触窗才动压缩 |
+| ER-20261220-03 | P2 | 模型看不到剩余预算与自动续跑事实（ADR 100 戊案缓议） | **已实现，待实机验证** | 本批翻 ADR 100 戊案：检查点①逐轮追加「剩余轮数」stamp（仅活跃计划时注入，尾 append 不破 080 前缀），「用尽自动续跑」并入 `KICKOFF_HINT`；`tests/test_run_turn.py::test_budget_stamp_*`；ADR 100 边界注已改 | 实机复跑 M1 弃跑场景，弃跑不减少即回滚（否证条件） |
 | ER-20261220-08 | P2 | 原地踏步只认整批连续相同，交替重复检不出 | **待办** | — | 先核 M1 记录有无交替式重复（否证条件） |
 | ER-20261220-10 | P2 | 覆盖率只计行不计分支 | **待办** | — | 开 `--branch` 看读数差再定 |
 | ER-20261220-11 | P2 | 测试 50 处 `sleep`、17 处真实线程，时序靠等待 | **待办** | — | 先查 CI 近 30 次重跑率（否证条件） |
