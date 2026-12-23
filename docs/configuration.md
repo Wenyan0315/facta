@@ -182,6 +182,7 @@ bash scripts/start.sh --port 8001
 | `data/learned/` | 会话固化出的项目级记忆 | 仅示例文件入库，生成内容忽略 |
 | `data/memory/sessions/` | 所有会话（身份=文件名） | 运行时，忽略 |
 | `data/checkpoints/` | 崩溃恢复账本 | 运行时，忽略 |
+| `data/bench/` | 基准测试产物（bench 脚本输出） | 运行时，忽略 |
 | `data/tasks/` | 任务快照与 Run 明细 | 运行时，忽略 |
 | `data/vector_db/` | ChromaDB 向量库 | 运行时，忽略 |
 | `data/audit/` | 工具调用审计日志 | 运行时，忽略 |
@@ -209,8 +210,8 @@ tar czf facta-backup.tgz "${args[@]}"
 重置运行时数据前先停服务：
 
 ```bash
-# 保留语料与技能，只清会话/向量/任务/审计
-rm -rf data/memory data/vector_db data/checkpoints data/tasks data/audit data/worktrees data/otel
+# 保留语料与技能，只清会话/向量/任务/审计/基准产物
+rm -rf data/memory data/vector_db data/checkpoints data/tasks data/audit data/worktrees data/otel data/bench
 rm -f data/todos.json data/approvals.json
 
 # 彻底回到仓库初始状态（连演示语料一起还原）

@@ -3551,6 +3551,11 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         _require_session(sid)
         _require_writable(sid)
         ctx.store.delete(sid)
+        # ER-20261220-20：会话删除同删崩溃账本——账本只对该会话有意义，
+        # 留着只增不清（本机 data/checkpoints 曾积到 6083 个文件）
+        ledger = ledger_path(sid)
+        if ledger.exists():
+            ledger.unlink()
         return {"ok": True, "deleted": sid}
 
     # 历史消息（S8a：按 session id 取，不再有「当前会话」这个隐含主语）

@@ -691,7 +691,7 @@ def test_new_session_endpoint_creates_placeholder():
     assert items[0]["time"]   # 身份即时间戳 → 展示时间从 id 解析，不另存字段
 
 
-def test_rename_and_delete_session():
+def test_rename_and_delete_session(tmp_path):
     ctx = _make_ctx()
     client = TestClient(create_app(ctx))
     sid = client.post("/api/sessions").json()["id"]
@@ -701,8 +701,15 @@ def test_rename_and_delete_session():
     assert client.get("/api/sessions").json()[0]["title"] == "改的名字"
     assert ctx.store.load(sid).title == "改的名字"
 
+    # ER-20261220-20：会话删除连带删崩溃账本（conftest 已把 app.ledger_path
+    # 指进 tmp，此处按同一路径造一份账本）
+    ledger = tmp_path / "checkpoints" / f"{sid}.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger.write_text("{}\n", encoding="utf-8")
+
     assert client.delete(f"/api/sessions/{sid}").json() == {"ok": True, "deleted": sid}
     assert client.get("/api/sessions").json() == []
+    assert not ledger.exists()
 
 
 def test_fork_session_endpoint():

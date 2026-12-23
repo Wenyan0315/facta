@@ -282,13 +282,13 @@ PR #263 → #264 → #265 → #266 依次 squash 入 main。批次原始证据�
 | ER-20261220-17 | P3 | README「Preact 八入口」，实际 11 个 | **已修复** | PR #269：改十一入口并按页面 title 列全（index=任务视图、code=代码交付、skills=技能） | 无 |
 | ER-20261220-18 | P3 | 9 个 `FACTA_*` 环境变量文档未提（含 README 叫用户去设的 `FACTA_RUN_AUTO_RESUME`） | **已修复** | PR #269：`docs/configuration.md` 3.2/3.5/3.7 补 9 项 | `.env.example` 未同步（配置全表是文档真值源） |
 | ER-20261220-19 | P3 | README「崩溃恢复」未限定 Web；CLI 只在轮末落盘 | **已修复** | PR #269：崩溃恢复条目补「逐工具账本由 Web 服务维护；CLI 仅在轮末落盘（ADR 040）」 | 无 |
-| ER-20261220-02 | P1 | 上下文只按条数管理、循环内不复查、溢出无处理无测试 | **实验进行中** | 本批补离线增长证据：`tests/test_call_trace.py::test_t5_request_growth_across_tool_rounds`（12 轮 × 3 × 6000 字符，请求体只增不减）；逐请求体积估算已有（`CallEntry.context.serialized_bytes`） | 实机复跑任一轮 M1 场景看是否触窗（假设 C 后半）；触窗才动压缩 |
-| ER-20261220-03 | P2 | 模型看不到剩余预算与自动续跑事实（ADR 100 戊案缓议） | **已实现，待实机验证** | 本批翻 ADR 100 戊案：检查点①逐轮追加「剩余轮数」stamp（仅活跃计划时注入，尾 append 不破 080 前缀），「用尽自动续跑」并入 `KICKOFF_HINT`；`tests/test_run_turn.py::test_budget_stamp_*`；ADR 100 边界注已改 | 实机复跑 M1 弃跑场景，弃跑不减少即回滚（否证条件） |
+| ER-20261220-02 | P1 | 上下文只按条数管理、循环内不复查、溢出无处理无测试 | **实验进行中** | 本批补离线增长证据：`tests/test_call_trace.py::test_t5_request_growth_across_tool_rounds`（12 轮 × 3 × 6000 字符，请求体只增不减）；逐请求体积估算已有（`CallEntry.context.serialized_bytes`）；实机复跑脚本已备 `evals/rerun_quit_scenario.py` | 实机跑一次脚本看是否触窗（假设 C 后半）；触窗才动压缩 |
+| ER-20261220-03 | P2 | 模型看不到剩余预算与自动续跑事实（ADR 100 戊案缓议） | **已实现，待实机验证** | 本批翻 ADR 100 戊案：检查点①逐轮追加「剩余轮数」stamp（仅活跃计划时注入，尾 append 不破 080 前缀），「用尽自动续跑」并入 `KICKOFF_HINT`；`tests/test_run_turn.py::test_budget_stamp_*`；ADR 100 边界注已改 | 用 `evals/rerun_quit_scenario.py` 实机复跑弃跑场景，弃跑不减少即回滚（否证条件） |
 | ER-20261220-08 | P2 | 原地踏步只认整批连续相同，交替重复检不出 | **待办** | — | 先核 M1 记录有无交替式重复（否证条件） |
-| ER-20261220-10 | P2 | 覆盖率只计行不计分支 | **待办** | — | 开 `--branch` 看读数差再定 |
-| ER-20261220-11 | P2 | 测试 50 处 `sleep`、17 处真实线程，时序靠等待 | **待办** | — | 先查 CI 近 30 次重跑率（否证条件） |
+| ER-20261220-10 | P2 | 覆盖率只计行不计分支 | **维持 P2（已测量）** | 本地 `--branch` 实测：分支 84.9% vs 行 90.4%（同一次运行、不含浏览器套件），差距 5.5pp 远超否证条件的 1pp——错误分支确实没被行覆盖约束 | 开 `branch = True` 另设分支阈值，或先对 `orchestrator/` 与 `core/gateway.py` 局部开 |
+| ER-20261220-11 | P2 | 测试 50 处 `sleep`、17 处真实线程，时序靠等待 | **降 P3（否证成立）** | `gh api` 查 main 近 30 次 CI 运行：30 个 head_sha、重跑 0 次——评审否证条件「近 30 次零重跑且耗时稳定 → 降 P3」满足 | 存量 `sleep` 仍可渐进换 `Event.wait`，但不作为问题追 |
 | ER-20261220-12 | P2 | `create_app` 1995 行 83 路由全嵌套闭包 | **待办** | — | 只做不改行为的搬移，配合路由快照测试 |
 | ER-20261220-14 | P2 | hooks 开案条件已成立，案子没开 | **裁定不开展** | 维护者裁定：暂不开案，策略分散可维护；等第三条横切策略出现再开 | 台账关单即可 |
-| ER-20261220-15 | P3 | 图谱搜索结果 `div onClick` 不可键盘操作 | **待办** | — | 换 `<button>` 或补 role/tabIndex |
-| ER-20261220-16 | P3 | 多处原始异常文案直出 | **待办** | — | 统一 `friendlyError` |
-| ER-20261220-20 | P3 | `data/checkpoints` 6083 文件、`data/bench` 282MB 只增不清 | **待办** | — | 会话删除同删账本 + bench 清理命令入文档 |
+| ER-20261220-15 | P3 | 图谱搜索结果 `div onClick` 不可键盘操作 | **已修复** | PR #269 第三批：换 `<button type="button">`，`style.css` 补 button 复位（display:block/全宽/左对齐/inherit）保持外观不变 | 仅键盘走一遍图谱搜索（待浏览器冒烟） |
+| ER-20261220-16 | P3 | 多处原始异常文案直出 | **已修复** | PR #269 第三批：`frontend/src/errors.js` 的 `friendlyError(e, fallback)`——网络层/无 status 给「无法连接服务」、5xx 给「服务暂时不可用」、4xx 服务端中文详情原样透出；memory/notes/TaskCard/ProjectsPanel 六处全部接入 | 其余页面（mcp/projects 列表加载）已有内联中文兜底，不在本条 |
+| ER-20261220-20 | P3 | `data/checkpoints` 6083 文件、`data/bench` 282MB 只增不清 | **部分修复** | PR #269 第三批：会话删除连带删账本（`delete_session` 删 `ledger_path(sid)` + 测试钉住）；`docs/configuration.md` 数据布局补 `data/bench/` 行、重置命令补 `data/bench` | 存量 6083 文件手动清：`rm -f data/checkpoints/*.jsonl`；其他运行态目录（tasks/otel 等）无删除联动，维持 |

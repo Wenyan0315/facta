@@ -7,6 +7,7 @@
 //    全程没有一行手动 DOM；行号协议自洽（服务端删行后返回新行号）
 // ③ 受控组件：编辑框 value 绑定本地 state，输入即状态
 import { useEffect, useState } from "preact/hooks";
+import { friendlyError } from "../errors.js";
 import { deleteEntry, fetchLearned, updateEntry } from "./api.js";
 
 const CATEGORY_ZH = {
@@ -62,7 +63,7 @@ function Entry({ entry, onChanged }) {
   const reload = () => { setErr(null); setMode(null); onChanged(); };
   const errBanner = err && (
     <div class="notes-banner notes-banner-err" role="alert">
-      <span>{err.message}</span>
+      <span>{friendlyError(err, "操作失败")}</span>
       {(err.status === 409 || err.status === 404 || err.status >= 500) && (
         <button onClick={reload}>重新载入</button>
       )}

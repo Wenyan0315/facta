@@ -318,9 +318,14 @@ export default function App() {
       {searchHits.length > 0 && (
         <div class="graph-search-drop">
           {searchHits.slice(0, 8).map((n) => (
-            <div key={n.id} class="graph-search-hit" onClick={() => focusOn(idToIdx.get(n.id))}>
+            <button
+              key={n.id}
+              type="button"
+              class="graph-search-hit"
+              onClick={() => focusOn(idToIdx.get(n.id))}
+            >
               {n.id}
-            </div>
+            </button>
           ))}
         </div>
       )}
