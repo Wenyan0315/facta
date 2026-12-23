@@ -1374,7 +1374,9 @@ def test_task_list_shows_only_status_and_context(task_server, browser):
     card = page.locator(f'[data-testid="task-card"][data-task-id="{task["task_id"]}"]').first
     card.wait_for()
     text = card.inner_text()
-    for banned in ("更新于", "验收", "Run", "Token", "主 Agent", "已进入队列"):
+    # 「执行结束（未验收）」是列表必显的状态词（外评 1223 B5），不属工程字段；
+    # 这里禁的是验收面板／工程细节进列表卡。
+    for banned in ("更新于", "验收结果", "交付验收", "Run", "Token", "主 Agent", "已进入队列"):
         assert banned not in text, f"列表卡不应出现 {banned!r}：{text}"
     assert card.locator("a.tp-btn-primary").count() == 1
     page.close()
