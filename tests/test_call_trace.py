@@ -30,7 +30,7 @@ from facta.memory.store import Session
 from facta.orchestrator.agent import Agent
 from facta.orchestrator.loop import RunResult, run_turn
 from facta.tools.plan import _verify_delivery
-from facta.tools.registry import ToolRegistry
+from facta.tools.registry import Tool, ToolRegistry
 from facta.tools.spawn import spawn_subagent
 
 
@@ -246,6 +246,49 @@ def test_t3b_delivery_review_outcomes_counted(tmp_path):
         if name == "facta.plan.delivery_review"
     ]
     assert outcomes == ["no_llm", "call_failed", "unparseable", "consistent", "drift"]
+
+
+def test_t5_request_growth_across_tool_rounds():
+    """外评 ER-20261220-02 假设 C 的离线侧：请求体随工具轮只增不减。
+
+    12 轮 × 3 条 6000 字符工具结果，逐轮用 RobustLLM._context_of 记录
+    请求体估算——钉住「循环内不复查体积」的现状。修复（循环内剪枝/触发
+    压缩）后，本测试的单调增长断言应随新行为更新。
+    """
+    registry = ToolRegistry()
+    registry.register(Tool(
+        name="big", description="返回大结果", parameters={"type": "object"},
+        func=lambda **_: "x" * 6000,
+    ))
+    script = [
+        Message(role="assistant", content="", tool_calls=[
+            # index 必带（test_parallel_spawn._call 同款口径）：不带 index 的
+            # 同轮多 tool_call 会被 merge_stream_chunks 归并到 idx=0、arguments
+            # 拼接触发 JSON 解析失败
+            {"id": f"c{r}a", "name": "big", "index": 0, "arguments": f'{{"r": {r}}}'},
+            {"id": f"c{r}b", "name": "big", "index": 1, "arguments": f'{{"r": {r * 10}}}'},
+            {"id": f"c{r}c", "name": "big", "index": 2, "arguments": f'{{"r": {r * 100}}}'},
+        ])
+        for r in range(12)
+    ]
+    script.append(Message(role="assistant", content="完成"))
+    session = Session()
+    llm = ScriptedLLM(script)
+
+    result, reply = run_turn(
+        session, "跑", llm=llm,
+        agent=Agent(name="t", system_prompt="sys", registry=registry, max_tool_rounds=12),
+    )
+
+    assert result is RunResult.COMPLETED and reply is not None
+    sizes = [
+        RobustLLM._context_of(call, menu).serialized_bytes
+        for call, menu in zip(llm.calls, llm.tool_menus, strict=True)
+    ]
+    assert len(sizes) == 13                       # 12 轮点菜 + 收尾段 final
+    assert sizes == sorted(sizes) and sizes[-1] > sizes[0]   # 只增不减
+    last_ctx = RobustLLM._context_of(llm.calls[-1], llm.tool_menus[-1])
+    assert last_ctx.components_chars["tool_results"] >= 12 * 3 * 6000
 
 
 # ---- T4：子 Agent ----

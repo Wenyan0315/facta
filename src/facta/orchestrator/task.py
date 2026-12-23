@@ -83,7 +83,11 @@ TASK_TERMINAL = {TASK_DONE, TASK_FAILED, TASK_CANCELLED}
 RUN_STATUS_COMPLETED = "completed"
 
 # 首条消息的极简 kickoff 提示（§3：人设化归 M2 skill，M1 只一句，不新建人设）
-KICKOFF_HINT = "（复杂任务请先用 make_plan 列出计划，再逐步推进。）"
+KICKOFF_HINT = (
+    "（复杂任务请先用 make_plan 列出计划，再逐步推进。"
+    "轮次预算用尽后系统会自动续跑并接新预算：如实收尾、保留活跃计划即可，"
+    "不要跳过重活步骤，也不要批量标失败。）"
+)
 
 
 @dataclass
