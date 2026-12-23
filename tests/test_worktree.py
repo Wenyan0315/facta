@@ -161,12 +161,17 @@ def test_create_discard_zero_residue(git_repo):
     assert _git_status(git_repo) == ""
 
 
-def test_merge_back_with_no_changes(git_repo):
+def test_merge_back_with_no_changes(wt_git_repo):
     # 空改动守卫：四段无产物时 commit_and_merge_back 不 commit 不 merge，
-    # 返回 empty 态直接清理
+    # 返回 empty 态直接清理（基线给定——外评 1223 A1 后 empty 丢弃只认基线在场，
+    # 基线缺失的调用保守走合入路径，见 test_artifact_merge 的 preserved 用例）
     wt, err = create_worktree()
     assert err == ""
-    status, _detail = commit_and_merge_back(wt, "空")
+    baseline = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=wt_git_repo,
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    status, _detail = commit_and_merge_back(wt, "空", baseline=baseline)
     assert status == "empty"
     assert not wt.exists()
 
@@ -434,6 +439,12 @@ def test_task_sandbox_empty_autoclean(git_repo):
         time.sleep(0.05)
     assert client.get(f"/api/tasks/{tid}").json()["worktree"] == ""
     from facta.tools.worktree import WORKTREES_DIR
+    # 外评 1223：收口先清路径字段、后删磁盘目录——两个时刻不一致，断言目录
+    # 必须等清理实际结束，否则拿「字段已空」误判「磁盘已清」
+    for _ in range(100):
+        if not WORKTREES_DIR.exists() or not any(WORKTREES_DIR.iterdir()):
+            break
+        time.sleep(0.05)
     assert not WORKTREES_DIR.exists() or not any(WORKTREES_DIR.iterdir())
 
 

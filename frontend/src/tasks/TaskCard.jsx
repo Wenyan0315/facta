@@ -7,6 +7,7 @@ import {
   resumeTask,
   steerRun,
 } from "./api.js";
+import { friendlyError } from "../errors.js";
 import ApprovalPanel from "./ApprovalPanel.jsx";
 import AcceptancePanel, { acceptanceChip, awaitingAcceptance } from "./AcceptancePanel.jsx";
 import ChangePanel from "./ChangePanel.jsx";
@@ -132,7 +133,7 @@ export default function TaskCard({
       await archiveTask(task.task_id);
       onNotice?.({ text: "已归档，可在「已归档」中恢复。" });
     } catch (error) {
-      onNotice?.({ text: `归档失败。${error.message}`, error: true });
+      onNotice?.({ text: friendlyError(error, "归档失败"), error: true });
       throw error;
     }
   });
@@ -141,7 +142,7 @@ export default function TaskCard({
       await restoreTask(task.task_id);
       onNotice?.({ text: "已恢复。" });
     } catch (error) {
-      onNotice?.({ text: `恢复失败。${error.message}`, error: true });
+      onNotice?.({ text: friendlyError(error, "恢复失败"), error: true });
       throw error;
     }
   });

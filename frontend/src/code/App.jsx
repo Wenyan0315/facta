@@ -231,6 +231,12 @@ export default function App() {
                 只读优先：先读取仓库并给出计划；写入前按现有确认规则逐项向你确认，
                 改动先进沙箱，确认后再合入目标分支。
               </p>
+              {check.current_branch && branch && branch !== check.current_branch ? (
+                <p class="code-entry__error" role="alert" data-testid="repo-check-branch-mismatch">
+                  注意：该仓库当前检出 {check.current_branch}。合入目标选的是 {branch}，
+                  合入前需把仓库切到 {branch}，否则合入会被拦下（产物保留，可重试）。
+                </p>
+              ) : null}
             </div>
           )}
         </div>

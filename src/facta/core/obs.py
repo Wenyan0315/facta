@@ -299,6 +299,14 @@ def record_llm_entry(entry: CallEntry) -> None:
         logger.debug("LLM 观测记录失败", exc_info=True)
 
 
+def counter(name: str, value: float = 1.0, attributes: dict | None = None) -> None:
+    """旁路计数器（工具/LLM 路径之外的计数入口，如回验放行原因计数）。
+
+    与 _record_tool 同口径：后端缺失时 no-op，绝不影响业务路径。
+    """
+    _counter(name, value, attributes)
+
+
 def instrument_llm(llm: LLM) -> LLM:
     """给 LLM 链套一层观测壳（关闭时不套，零额外对象）。"""
     if not enabled():
@@ -430,9 +438,14 @@ class _ApprovalObservation:
 
 
 def _classify_tool_result(result: Any) -> str:
-    """工具结果 → 观测枚举：ok / denied / error（启发式，审计才是真值）。"""
+    """工具结果 → 观测枚举：ok / denied / error（启发式，审计才是真值）。
+
+    错误前缀清单（外评 ER-20261220-06）：read_file 的「文件不存在：」与 MCP
+    掉线的「MCP 服务器已离线」不走异常路径，必须显式认作 error，否则错误率
+    被系统性低估。
+    """
     text = "" if result is None else str(result)
-    if text.startswith("错误："):
+    if text.startswith(("错误：", "文件不存在：", "MCP 服务器已离线")):
         return "error"
     if "操作被确认闸门拒绝" in text[:200] or "未执行" in text[:200]:
         return "denied"

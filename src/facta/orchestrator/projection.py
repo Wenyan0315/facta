@@ -123,6 +123,25 @@ def _route_stamp(decision: RouteDecision | None) -> Message | None:
     return Message(role="system", content=content)
 
 
+def _budget_stamp(remaining: int) -> Message:
+    """预算事实注入（外评 ER-20261220-03，ADR 100 戊案翻案）。
+
+    M1 六轮验收唯一的失败模式是「模型在重活步骤前弃跑/批量标 failed」，
+    报告点名的诱因之一就是模型不知道还剩几轮。本 stamp 随轮在检查点①
+    刷新（尾部 append，不破 080 前缀），只在有活跃计划时由 loop 注入——
+    无计划的短对话零噪声。「用尽会自动续跑」这一任务侧事实由
+    KICKOFF_HINT 告知（只有那里能保证为真，聊天 Run 不续跑）。
+    """
+    return Message(
+        role="system",
+        content=(
+            f"【本轮预算】本回合还可进行 {remaining} 轮工具调用（含本轮）。"
+            "预算用尽即收尾：如实总结进展，未完成步骤保持 pending 并写明原因；"
+            "不要为省轮次跳过重活步骤，也不要批量标 failed/skipped。"
+        ),
+    )
+
+
 def _append_stamps(
     payload: list[Message], decision: RouteDecision | None, board: PlanBoard
 ) -> None:

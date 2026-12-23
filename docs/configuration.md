@@ -73,6 +73,7 @@ bash scripts/start.sh --with-rag
 | 变量 | 默认值 | 说明 |
 |---|---|---|
 | `FACTA_SERVER_PORT` | `8000` | Web 端口；服务只绑 `127.0.0.1`，不对局域网/公网开放，也没有鉴权 |
+| `FACTA_ALLOWED_HOSTS` | 未设置 | Host/Origin 校验的额外白名单（逗号分隔）；默认只信 `127.0.0.1` / `localhost` / `::1`，仅测试或特殊代理需要 |
 
 ```bash
 FACTA_SERVER_PORT=8001 python -m facta.server
@@ -114,6 +115,7 @@ bash scripts/start.sh --port 8001
 |---|---|---|
 | `FACTA_SANDBOX` | `workspace-write` | 终端命令隔离档：`none`（关围栏）/ `workspace-write`（写限项目根 + TMPDIR）/ `container`（尚未实现，按 workspace-write 探测） |
 | `FACTA_APPROVAL_POLICY` | `on-request` | 确认策略：`untrusted`（全确认）/ `on-request`（按工具）/ `never`（跳过确认，仅建议无头/bot） |
+| `FACTA_APPROVAL_TIMEOUT_S` | `0` | 审批等待超时（秒）；`0`=关闭，显式 `>0` 后到点自动拒绝（ADR 124） |
 
 沙箱后端按平台探测：macOS 用系统自带 `sandbox-exec`（seatbelt），Linux 用 `bubblewrap`（bwrap）。
 没有可用后端时会诚实降级为原样执行，`facta doctor` 会警告。
@@ -154,6 +156,13 @@ bash scripts/start.sh --port 8001
 | `FACTA_CONSOLIDATE_THRESHOLD` | `20` | 攒够多少条消息触发一次记忆固化 |
 | `FACTA_MEMORY_BUDGET` | `6000` | 注入记忆的字符预算 |
 | `FACTA_TOMBSTONE_KEEP_DAYS` | `7` | 记忆墓碑保留天数 |
+| `FACTA_RUN_AUTO_RESUME` | `off` | Run 级自动续跑：`off` / `chat`（聊天与技能）/ `all`（含任务侧）；宿主启动时恢复被中断的轮（ADR 122） |
+| `FACTA_RUN_RESUME_WINDOW_S` | `86400` | 自动续跑时效窗口（秒，默认 24 小时） |
+| `FACTA_RUN_RESUME_MAX_ATTEMPTS` | `2` | 自动续跑连续尝试上限 |
+| `FACTA_RUN_RESUME_QUEUE_TTL_S` | `600` | 恢复租约在队列中的存活时间（秒） |
+| `FACTA_ROUND_COMMIT` | 跟随自动续跑开关 | 轮级安全点是否落账本；显式设置优先，缺省跟随 `FACTA_RUN_AUTO_RESUME` |
+| `FACTA_SCHEMA_STRICT` | `0` | 运行时落盘结构严格模式：`1` 时拒绝缺 `schema_version` 的旧文件（ADR 125） |
+| `FACTA_DEMO` | 未设置 | 演示模式标记，由 `facta demo` 自动置 `1`；无需手设 |
 
 ## 4. 数据布局
 
@@ -173,6 +182,7 @@ bash scripts/start.sh --port 8001
 | `data/learned/` | 会话固化出的项目级记忆 | 仅示例文件入库，生成内容忽略 |
 | `data/memory/sessions/` | 所有会话（身份=文件名） | 运行时，忽略 |
 | `data/checkpoints/` | 崩溃恢复账本 | 运行时，忽略 |
+| `data/bench/` | 基准测试产物（bench 脚本输出） | 运行时，忽略 |
 | `data/tasks/` | 任务快照与 Run 明细 | 运行时，忽略 |
 | `data/vector_db/` | ChromaDB 向量库 | 运行时，忽略 |
 | `data/audit/` | 工具调用审计日志 | 运行时，忽略 |
@@ -200,8 +210,8 @@ tar czf facta-backup.tgz "${args[@]}"
 重置运行时数据前先停服务：
 
 ```bash
-# 保留语料与技能，只清会话/向量/任务/审计
-rm -rf data/memory data/vector_db data/checkpoints data/tasks data/audit data/worktrees data/otel
+# 保留语料与技能，只清会话/向量/任务/审计/基准产物
+rm -rf data/memory data/vector_db data/checkpoints data/tasks data/audit data/worktrees data/otel data/bench
 rm -f data/todos.json data/approvals.json
 
 # 彻底回到仓库初始状态（连演示语料一起还原）

@@ -1,0 +1,1 @@
+function a(t,n){const s=((t==null?void 0:t.message)||"").trim();return!(t==null?void 0:t.status)||!s||s==="Failed to fetch"?`${n}：无法连接服务，请确认 Facta 正在运行。`:s==="Internal Server Error"?`${n}：服务暂时不可用，请稍后重试。`:`${n}：${s}`}export{a as f};

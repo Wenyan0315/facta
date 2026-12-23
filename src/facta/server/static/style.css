@@ -406,7 +406,11 @@ body {
   border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.08); z-index: 5;
   max-height: 220px; overflow-y: auto;
 }
-.graph-search-hit { padding: 8px 12px; font-size: 13px; cursor: pointer; }
+.graph-search-hit {
+  display: block; width: 100%; text-align: left;
+  padding: 8px 12px; font-size: 13px; cursor: pointer;
+  font: inherit; color: inherit; background: none; border: none;
+}
 .graph-search-hit:hover { background: var(--user); }
 .graph-msg {
   font-size: 12px; color: var(--accent); background: var(--user);

@@ -263,3 +263,54 @@ PR #263 → #264 → #265 → #266 依次 squash 入 main。批次原始证据�
 | EV-1219-06 | P2 | D4：恢复对用户不可见——React 任务页没有「上次执行被中断，已从中断处继续」分隔条，事件流无 `run.resumed` | **待办** | 批次报告 §2 P2-3 | 本轮明确不做（恢复分隔条）；待下轮 |
 | EV-1219-07 | P3 | C1：一次授权被写成「每次都问过」——第二个 `write_file` 未弹审批，工具结果与审计行仍写「本次调用经用户确认批准」 | **待办** | 批次报告 §2 P3-1，证据 `evals/eval-2026-12-19/c1/run-steps.txt` | 本轮明确不做（审计文案）；待下轮 |
 | EV-1219-08 | P3 | B2/B5：状态词与动作不匹配——验收待确认徽标「待补充」+ 副标题「补充说明后继续」，主按钮却是「核对并确认」；已验收后说明仍写「结果正确就点确认通过」 | **待办** | 批次报告 §2 P3-2 | 文案统一，需另开 PR |
+
+## 16. 外部评审 2026-12-20（五视角，只读静态审查）
+
+评审产物在 `docs/reviews/external-review-2026-12-20*.md`（本轮未入库，是否保留由维护者定）。
+评审 20 条（P1×2 / P2×12 / P3×6），处置口径见上轮梳理：与 EV-1219 交叉的条目随 #263–#266
+关闭；本轮另修观测面三条与文档簇五条；其余按评审自身评级挂起。
+
+| ID | 级别 | 问题（简） | 状态 | 证据 | 剩余项 |
+|---|---|---|---|---|---|
+| ER-20261220-01 | P1 | 任务 `failed` 是死路：瞬时模型不可用/上下文溢出即落终态，恢复入口拒绝 | **已解决（C 裁定）** | PR #264 放开 `_RESUMABLE_STATES` 含 failed，失败任务可续跑/新建，死路已通；产品裁定 C：不做「模型不可用 → blocked + 自动重试」（自动重试的价值在无人值守场景，而 ≥1h 无人值守本身未验收，见 ER-05），改做需单独开 ADR | 若做无人值守自动重试，另开案 |
+| ER-20261220-04 | P2 | `failed` 显示「执行中断」、提示写「可恢复项」但没有恢复入口 | **已解决** | PR #264 给 failed 补上续跑与新建出口，`NEXT_ACTION.failed` 改「可查看原因后继续处理，或新建任务」，标签「执行中断」与可恢复语义重新自洽 | 无 |
+| ER-20261220-06 | P2 | 工具成败靠「错误：」前缀，read_file/MCP 的非异常失败被计成 ok | **已修复** | PR #269：`_classify_tool_result` 前缀清单扩「文件不存在：」「MCP 服务器已离线」；`tests/test_obs.py::test_classify_tool_result_known_failure_prefixes` | 中期：工具返回结构化成败标记 |
+| ER-20261220-07 | P2 | ToolRegistry 无锁，MCP 掉线摘除与遍历并发可能炸整轮 | **已修复** | PR #269：`tool_descriptions`/`schemas` 遍历前取快照 | 两线程压测未做（评审否证条件） |
+| ER-20261220-09 | P2 | 收官回验故障/不可解析时静默放行，放行不可观测 | **已修复** | PR #269：`_verify_delivery` 五出口（no_llm/call_failed/unparseable/consistent/drift）进观测计数 `facta.plan.delivery_review`，obs 增公开 `counter()`；`tests/test_call_trace.py::test_t3b_delivery_review_outcomes_counted` | 无 |
+| ER-20261220-05 | P2 | README 宣称「委派长任务」，M1 ≥1h 钉子六轮未达成，「已知边界」没有这一条 | **已修复** | PR #269：已知边界补「长任务无人值守时长未验收」行，指向 M1 报告 | 钉子重排期时以「续跑单位」实验为入口 |
+| ER-20261220-13 | P2 | 四份 ADR（122/124/125/126）状态仍「草案，待评审」，代码已上线 | **已修复** | PR #269：四份状态行改「已实现上线，评审待补（2026-12-20 标注）」 | 真正评审结论待补 |
+| ER-20261220-17 | P3 | README「Preact 八入口」，实际 11 个 | **已修复** | PR #269：改十一入口并按页面 title 列全（index=任务视图、code=代码交付、skills=技能） | 无 |
+| ER-20261220-18 | P3 | 9 个 `FACTA_*` 环境变量文档未提（含 README 叫用户去设的 `FACTA_RUN_AUTO_RESUME`） | **已修复** | PR #269：`docs/configuration.md` 3.2/3.5/3.7 补 9 项 | `.env.example` 未同步（配置全表是文档真值源） |
+| ER-20261220-19 | P3 | README「崩溃恢复」未限定 Web；CLI 只在轮末落盘 | **已修复** | PR #269：崩溃恢复条目补「逐工具账本由 Web 服务维护；CLI 仅在轮末落盘（ADR 040）」 | 无 |
+| ER-20261220-02 | P1 | 上下文只按条数管理、循环内不复查、溢出无处理无测试 | **实验进行中** | 本批补离线增长证据：`tests/test_call_trace.py::test_t5_request_growth_across_tool_rounds`（12 轮 × 3 × 6000 字符，请求体只增不减）；逐请求体积估算已有（`CallEntry.context.serialized_bytes`）；实机复跑脚本已备 `evals/rerun_quit_scenario.py` | 实机跑一次脚本看是否触窗（假设 C 后半）；触窗才动压缩 |
+| ER-20261220-03 | P2 | 模型看不到剩余预算与自动续跑事实（ADR 100 戊案缓议） | **已实现，待实机验证** | 本批翻 ADR 100 戊案：检查点①逐轮追加「剩余轮数」stamp（仅活跃计划时注入，尾 append 不破 080 前缀），「用尽自动续跑」并入 `KICKOFF_HINT`；`tests/test_run_turn.py::test_budget_stamp_*`；ADR 100 边界注已改 | 用 `evals/rerun_quit_scenario.py` 实机复跑弃跑场景，弃跑不减少即回滚（否证条件） |
+| ER-20261220-08 | P2 | 原地踏步只认整批连续相同，交替重复检不出 | **待办** | — | 先核 M1 记录有无交替式重复（否证条件） |
+| ER-20261220-10 | P2 | 覆盖率只计行不计分支 | **维持 P2（已测量）** | 本地 `--branch` 实测：分支 84.9% vs 行 90.4%（同一次运行、不含浏览器套件），差距 5.5pp 远超否证条件的 1pp——错误分支确实没被行覆盖约束 | 开 `branch = True` 另设分支阈值，或先对 `orchestrator/` 与 `core/gateway.py` 局部开 |
+| ER-20261220-11 | P2 | 测试 50 处 `sleep`、17 处真实线程，时序靠等待 | **降 P3（否证成立）** | `gh api` 查 main 近 30 次 CI 运行：30 个 head_sha、重跑 0 次——评审否证条件「近 30 次零重跑且耗时稳定 → 降 P3」满足 | 存量 `sleep` 仍可渐进换 `Event.wait`，但不作为问题追 |
+| ER-20261220-12 | P2 | `create_app` 1995 行 83 路由全嵌套闭包 | **待办** | — | 只做不改行为的搬移，配合路由快照测试 |
+| ER-20261220-14 | P2 | hooks 开案条件已成立，案子没开 | **裁定不开展** | 维护者裁定：暂不开案，策略分散可维护；等第三条横切策略出现再开 | 台账关单即可 |
+| ER-20261220-15 | P3 | 图谱搜索结果 `div onClick` 不可键盘操作 | **已修复** | PR #269 第三批：换 `<button type="button">`，`style.css` 补 button 复位（display:block/全宽/左对齐/inherit）保持外观不变 | 仅键盘走一遍图谱搜索（待浏览器冒烟） |
+| ER-20261220-16 | P3 | 多处原始异常文案直出 | **已修复** | PR #269 第三批：`frontend/src/errors.js` 的 `friendlyError(e, fallback)`——网络层/无 status 给「无法连接服务」、5xx 给「服务暂时不可用」、4xx 服务端中文详情原样透出；memory/notes/TaskCard/ProjectsPanel 六处全部接入 | 其余页面（mcp/projects 列表加载）已有内联中文兜底，不在本条 |
+| ER-20261220-20 | P3 | `data/checkpoints` 6083 文件、`data/bench` 282MB 只增不清 | **部分修复** | PR #269 第三批：会话删除连带删账本（`delete_session` 删 `ledger_path(sid)` + 测试钉住）；`docs/configuration.md` 数据布局补 `data/bench/` 行、重置命令补 `data/bench` | 存量 6083 文件手动清：`rm -f data/checkpoints/*.jsonl`；其他运行态目录（tasks/otel 等）无删除联动，维持 |
+
+## 17. 外部评审第二轮 2026-12-23（写入/合入路径验收）
+
+结论「暂缓发布写入和合入功能」，产物 [docs/reviews/external-review-2026-12-23.md](docs/reviews/external-review-2026-12-23.md)
+（基线 `36f65fa`）。A1–A3 阻断 + B1–B7 问题本批全修（PR #269 第四批；其中 B4/B5 从
+`fix/ued-top3-hardening`（PR #243，未合）手工移植，不带其入口合并等其余改动）：
+
+| ID | 问题（简） | 处置 |
+|---|---|---|
+| A1 | 默认工作区合入：预览有提交却判空删沙箱（无绑定路径漏传基线） | 无绑定合入带 `task.baseline`；基线缺失传当前检出分支走 merge-base 推断；`worktree.py` 基线/目标全空时不再走 empty 丢弃（保守合入路径）；`test_empty_sandbox_without_baseline_preserved_not_discarded` |
+| A2 | 合入成功清理失败后重试，把合入后新文件连坐删除 | 重试清理前验「合入提交仍是分支头祖先 + 工作区干净」，现场变化即停（现场保留待人工裁决）；顺带修 `merge_commit` 解析把「；worktree 清理失败…」吞进 sha 的脏串；`test_m11b_cleanup_retry_preserves_changes_after_merge` |
+| A3 | 默认工作区换分支后旧预览可批准合入新分支 | 无绑定候选指纹折入目标分支锚（含 clean 形态），换分支候选即变、旧预览 409；`test_m14` 更新为新语义 |
+| B1 | 委派到 review-target 但检出 main，合入才报不匹配 | 保留合入限制；`/api/repos/inspect` 增 `current_branch`，委派表单选中不一致分支时预检警示（`repo-check-branch-mismatch`） |
+| B2 | 验收 A 后改 B 合入，验收记录仍显示 A 已验收 | `Task.verified_candidate` 记录验收通过版本；合入版本不符 → 验收失效（`unverified:changed`）+ 409 要求重新验收；确认时内容变化同样降级；`test_b2_verified_then_edit_merge_requires_reacceptance` |
+| B3 | 丢弃沙箱后旧 run 确认 → `discarded+done+verified` | 已合入/已丢弃/无产物且无活沙箱时人工验收确认 409；`test_b3_confirm_after_discard_rejected` |
+| B4 | 丢弃改动无二次确认（Chromium 首点即 POST） | ChangePanel 行内确认行（算了/确认丢弃），浏览器回归 `test_task_discard_requires_inline_confirmation` |
+| B5 | 主 Agent 误标「执行结束（只读）」且漏计「执行结束」 | `status.js` 增 `isReadonlyTask`（只认技能档位），`App.jsx` 计数同步；浏览器回归 `test_main_agent_done_is_finished_not_readonly` |
+| B6 | 归档失败任务续跑后主列表/待处理仍隐形 | resume 清零 `archived_at`；`test_resume_clears_archived_failed_task` |
+| B7 | 翻译/引用「无法完成」被误判为拒做任务 | `_SELF_UNFINISHED_RE` 收锚「任务/下去」；翻译正例 + 单步骤负例测试（宁漏勿杀） |
+
+另记：评审附带指出 `tests/test_worktree.py:427-437` 时序抖动（15 跑 2 失败），
+建议测试等待清理实际结束——本轮未动该测试，待后续。

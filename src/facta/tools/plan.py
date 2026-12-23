@@ -42,6 +42,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from difflib import SequenceMatcher
 
+from facta.core import obs
 from facta.core.llm import LLM
 from facta.core.telemetry import reset_call_purpose, set_call_purpose
 from facta.core.types import Message
@@ -292,6 +293,18 @@ def _write_recall_xray(keys: set[str], candidates: list[dict], staleness: float)
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def _count_review(outcome: str) -> None:
+    """回验放行/漂移原因计数（外评 ER-20261220-09）：只看比例、不改判决。
+
+    回验「裁判失灵绝不阻断收官」的方向不动，这里只把每次判定的出口记进
+    观测面——no_llm / call_failed / unparseable / consistent / drift。
+    """
+    obs.counter(
+        "facta.plan.delivery_review", 1,
+        {"facta.plan.delivery_review.outcome": outcome},
+    )
+
+
 def _verify_delivery(llm: LLM | None, view: Plan, summary: str) -> str | None:
     """062：收官回验——核对「计划原文（含每步 note）」与「收官总结」。
 
@@ -311,6 +324,7 @@ def _verify_delivery(llm: LLM | None, view: Plan, summary: str) -> str | None:
     （062 遗留 1）。所以提示词明写「不要因为没有证据就假定造假」。
     """
     if llm is None:
+        _count_review("no_llm")
         return None
     purpose_token = set_call_purpose("delivery_review")   # R1：回验单独归因
     try:
@@ -329,12 +343,18 @@ def _verify_delivery(llm: LLM | None, view: Plan, summary: str) -> str | None:
             "（承诺漂移，reason 用**一句话**说明对不上的地方）。"
         ))])
     except Exception:   # 回验器故障绝不阻断收官（含网关超时/额度/网络）
+        _count_review("call_failed")
         return None
     finally:
         reset_call_purpose(purpose_token)
     data = parse_judge_json(reply.content)
-    if data is None or data.get("score") != 0:
+    if data is None:
+        _count_review("unparseable")
         return None
+    if data.get("score") != 0:
+        _count_review("consistent")
+        return None
+    _count_review("drift")
     return str(data.get("reason") or "").strip() or "（裁判判为漂移但未给出理由）"
 
 

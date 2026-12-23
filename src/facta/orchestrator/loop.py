@@ -30,7 +30,7 @@ from facta.memory.compressor import build_payload, maybe_compress, trim_incomple
 from facta.memory.store import Session
 from facta.orchestrator.agent import Agent
 from facta.orchestrator.executor import _execute_tool_calls
-from facta.orchestrator.projection import _append_stamps, _route_first_menu
+from facta.orchestrator.projection import _append_stamps, _budget_stamp, _route_first_menu
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +117,20 @@ def _maybe_extend_budget(budget: int, base: int, reply: Message, session: Sessio
         if view is not None and view.steps:
             return max(budget, _extended_budget(base, len(view.steps)))
     return budget
+
+
+def _append_budget_fact(
+    session: Session, payload: list[Message], budget: int, _round: int
+) -> None:
+    """ER-20261220-03（ADR 100 戊案翻案）：检查点①逐轮追加剩余轮数。
+
+    尾部 append 不破 080 前缀；只在有活跃计划时注入——M1 的弃跑/批量标
+    failed 都发生在计划任务里，无计划短对话零噪声。计划可在本轮中途由
+    make_plan 落地，故每轮现查（不缓存「有无计划」）。抽成函数收
+    run_turn 的 PLR0912 分支预算。
+    """
+    if session.plan.view() is not None:
+        payload.append(_budget_stamp(budget - _round))
 
 
 def _stuck_check(
@@ -491,6 +505,9 @@ def run_turn(
             # ADR 115 steering 检查点（与取消共享检查点①，不新增 loop 缝）：
             # drain 信箱，有内容则以 user 消息进底片+投影、继续本轮不 return。
             _drain_steer(session, payload, steer_source, on_event)
+            # ER-20261220-03（ADR 100 戊案翻案）：预算事实随轮刷新（抽成函数
+            # 收 run_turn 的 PLR0912 分支预算，语义见 _append_budget_fact）。
+            _append_budget_fact(session, payload, budget, _round)
 
             # 流式消费：分片边收边喂 on_text，收完 merge 拼回完整回复。
             # 点菜轮 content 通常为空（不冒字），模型偶尔先冒半句再点菜。
