@@ -326,10 +326,12 @@ def test_m14_precheck_failure_leaves_no_commit_and_same_candidate(repo):
     assert _out(wt, "rev-list", "--count", "HEAD") == count_before
     assert "feat.py" in _out(wt, "status", "--porcelain")
     assert _out(repo, "branch", "--list", "agent/m14") != ""   # 候选分支保留
-    # 候选 id 不变：提示的修正（切回目标分支）完成后同一候选即可合入
-    assert app_mod._candidate_of(wt) == candidate_before
+    # 外评 1223 A3：目标分支换了候选即变（旧预览不得再批准向新分支合入）；
+    # 切回原分支后候选恢复，同一预览仍可继续
+    assert app_mod._candidate_of(wt) != candidate_before
 
     _out(repo, "checkout", "-q", target)
+    assert app_mod._candidate_of(wt) == candidate_before
     status2, _ = commit_and_merge_back(
         wt, "merge-back", merge_into=repo, branch="agent/m14",
         target_branch=target, baseline=baseline,
@@ -357,14 +359,28 @@ def test_m13_baseline_inferred_fallback(repo):
 
 def test_empty_sandbox_discarded(repo):
     # 真·空沙箱：四段全空 → empty 态 discard，不留目录不留分支
-    wt, err = create_worktree(repo_root=repo, branch="agent/empty")
+    baseline = _out(repo, "rev-parse", "HEAD")
+    wt, err = create_worktree(repo_root=repo, branch="agent/empty", baseline=baseline)
     assert err == ""
-    assert not worktree_changes(wt)          # 空沙箱 falsy（旧 if not changes 语义）
-    status, _ = commit_and_merge_back(wt, "空", merge_into=repo, branch="agent/empty")
+    assert not worktree_changes(wt, baseline)   # 空沙箱 falsy（旧 if not changes 语义）
+    status, _ = commit_and_merge_back(
+        wt, "空", merge_into=repo, branch="agent/empty", baseline=baseline,
+    )
     assert status == "empty"
     assert not wt.exists()
     assert _out(repo, "branch", "--list", "agent/empty") == ""
     assert _out(repo, "status", "--porcelain") == ""
+
+
+def test_empty_sandbox_without_baseline_preserved_not_discarded(repo):
+    # 外评 1223 A1：基线缺失时「已全部提交」与「确实无产物」不可区分——空沙箱
+    # 不再走 empty 丢弃，落合入路径（无产物时 merge 即 Already up to date），
+    # 绝不先行删除现场。
+    wt, err = create_worktree(repo_root=repo, branch="agent/empty-legacy")
+    assert err == ""
+    status, _ = commit_and_merge_back(wt, "空", merge_into=repo, branch="agent/empty-legacy")
+    assert status == "merged"      # 保守合入，不是 empty 删除
+    assert not wt.exists()         # 合入成功后清理，现场干净收口
 
 
 def test_no_empty_commit_for_committed_artifacts(repo):
@@ -587,6 +603,38 @@ def test_m11_cleanup_failure_separate_retry(repo, monkeypatch):
     assert "清理重试成功" in d2["detail"]
     assert _out(repo, "rev-list", "--count", "HEAD") == count   # 仅重试清理，不重复 merge
     assert client.get(f"/api/tasks/{tid}").json()["worktree"] == ""
+
+
+def test_m11b_cleanup_retry_preserves_changes_after_merge(repo, monkeypatch):
+    """外评 1223 A2：清理失败残留目录里，合入后新写的文件不得被重试清理连坐删除。"""
+    from facta.tools import worktree as wt_mod
+
+    client, tid, status = _start_task(_write_llm(), repo)
+    assert status == TASK_DONE
+    preview = client.get(f"/api/tasks/{tid}/worktree").json()
+    orig = wt_mod._git
+
+    def flaky(*args, **kwargs):
+        if args[:2] == ("worktree", "remove"):
+            return 1, "simulated cleanup failure"
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(wt_mod, "_git", flaky)
+    d1 = client.post(
+        f"/api/tasks/{tid}/worktree", json={"action": "merge", "candidate": preview["candidate"]}
+    ).json()
+    assert d1["status"] == "merged" and d1["cleared"] is False
+    monkeypatch.setattr(wt_mod, "_git", orig)
+
+    wt = Path(client.get(f"/api/tasks/{tid}").json()["worktree"])
+    assert wt.is_dir()
+    (wt / "later.txt").write_text("合入后才写\n", encoding="utf-8")
+
+    d2 = client.post(f"/api/tasks/{tid}/worktree", json={"action": "merge"}).json()
+    assert d2["status"] == "merged" and d2["cleared"] is False
+    assert "现场已变化" in d2["detail"]
+    assert (wt / "later.txt").exists()                       # 现场保留
+    assert client.get(f"/api/tasks/{tid}").json()["worktree"] != ""
 
 
 def test_m12_disposition_replay_only_applies_once(repo):
@@ -1053,6 +1101,81 @@ def test_d4_acceptance_records_candidate_and_rejects_stale_confirm(repo):
     })
     assert r.status_code == 409 and "版本" in r.json()["detail"]
     assert client.get(f"/api/tasks/{tid}").json()["candidate"] != old
+
+
+def _accepted_task(client, repo, llm):
+    """到 waiting-steer 后人工验收通过 → done+verified 的任务（B2/B3 共用）。"""
+    resp = client.post("/api/tasks", json={
+        "goal": "交付文件",
+        "repo_root": str(repo),
+        "acceptance": [{
+            "id": "AC1", "statement": "核对交付", "required": True,
+            "evidence": {"kind": "human", "ref": "review"},
+        }],
+    })
+    tid = resp.json()["task_id"]
+    view = _wait_status(client, tid, {TASK_WAITING_STEER})
+    ok = client.post(f"/api/tasks/{tid}/acceptance/AC1/confirm", json={
+        "status": "passed",
+        "expected_run_id": view["run_ids"][-1],
+        "expected_candidate": view["candidate"],
+    })
+    assert ok.status_code == 200
+    assert client.get(f"/api/tasks/{tid}").json()["outcome_evidence"] == "verified"
+    return tid, view
+
+
+def test_b2_verified_then_edit_merge_requires_reacceptance(repo):
+    """外评 1223 B2：验收 A 后改成 B 合入 → 409 要求重新验收，验收不再冒充成立。"""
+    llm = ScriptedLLM([
+        Message(role="assistant", content="", tool_calls=[
+            _call("write_file", {"path": "one.txt", "content": "version A\n"}),
+        ]),
+        Message(role="assistant", content="完成"),
+    ])
+    client = _live_client(llm)
+    tid, view = _accepted_task(client, repo, llm)
+
+    (Path(view["worktree"]) / "one.txt").write_text("version B\n", encoding="utf-8")
+    preview = client.get(f"/api/tasks/{tid}/worktree").json()
+    r = client.post(
+        f"/api/tasks/{tid}/worktree",
+        json={"action": "merge", "candidate": preview["candidate"]},
+    )
+    assert r.status_code == 409
+    assert "重新验收" in r.json()["detail"]
+    after = client.get(f"/api/tasks/{tid}").json()
+    assert after["outcome_evidence"] != "verified"
+    assert not (repo / "one.txt").exists()   # 未合入（B 仍在沙箱）
+
+
+def test_b3_confirm_after_discard_rejected(repo):
+    """外评 1223 B3：丢弃沙箱后旧 run 的验收确认 → 409，不得出现 discarded+done+verified。"""
+    llm = ScriptedLLM([
+        Message(role="assistant", content="", tool_calls=[
+            _call("write_file", {"path": "one.txt", "content": "x\n"}),
+        ]),
+        Message(role="assistant", content="完成"),
+    ])
+    client = _live_client(llm)
+    resp = client.post("/api/tasks", json={
+        "goal": "交付文件", "repo_root": str(repo),
+        "acceptance": [{"id": "AC1", "statement": "核对交付", "required": True,
+                        "evidence": {"kind": "human", "ref": "review"}}],
+    })
+    tid = resp.json()["task_id"]
+    view = _wait_status(client, tid, {TASK_WAITING_STEER})
+    d = client.post(f"/api/tasks/{tid}/worktree", json={"action": "discard"})
+    assert d.json()["status"] == "discarded"
+
+    r = client.post(f"/api/tasks/{tid}/acceptance/AC1/confirm", json={
+        "status": "passed",
+        "expected_run_id": view["run_ids"][-1],
+        "expected_candidate": view["candidate"],
+    })
+    assert r.status_code == 409
+    assert "无法再验收" in r.json()["detail"]
+    assert client.get(f"/api/tasks/{tid}").json()["outcome_evidence"] != "verified"
 
 
 def test_d4_command_evidence_before_edit_is_not_verified(repo):

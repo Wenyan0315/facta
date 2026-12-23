@@ -138,6 +138,8 @@ class Task:
     baseline: str = ""             # 基线提交全 SHA（创建时钉死）
     worktree_branch: str = ""      # 沙箱分支名（真值源；创建沙箱时由后续代理写入）
     candidate: str = ""            # 候选版本标识（HEAD+工作区指纹，后续代理计算）
+    verified_candidate: str = ""   # 人工验收通过时的候选版本（外评 1223 B2）：
+                                   # 合入版本与之不符 = 验收不再成立，须重新验收
     verifications: list[dict] = field(default_factory=list)  # [{name, result, time, candidate}]，result ∈ passed/failed/not_run
     merge_status: str = "none"     # none/merged/conflicted/discarded
     merge_commit: str = ""
@@ -233,6 +235,7 @@ def to_dict(task: Task) -> dict:
         "baseline": task.baseline,
         "worktree_branch": task.worktree_branch,
         "candidate": task.candidate,
+        "verified_candidate": task.verified_candidate,
         "verifications": task.verifications,
         "merge_status": task.merge_status,
         "merge_commit": task.merge_commit,

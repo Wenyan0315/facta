@@ -352,6 +352,7 @@ def test_to_dict_shape(tmp_path):
         "worktree",   # 线五①：沙箱路径（前端据此给收口动作），有意的契约新增
         # P0 工作区绑定 + 产物收口（S1-1/S1-3 契约新增，空=无绑定存量任务）
         "target_branch", "baseline", "worktree_branch", "candidate",
+        "verified_candidate",   # 外评 1223 B2：验收通过的候选版本，合入校验用
         "verifications", "merge_status", "merge_commit", "disposition",
         "budget",   # Spec 4 2.3：任务预算上限（None=不限），有意的契约新增
         # R2/R3 验收面（p1-spec-acceptance-verifier：契约/判定结果/风险档/结果责任）

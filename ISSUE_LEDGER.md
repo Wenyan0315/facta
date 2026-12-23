@@ -292,3 +292,25 @@ PR #263 → #264 → #265 → #266 依次 squash 入 main。批次原始证据�
 | ER-20261220-15 | P3 | 图谱搜索结果 `div onClick` 不可键盘操作 | **已修复** | PR #269 第三批：换 `<button type="button">`，`style.css` 补 button 复位（display:block/全宽/左对齐/inherit）保持外观不变 | 仅键盘走一遍图谱搜索（待浏览器冒烟） |
 | ER-20261220-16 | P3 | 多处原始异常文案直出 | **已修复** | PR #269 第三批：`frontend/src/errors.js` 的 `friendlyError(e, fallback)`——网络层/无 status 给「无法连接服务」、5xx 给「服务暂时不可用」、4xx 服务端中文详情原样透出；memory/notes/TaskCard/ProjectsPanel 六处全部接入 | 其余页面（mcp/projects 列表加载）已有内联中文兜底，不在本条 |
 | ER-20261220-20 | P3 | `data/checkpoints` 6083 文件、`data/bench` 282MB 只增不清 | **部分修复** | PR #269 第三批：会话删除连带删账本（`delete_session` 删 `ledger_path(sid)` + 测试钉住）；`docs/configuration.md` 数据布局补 `data/bench/` 行、重置命令补 `data/bench` | 存量 6083 文件手动清：`rm -f data/checkpoints/*.jsonl`；其他运行态目录（tasks/otel 等）无删除联动，维持 |
+
+## 17. 外部评审第二轮 2026-12-23（写入/合入路径验收）
+
+结论「暂缓发布写入和合入功能」，产物 [docs/reviews/external-review-2026-12-23.md](docs/reviews/external-review-2026-12-23.md)
+（基线 `36f65fa`）。A1–A3 阻断 + B1–B7 问题本批全修（PR #269 第四批；其中 B4/B5 从
+`fix/ued-top3-hardening`（PR #243，未合）手工移植，不带其入口合并等其余改动）：
+
+| ID | 问题（简） | 处置 |
+|---|---|---|
+| A1 | 默认工作区合入：预览有提交却判空删沙箱（无绑定路径漏传基线） | 无绑定合入带 `task.baseline`；基线缺失传当前检出分支走 merge-base 推断；`worktree.py` 基线/目标全空时不再走 empty 丢弃（保守合入路径）；`test_empty_sandbox_without_baseline_preserved_not_discarded` |
+| A2 | 合入成功清理失败后重试，把合入后新文件连坐删除 | 重试清理前验「合入提交仍是分支头祖先 + 工作区干净」，现场变化即停（现场保留待人工裁决）；顺带修 `merge_commit` 解析把「；worktree 清理失败…」吞进 sha 的脏串；`test_m11b_cleanup_retry_preserves_changes_after_merge` |
+| A3 | 默认工作区换分支后旧预览可批准合入新分支 | 无绑定候选指纹折入目标分支锚（含 clean 形态），换分支候选即变、旧预览 409；`test_m14` 更新为新语义 |
+| B1 | 委派到 review-target 但检出 main，合入才报不匹配 | 保留合入限制；`/api/repos/inspect` 增 `current_branch`，委派表单选中不一致分支时预检警示（`repo-check-branch-mismatch`） |
+| B2 | 验收 A 后改 B 合入，验收记录仍显示 A 已验收 | `Task.verified_candidate` 记录验收通过版本；合入版本不符 → 验收失效（`unverified:changed`）+ 409 要求重新验收；确认时内容变化同样降级；`test_b2_verified_then_edit_merge_requires_reacceptance` |
+| B3 | 丢弃沙箱后旧 run 确认 → `discarded+done+verified` | 已合入/已丢弃/无产物且无活沙箱时人工验收确认 409；`test_b3_confirm_after_discard_rejected` |
+| B4 | 丢弃改动无二次确认（Chromium 首点即 POST） | ChangePanel 行内确认行（算了/确认丢弃），浏览器回归 `test_task_discard_requires_inline_confirmation` |
+| B5 | 主 Agent 误标「执行结束（只读）」且漏计「执行结束」 | `status.js` 增 `isReadonlyTask`（只认技能档位），`App.jsx` 计数同步；浏览器回归 `test_main_agent_done_is_finished_not_readonly` |
+| B6 | 归档失败任务续跑后主列表/待处理仍隐形 | resume 清零 `archived_at`；`test_resume_clears_archived_failed_task` |
+| B7 | 翻译/引用「无法完成」被误判为拒做任务 | `_SELF_UNFINISHED_RE` 收锚「任务/下去」；翻译正例 + 单步骤负例测试（宁漏勿杀） |
+
+另记：评审附带指出 `tests/test_worktree.py:427-437` 时序抖动（15 跑 2 失败），
+建议测试等待清理实际结束——本轮未动该测试，待后续。

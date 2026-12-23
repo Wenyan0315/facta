@@ -1401,12 +1401,14 @@ def test_task_detail_normal_states_live_in_delivery_panels(task_server, browser)
 
 def test_readonly_done_is_not_counted_as_finished(task_server, browser):
     # P0 状态语义：只读任务没有交付物，不算“执行结束”，更不能显示“完成”。
+    # 只读只认技能档位（外评 1223 B5）：主 Agent 任务恒报 readonly 但可写，见下一条。
     base, _repo = task_server
     page = browser.new_page()
     page.goto(f"{base}/tasks")
     page.wait_for_selector(".tc-overview__metrics")
     before = _metric_counts(page)
-    _seed_task(task_server.root, "只读检索跑完", authorization="readonly")
+    _seed_task(
+        task_server.root, "只读检索跑完", skill="review", authorization="readonly")
     page.reload()
     page.wait_for_selector(".tc-overview__metrics")
     after = _metric_counts(page)
@@ -1415,6 +1417,26 @@ def test_readonly_done_is_not_counted_as_finished(task_server, browser):
     badge = page.locator('[data-testid="task-card"] .task-badge').first
     assert "执行结束（只读）" in badge.inner_text()
     assert "完成" not in badge.inner_text()
+    page.close()
+
+
+def test_main_agent_done_is_finished_not_readonly(task_server, browser):
+    # 外评 1223 B5：主 Agent 任务（无技能）恒报 readonly，但可写、可能有交付物；
+    # 不得误标只读、也不得漏计入「执行结束」。
+    base, _repo = task_server
+    page = browser.new_page()
+    page.goto(f"{base}/tasks")
+    page.wait_for_selector(".tc-overview__metrics")
+    before = _metric_counts(page)
+    _seed_task(task_server.root, "主 Agent 跑完但没验收")
+    page.reload()
+    page.wait_for_selector(".tc-overview__metrics")
+    after = _metric_counts(page)
+    assert after["已验收"] == before["已验收"]
+    assert after["执行结束"] == before["执行结束"] + 1
+    badge = page.locator('[data-testid="task-card"] .task-badge').first
+    assert "执行结束（未验收）" in badge.inner_text()
+    assert "只读" not in badge.inner_text()
     page.close()
 
 
@@ -2449,6 +2471,71 @@ def test_task_change_panel_loads_segments_and_warns(task_server, browser):
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     assert panel.get_by_role("button", name="丢弃改动").is_visible()
     assert panel.get_by_role("button", name="合并入库").is_visible()
+    page.close()
+
+
+@pytest.mark.parametrize("task_server", ["review-ui"], indirect=True)
+def test_task_discard_requires_inline_confirmation(task_server, browser):
+    """外评 1223 B4：丢弃不可恢复；第一次点击只展开确认行，确认后才调一次收口接口。"""
+    base, repo = task_server
+    task_id = _seed_task(
+        repo.parent, "丢弃前先确认", status="done", skill="demo", authorization="write",
+        worktree=str(repo.parent / "wt-discard"), target_branch="main", baseline="b" * 40,
+    )
+    payload = {
+        "changes": "M a.py",
+        "segments": {
+            "committed": "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n+one\n",
+            "staged": "", "unstaged": "", "untracked": "",
+        },
+        "candidate": "cand-1",
+        "state": "ok",
+        "verifications": [],
+    }
+    calls = {"get": 0, "post": []}
+
+    def handler(route):
+        if route.request.method == "GET":
+            calls["get"] += 1
+            route.fulfill(
+                status=200, content_type="application/json",
+                body=json.dumps(payload, ensure_ascii=False),
+            )
+            return
+        calls["post"].append(route.request.post_data_json)
+        route.fulfill(
+            status=200, content_type="application/json",
+            body=json.dumps(
+                {"status": "discarded", "result": "已丢弃", "cleared": True},
+                ensure_ascii=False),
+        )
+
+    page = browser.new_page()
+    page.route(f"**/api/tasks/{task_id}/worktree", handler)
+    page.goto(f"{base}/tasks?task={task_id}")
+    page.get_by_role("button", name="查看文件变更").click()
+    page.get_by_test_id("task-diff").wait_for()
+
+    # 第一次点击只展开确认行，不发写请求；原丢弃按钮让位给确认动作。
+    page.get_by_role("button", name="丢弃改动").click()
+    confirm = page.get_by_test_id("discard-confirm")
+    confirm.wait_for()
+    assert "不可恢复" in confirm.inner_text()
+    assert calls["post"] == []
+    assert page.get_by_role("button", name="丢弃改动").count() == 0
+
+    # 取消回到原状，仍不发请求。
+    confirm.get_by_role("button", name="算了").click()
+    assert page.get_by_test_id("discard-confirm").count() == 0
+    assert calls["post"] == []
+
+    # 再次展开并确认：只调用一次，动作为 discard。
+    page.get_by_role("button", name="丢弃改动").click()
+    page.get_by_test_id("discard-confirm").get_by_role("button", name="确认丢弃").click()
+    page.wait_for_function(
+        "() => !document.querySelector('[data-testid=discard-confirm]')")
+    assert len(calls["post"]) == 1
+    assert calls["post"][0]["action"] == "discard"
     page.close()
 
 

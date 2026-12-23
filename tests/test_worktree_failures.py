@@ -70,7 +70,10 @@ def test_create_worktree_failure(tmp_path, monkeypatch):
 def test_commit_empty_discard_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(wt, "worktree_changes", lambda *a, **k: ChangeSet())
     monkeypatch.setattr(wt, "discard_worktree", lambda *a, **k: "delete failed")
-    status, detail = wt.commit_and_merge_back(tmp_path, "msg", merge_into=tmp_path)
+    # 基线给定（外评 1223 A1 后 empty 丢弃只认基线在场）→ 走丢弃路径并如实报失败
+    status, detail = wt.commit_and_merge_back(
+        tmp_path, "msg", merge_into=tmp_path, baseline="b" * 40,
+    )
     assert status == "empty"
     assert "清理失败" in detail
 

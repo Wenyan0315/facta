@@ -118,3 +118,50 @@ def test_is_simulated_reply_recognises_degraded_marker_only():
     assert not _is_simulated_reply(Run(run_id="b", reply_text="[mock] 演示模式：这是脚本化回复"))
     assert not _is_simulated_reply(Run(run_id="c", reply_text="改完了，测试通过：3 passed"))
     assert not _is_simulated_reply(Run(run_id="d"))
+
+
+def test_translation_quote_not_misread_as_self_report(repo):
+    """外评 1223 B7：回答里引用/翻译「无法完成」不是自述拒做，任务应正常收口。"""
+    llm = ScriptedLLM([
+        Message(
+            role="assistant",
+            content="对「Cannot complete」的正确翻译是「无法完成」。翻译任务已交付。",
+        ),
+    ])
+    client = _client(llm)
+    tid = client.post(
+        "/api/tasks", json={"goal": "翻译一个短语", "repo_root": str(repo)}
+    ).json()["task_id"]
+    view = _wait_status(client, tid, {TASK_FAILED, TASK_DONE, TASK_WAITING_STEER})
+    assert view["status"] == TASK_DONE, view
+    assert "模型自述未完成" not in (view.get("blocked_reason") or "")
+
+
+def test_self_unfinished_re_anchored_on_task():
+    """自述判定必须锚在「本任务」上：真自述命中，引用/翻译/单步骤不误判。"""
+    from facta.server.app import _SELF_UNFINISHED_RE
+
+    assert _SELF_UNFINISHED_RE.search("我无法完成这个任务：缺少必要资料。")
+    assert _SELF_UNFINISHED_RE.search("无法继续完成下去")
+    assert _SELF_UNFINISHED_RE.search("这项任务无法交付")
+    assert not _SELF_UNFINISHED_RE.search("对「Cannot complete」的正确翻译是「无法完成」。")
+    assert not _SELF_UNFINISHED_RE.search(
+        "我无法完成步骤 3，改用方案 B 后其余步骤已完成。"
+    )   # 单步骤没做成 ≠ 任务没做成（宁漏勿杀）
+
+
+def test_resume_clears_archived_failed_task(repo):
+    """外评 1223 B6：已归档的失败任务续跑后回到主列表（archived_at 清零）。"""
+    llm = ScriptedLLM([
+        Message(role="assistant", content="我无法完成这个任务：缺少资料。"),
+    ])
+    client = _client(llm)
+    tid = client.post(
+        "/api/tasks", json={"goal": "做不成的事", "repo_root": str(repo)}
+    ).json()["task_id"]
+    _wait_status(client, tid, {TASK_FAILED})
+    assert client.post(f"/api/tasks/{tid}/archive").json()["archived_at"] > 0
+
+    resp = client.post(f"/api/tasks/{tid}/resume", json={"text": "资料已补，继续"})
+    assert resp.status_code == 200
+    assert resp.json()["archived_at"] == 0.0
