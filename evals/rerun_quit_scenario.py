@@ -14,7 +14,11 @@
     GOAL            任务目标（缺省用内置的多步重活场景）
     FACTA_PROVIDER  默认 deepseek
     FACTA_DATA_DIR  数据根（建议给独立目录；缺省沿用 .env / 仓库 data/）
+    FACTA_ALLOWED_HOSTS  需含 testserver（脚本用 TestClient，服务端有 Host 守卫）
     TIMEOUT_MIN     等待任务终态的上限（分钟，默认 40）
+
+无人值守口径：`waiting-approval` 由脚本代放行继续跑；派生验收自动确认；
+只有 `waiting-steer` / `blocked` 算模型停点。
 
 产出：<数据根>/rerun-<时间戳>/{task.json, billing.json, payload-growth.csv, summary.md}
 不写产品代码、不进测试套件；CI 不运行本脚本。
@@ -38,7 +42,9 @@ _DEFAULT_GOAL = (
 )
 
 _TERMINAL = {"done", "failed", "cancelled"}
-_PAUSED = {"waiting-steer", "blocked", "waiting-approval"}
+# waiting-approval 是等用户放行，不是模型弃跑：脚本代放行后继续。
+# waiting-steer / blocked 才是真正的停点（模型要用户裁决）。
+_PAUSED = {"waiting-steer", "blocked"}
 
 
 def _dump_dir() -> Path:
@@ -83,7 +89,19 @@ def main() -> int:
         view = client.get(f"/api/tasks/{task_id}").json()
         status = view.get("status")
         print(f"  {datetime.now():%H:%M:%S}  status={status}  runs={len(view.get('run_ids') or [])}")
-        if status in _TERMINAL or status in _PAUSED:
+        if status == "waiting-approval":
+            approved = _approve_pending(client, task_id)
+            if approved:
+                print(f"  自动放行审批 {approved} 条（无人值守场景）")
+                time.sleep(3)
+                continue
+        if status in _TERMINAL:
+            break
+        if status in _PAUSED:
+            if (view.get("acceptance") or {}).get("derived") and _confirm_derived(client, task_id):
+                print("  已确认派生验收，继续等待终态")
+                time.sleep(3)
+                continue
             break
         time.sleep(15)
 
@@ -110,6 +128,7 @@ def main() -> int:
         writer.writerows(rows)
 
     max_bytes = max((r["serialized_bytes"] for r in rows), default=0)
+    max_tokens = max((r["tokens_in"] for r in rows), default=0)
     max_tool_chars = max((r["tool_results_chars"] for r in rows), default=0)
     status = view.get("status", "超时")
     quit_before_done = status in ("failed", "waiting-steer", "blocked") or (
@@ -122,16 +141,41 @@ def main() -> int:
             f"- 目标：{goal[:200]}",
             f"- 终态：{status}；blocked_reason：{view.get('blocked_reason') or '（无）'}",
             f"- 调用笔数：{len(rows)}；最大请求体：{max_bytes:,} bytes；"
-            f"最大 tool_results 段：{max_tool_chars:,} chars",
+            f"最大 prompt tokens：{max_tokens:,}；最大 tool_results 段：{max_tool_chars:,} chars",
             f"- ER-03 弃跑是否仍发生：{'是（见 task.json 的计划状态与 blocked_reason）' if quit_before_done else '否（正常收口）'}",
             "- 判定口径：弃跑 = 终态非 done，或 done 但验收仍 pending（模型收了轮没交付）",
-            "- ER-02 触窗判定：把最大请求体（bytes × 约 1.4 ≈ tokens，中文偏高）对照"
-            "所用模型的上下文窗口；若超过一半即视为真实风险，值得动循环内剪枝。",
+            "- ER-02 触窗判定：以 usage.prompt_tokens 最大值对照所用模型上下文窗口，超过一半即视为"
+            "真实风险；bytes 仅作体积参考（中文 UTF-8 约 3 bytes/字，勿按 ×1.4 估 tokens）。",
         ]),
         encoding="utf-8",
     )
     print(f"\n完成。证据在 {out}/（summary.md 是结论入口）")
     return 0
+
+
+def _approve_pending(client, task_id: str) -> int:
+    """无人值守场景代用户放行审批；返回本轮放行条数。"""
+    items = client.get("/api/approvals", params={"task_id": task_id}).json().get("approvals", [])
+    approved = 0
+    for item in items:
+        if item.get("status") != "pending":
+            continue
+        resp = client.post(
+            f"/api/approvals/{item['id']}/decision", json={"approved": True}
+        )
+        approved += resp.status_code == 200
+    return approved
+
+
+def _confirm_derived(client, task_id: str) -> bool:
+    """派生验收只是收口确认，不是模型弃跑；确认后继续等终态。"""
+    from facta.orchestrator.acceptance import DERIVED_CRITERION_ID
+
+    resp = client.post(
+        f"/api/tasks/{task_id}/acceptance/{DERIVED_CRITERION_ID}/confirm",
+        json={"status": "passed", "detail": "实机复跑脚本自动确认（无人值守场景）"},
+    )
+    return resp.status_code == 200
 
 
 def _acceptance_pending(view: dict) -> bool:
