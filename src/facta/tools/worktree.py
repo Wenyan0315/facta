@@ -353,9 +353,12 @@ def commit_and_merge_back(
         branch = f"agent/{wt.name}"   # 兼容反推：仅限无绑定旧任务路径
     dest = default_repo_root() if merge_into is None else merge_into
 
-    # ① 四段产物检查：确认零产物（且检查无错）才允许丢弃
+    # ① 四段产物检查：确认零产物（且检查无错）才允许丢弃。
+    # 外评 1223 A1：基线缺失且无目标分支时①段恒空——「已全部提交」与
+    # 「确实无产物」不可区分，此时不走丢弃（绝不先行删除），落到合入路径
+    # （干净时 commit 为 no-op，merge 分支头即正确收口）。
     changes = worktree_changes(wt, baseline, target_branch)
-    if not changes.any():
+    if not changes.any() and (baseline or target_branch):
         err = discard_worktree(wt, repo_root=dest, branch=branch)
         detail = "worktree 无产物，已清理"
         if err:

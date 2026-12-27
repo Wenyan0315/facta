@@ -501,3 +501,61 @@ def test_single_repeat_does_not_trip_stuck():
     assert result is RunResult.COMPLETED
     assert reply is not None and reply.content == "好了不查了"
     assert all(t not in ("stuck", "max_rounds") for t, _ in events)
+
+
+# ---------- 预算可见性（外评 ER-20261220-03，ADR 100 戊案翻案） ----------
+
+
+def _planned_agent() -> Agent:
+    """带一个无参工具的 agent：预算 stamp 测试用。"""
+    reg = ToolRegistry()
+    reg.register(Tool(
+        name="noop", description="啥也不干", parameters={},
+        func=lambda: "ok",
+    ))
+    return Agent(name="test", system_prompt="sys", registry=reg)
+
+
+def test_budget_stamp_appears_with_active_plan_and_refreshes():
+    # 有计划的任务：每轮检查点①在投影尾部追加「剩余轮数」并逐轮刷新——
+    # M1 弃跑诱因「模型不知还剩几轮」的补位（ER-20261220-03）
+    session = Session()
+    session.plan.make_plan([{"title": "甲"}])
+    llm = ScriptedLLM([
+        Message(role="assistant", content="", tool_calls=[
+            {"id": "c1", "name": "noop", "arguments": "{}"},
+        ]),
+        Message(role="assistant", content="", tool_calls=[
+            {"id": "c2", "name": "noop", "arguments": "{}"},
+        ]),
+        Message(role="assistant", content="完成"),
+    ])
+
+    result, reply = run_turn(session, "做事", llm=llm, agent=_planned_agent())
+
+    assert result is RunResult.COMPLETED and reply is not None
+    # stamp 随轮累积（投影本轮内只增不减），每轮最后一条就是当前读数
+    per_call = [
+        [m.content for m in call if m.role == "system" and "【本轮预算】" in (m.content or "")]
+        for call in llm.calls
+    ]
+    assert [len(s) for s in per_call] == [1, 2, 3]
+    assert "还可进行 5 轮" in per_call[0][-1]
+    assert "还可进行 4 轮" in per_call[1][-1]
+    assert "还可进行 3 轮" in per_call[2][-1]
+    # 与其余 stamp 同契约：只进投影不进底片
+    assert all("【本轮预算】" not in (m.content or "") for m in session.messages)
+
+
+def test_budget_stamp_stays_silent_without_plan():
+    # 无活跃计划：不注入（短对话零噪声）
+    llm = ScriptedLLM([Message(role="assistant", content="直接答")])
+    session = Session()
+
+    result, reply = run_turn(session, "问", llm=llm, agent=_planned_agent())
+
+    assert result is RunResult.COMPLETED
+    assert all(
+        "【本轮预算】" not in (m.content or "")
+        for call in llm.calls for m in call
+    )

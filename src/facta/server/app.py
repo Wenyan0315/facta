@@ -1451,11 +1451,12 @@ _AWAIT_USER_RE = re.compile(
     r"说一声我就继续|需要我继续|是否继续|要我继续|请确认后继续|等你确认|确认后我就继续"
 )
 
-# 模型自述未完成的显式短语（PRD prd-result-first §4）。只认「做不成」与
-# 「拒绝做」两类直陈，不收「有一些风险」「暂时没验证」这类保留意见——
-# 误判会把正常交付打成失败，比漏判更伤（漏判还有验收门兜底）。
+# 模型自述未完成的显式短语（PRD prd-result-first §4）。只认「自述本任务没做成」
+# 的句子：必须以「任务/下去」收锚，或「无法交付/拒绝执行」——外评 2026-12-23 B7
+# 实测「"Cannot complete" 的翻译是"无法完成"」被裸子串误判为拒做。宁漏勿杀：
+# 漏判还有验收门兜底，误判把正常交付打成失败。
 _SELF_UNFINISHED_RE = re.compile(
-    r"无法完成|未能完成|没能完成|没法完成|不能完成|无法交付|无法继续完成|拒绝执行"
+    r"(?:无法|不能|未能|没能|没法)(?:继续)?完成(?:该|此|这个|本)?(?:任务|下去)|无法交付|拒绝执行"
 )
 
 # 降级兜底的诚实标记（见 facta/core/llm.py 的 MockLLM.degraded）：只有
@@ -1984,6 +1985,15 @@ def _candidate_of(wt: Path, binding: WorkspaceBinding | None = None) -> str:
         )
         if code_t != 0:
             target_head = ""
+    else:
+        # 外评 1223 A3：无绑定任务也把「合入目标（默认仓库）当前检出分支」打进
+        # 指纹——换分支后旧预览不再对得上，必须重新生成预览确认；否则旧预览
+        # 能批准把改动合进新分支。
+        code_b, cur_b = _git(
+            ["rev-parse", "--abbrev-ref", "HEAD"], cwd=wt_module.default_repo_root()
+        )
+        if code_b == 0 and cur_b.strip():
+            target_head = f"branch:{cur_b.strip()}"
     if code_d != 0 or list_err:
         return f"{head[:12]}.error"
     entries: list[str] = []
@@ -1997,7 +2007,12 @@ def _candidate_of(wt: Path, binding: WorkspaceBinding | None = None) -> str:
         entries.append(f"{rel}:{digest}")
     target_moved = binding is not None and target_head != binding.baseline
     if not diff.strip() and not entries and not target_moved:
-        return f"{head[:12]}.clean"
+        if not target_head:
+            return f"{head[:12]}.clean"
+        # 无绑定任务 target_head 是目标分支锚（外评 1223 A3）：干净现场也要
+        # 把它折进指纹，换分支后候选即变、旧预览作废
+        suffix = hashlib.sha256(("clean\x00" + target_head).encode("utf-8")).hexdigest()[:8]
+        return f"{head[:12]}.{suffix}"
     raw = "\x00".join([head, diff, *entries, target_head])
     return f"{head[:12]}.{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:8]}"
 
@@ -2335,7 +2350,20 @@ def _merge_sandbox(
 ) -> tuple[str, str]:
     """merge / merge_direct 的合入执行（S2-2 四态）：绑定走 target_branch，无绑定旧语义。"""
     if binding is None:
-        return commit_and_merge_back(wt, message=message)   # 旧任务：merge_into=None 老语义
+        # 外评 1223 A1：无绑定合入此前不带基线/目标分支——「全部提交+干净」
+        # 被判空删除（分支连同唯一产物一起丢）。带 task.baseline（沙箱创建时
+        # 已钉）；基线缺失的旧任务传「当前检出分支」让 worktree_changes 走
+        # merge-base 推断，已提交段不再恒空。
+        code_b, cur = _git(
+            ["rev-parse", "--abbrev-ref", "HEAD"], wt_module.default_repo_root()
+        )
+        return commit_and_merge_back(
+            wt,
+            message,
+            branch=task.worktree_branch or None,
+            baseline=task.baseline,
+            target_branch=(cur.strip() if code_b == 0 else "") if not task.baseline else "",
+        )
     return commit_and_merge_back(
         wt,
         message,
@@ -2427,9 +2455,30 @@ def _settle_cleanup_retry(task: Task, tasks: TaskStore) -> dict:
     binding = _task_binding(task)
     blocked = ""
     if wt is not None and wt.is_dir():
-        status, detail = _discard_sandbox(task, binding, wt)
-        if status == "conflict":
-            blocked = detail
+        # 外评 1223 A2：合入成功后现场又出现新改动（新提交/新文件）时，直接
+        # 丢弃会连它们一起删。判据 = 合入提交仍是分支头的祖先（ff 时相等、
+        # merge commit 时是父）且工作区干净——**不拿候选比**：合入本身会推进
+        # 目标分支头，候选必然变，不能当「现场变了」的证据。
+        changed = False
+        if task.merge_commit:
+            code_h, head = _git(["rev-parse", "HEAD"], wt)
+            code_anc, _ = _git(
+                ["merge-base", "--is-ancestor", head.strip(), task.merge_commit], wt
+            )
+            code_s, porcelain = _git(["--no-optional-locks", "status", "--porcelain"], wt)
+            changed = (
+                code_h != 0 or code_s != 0 or code_anc != 0 or bool(porcelain.strip())
+            )
+        if changed:
+            blocked = (
+                f"现场保留待人工裁决：清理重试时现场已变化（合入提交 "
+                f"{task.merge_commit[:12]} 不再是分支头的祖先，或出现新改动），"
+                "保留现场待人工处理"
+            )
+        else:
+            status, detail = _discard_sandbox(task, binding, wt)
+            if status == "conflict":
+                blocked = detail
     elif binding is not None and task.worktree_branch:
         reason = _sandbox_owned(task, binding, Path(task.worktree)) if task.worktree else ""
         if reason:
@@ -3551,6 +3600,11 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         _require_session(sid)
         _require_writable(sid)
         ctx.store.delete(sid)
+        # ER-20261220-20：会话删除同删崩溃账本——账本只对该会话有意义，
+        # 留着只增不清（本机 data/checkpoints 曾积到 6083 个文件）
+        ledger = ledger_path(sid)
+        if ledger.exists():
+            ledger.unlink()
         return {"ok": True, "deleted": sid}
 
     # 历史消息（S8a：按 session id 取，不再有「当前会话」这个隐含主语）
@@ -4046,6 +4100,9 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             task.continuations = 0
             task.started_at = time.time()
             task.cost_base = billing_totals(task).get("llm_cost", 0.0)
+            # 外评 1223 B6：重试入队即取消归档——否则恢复后的任务在主列表与
+            # 「待处理」筛选里双双隐形，跑到等待验收用户也看不见
+            task.archived_at = 0.0
             task.status = TASK_QUEUED
             task.next_text = text
             task.resume_from_run = resume_hint
@@ -4061,6 +4118,13 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         或记录失败并保持任务可继续，供修改产物后重新核验。
         """
         task = _require_task(task_id)
+        # 外评 1223 B3：交付已收口（已合入/已丢弃/无产物）且无活沙箱时，旧 run
+        # 的人工验收不能再通过——否则出现 discarded+done+verified 的组合。
+        disp_status = (task.disposition or {}).get("status")
+        if disp_status in ("merged", "discarded", "empty") and not (
+            task.worktree and Path(task.worktree).is_dir()
+        ):
+            raise HTTPException(409, "交付已收口（已合入/已丢弃/无产物），此版本无法再验收")
         workspace = Path(task.worktree) if task.worktree else None
         # 外评 04：验收版本按同一规则重新计算——页面上的旧版本不能给改过的
         # 内容放行（409 并要求重新审阅），同时把新版本落账免得永远对不上。
@@ -4089,6 +4153,9 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
                 pass
             else:
                 task.candidate = current
+                # 外评 1223 B2：已验收版本随内容变化失效——展示面同步降级
+                task.outcome_evidence = "unverified:changed"
+                task.verified_candidate = ""
                 task_store.save(task)
                 raise HTTPException(409, "交付内容已变化，请重新核对版本后再验收")
         row, err = record_human_confirm(task, criterion_id, body.status, body.detail)
@@ -4106,6 +4173,8 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
                 task.outcome_evidence = "verified"
                 task.status = TASK_DONE
                 task.blocked_reason = ""
+                # 外评 1223 B2：记下验收通过的候选版本——合入时版本不符即失效
+                task.verified_candidate = task.candidate
             else:
                 task.outcome_evidence = (
                     "unverified:failed" if verdict == GATE_FAIL else "unverified:incomplete"
@@ -4272,6 +4341,19 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             )
         )
         _preview_check(task, body.action, body.candidate or "", candidate)
+        # 外评 1223 B2：人工验收通过的版本与当前合入版本不一致 → 验收失效并
+        # 要求重新验收。放在 _preview_check 之后：先报「候选过期」，再报
+        # 「验收过期」——用户拿旧候选来时看到的是更准的预览错误。
+        if (
+            body.action in ("merge", "merge_direct")
+            and task.verified_candidate
+            and candidate
+            and task.verified_candidate != candidate
+        ):
+            task.outcome_evidence = "unverified:changed"
+            task.verified_candidate = ""
+            task_store.save(task)
+            raise HTTPException(409, "验收针对的版本与当前合入版本不一致，请重新验收后再合入")
         status, detail = _settle_apply(task, body.action, binding)
         cleared = _sandbox_cleared(task)
         task.disposition = {
@@ -4286,7 +4368,10 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
         }
         if status == "merged":
             task.merge_status = "merged"
-            m = re.search(r"commit (\S+)", detail)
+            # 只取十六进制 SHA（detail 里 sha 后直接跟「；worktree 清理失败…」，
+            # 旧 `\S+` 会把中文分号后的尾巴一起吞进 merge_commit——前端 shortSha
+            # 显示与 A2 清理重试守卫都会吃到脏串）
+            m = re.search(r"commit ([0-9a-f]{40,64})", detail)
             task.merge_commit = m.group(1) if m is not None else ""
         elif status == "conflict":
             task.merge_status = "conflicted"
@@ -4807,9 +4892,13 @@ def create_app(ctx: AppContext, store: RunStore | None = None) -> FastAPI:
             binding.repo_root,
         )
         branches = [line.strip() for line in out.splitlines() if line.strip()] if code == 0 else []
+        # 外评 1223 B1：预检顺带回报「当前检出分支」——委派目标与检出不一致时
+        # 前端提前警示（合入会拦下并保留产物），而不是合入时才撞 409。
+        code_c, cur = _git(["rev-parse", "--abbrev-ref", "HEAD"], binding.repo_root)
         return {
             "repo_root": str(binding.repo_root),
             "target_branch": binding.target_branch,
+            "current_branch": cur.strip() if code_c == 0 else "",
             "branches": branches,
         }
 

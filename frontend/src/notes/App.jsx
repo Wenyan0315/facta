@@ -9,6 +9,7 @@
 // ③ 未保存拦截：改动在手时切笔记要确认、关标签页要拦一下——数据丢失的口子
 //    堵在 UI 层，而不是指望用户记得
 import { useEffect, useState } from "preact/hooks";
+import { friendlyError } from "../errors.js";
 import { fetchNote, fetchNotes, saveNote, syncNotes } from "./api.js";
 
 export default function App() {
@@ -49,7 +50,7 @@ export default function App() {
         const target = list.find((it) => it.name === want) || list[0];
         if (target) setSelected(target.name);
       })
-      .catch((e) => setErr({ message: `列表加载失败：${e.message}` }));
+      .catch((e) => setErr({ message: friendlyError(e, "列表加载失败") }));
   }, []);
 
   // 切笔记即载入（首次选中也走这里）

@@ -84,6 +84,8 @@ export default function ChangePanel({ task, canSettle, readonly, onChanged }) {
   const merged = mergeStatus === "merged" || dispositionStatus === "merged";
   const discarded = mergeStatus === "discarded" || dispositionStatus === "discarded";
   const settled = merged || discarded || dispositionStatus === "empty";
+  // 丢弃是不可恢复动作：单击只展开行内确认，确认后才调用收口接口（外评 1223 B4）。
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
 
   async function load() {
     if (loading) return;
@@ -132,6 +134,7 @@ export default function ChangePanel({ task, canSettle, readonly, onChanged }) {
       setSettleR(result);
       setStale(false);
       setWt(null);
+      setConfirmingDiscard(false);
       onChanged?.();
     } catch (error) {
       if (/重新核验|重新生成预览|确认版本/.test(error.message)
@@ -236,12 +239,28 @@ export default function ChangePanel({ task, canSettle, readonly, onChanged }) {
                   {settleR?.status === "conflict" ? "重试合入" : "合并入库"}
                 </button>
               )}
-              <button class="tp-btn tp-btn-danger" disabled={busy || !canSettle}
-                onClick={() => settle("discard")}>丢弃改动</button>
+              {!confirmingDiscard ? (
+                <button class="tp-btn tp-btn-danger" disabled={busy || !canSettle}
+                  onClick={() => setConfirmingDiscard(true)}>丢弃改动</button>
+              ) : null}
               {cleanupFailed ? (
                 <button class="tp-btn" disabled={busy} onClick={() => settle("merge")}>重试清理</button>
               ) : null}
             </div>
+            {confirmingDiscard ? (
+              <div class="tp-confirm-row" data-testid="discard-confirm">
+                <div class="tp-warn">丢弃后沙箱改动不可恢复，确认丢弃？</div>
+                <div class="tp-actions">
+                  <button class="tp-btn" disabled={busy} onClick={() => setConfirmingDiscard(false)}>
+                    算了
+                  </button>
+                  <button class="tp-btn tp-btn-danger" disabled={busy}
+                    onClick={() => settle("discard")}>
+                    {busy ? "丢弃中…" : "确认丢弃"}
+                  </button>
+                </div>
+              </div>
+            ) : null}
             {!canSettle ? (
               <p class="detail-muted">任务停止后可核对和收口沙箱改动。</p>
             ) : wt === null && !loading ? (

@@ -181,7 +181,8 @@ class ToolRegistry:
     def tool_descriptions(self) -> dict[str, str]:
         """名字→说明书（M10 场景路由的 criteria 原料——Jev 按语义选工具，
         description 本来就是给模型看的使用说明书，直接复用）。"""
-        return {name: t.description for name, t in self._tools.items()}
+        # 遍历前取快照（外评 ER-20261220-07）：MCP 掉线摘除在工作线程改写本字典
+        return {name: t.description for name, t in list(self._tools.items())}
 
     def schemas(self) -> list[dict]:
         """生成 OpenAI 格式的工具清单——这就是发给模型的「菜单」。"""
@@ -194,7 +195,7 @@ class ToolRegistry:
                     "parameters": t.parameters,
                 },
             }
-            for t in self._tools.values()
+            for t in list(self._tools.values())   # 快照遍历（ER-20261220-07 同款）
         ]
 
     def execute(

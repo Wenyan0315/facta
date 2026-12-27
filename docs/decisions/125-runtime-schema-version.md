@@ -1,6 +1,6 @@
 # ADR 125：运行时落盘结构的版本化——`schema_version`、拒绝优先与在飞对象钉版本
 
-- 状态：**草案，待评审**（2026-12-13 起草）｜日期：2026-12-13
+- 状态：**已实现上线，评审待补**（2026-12-20 标注；代码已合入 main）｜日期：2026-12-13
 - 上游：[039](039-s8a-session-model.md)（会话文件即身份）、
   [038](038-run-checkpoint.md)/[040](040-run-checkpoint-impl.md)（底片唯一真值源、
   账本 intent/result、恢复不重放）、[115](115-m1-controllable-long-tasks.md)（Task 快照）、

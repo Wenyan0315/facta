@@ -14,10 +14,16 @@ export const hasFailedCurrentCheck = (task) => {
   );
 };
 
+// 主 Agent 任务（未选技能）服务端恒报 readonly，但写入由逐次确认把关——
+// 它可写、可能产生交付物，不能按只读任务标注或计数（外评 2026-12-23 B5）。
+// 只读只认「选了技能且档位是只读」。
+export const isReadonlyTask = (task) =>
+  Boolean(task.skill) && task.authorization === "readonly";
+
 export function doneStatusLabel(task) {
   if (isVerifiedDone(task)) {
     return hasFailedCurrentCheck(task) ? "已验收（有检查失败）" : "已验收";
   }
-  if (task.authorization === "readonly") return "执行结束（只读）";
+  if (isReadonlyTask(task)) return "执行结束（只读）";
   return "执行结束（未验收）";
 }

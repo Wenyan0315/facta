@@ -5,6 +5,7 @@
 // 114 红线：往**工作仓**写目录须显式同意 ⇒ 切到就地式时先出确认行（含
 // 「连旧三桶一起搬过去」勾选），点确认才发 PUT。切回集中式不写工作仓，直接发。
 import { useState } from "preact/hooks";
+import { friendlyError } from "../errors.js";
 import { deleteProject, putProject } from "./api.js";
 
 export const MODE_ZH = {
@@ -36,8 +37,8 @@ export default function ProjectsPanel({ projects, onChanged }) {
       setRemoved(`已移除登记：${name}。记忆仍保留在 ${learnedPath}。`);
       onChanged?.();
     } catch (e) {
-      // 409「项目路径仍存在」等原样显示原因，不猜
-      setErr(`移除登记失败。${e.message}`);
+      // 409「项目路径仍存在」等 4xx 详情原样透出（friendlyError 只重写网络/5xx）
+      setErr(friendlyError(e, "移除登记失败"));
     } finally {
       setBusy(false);
     }

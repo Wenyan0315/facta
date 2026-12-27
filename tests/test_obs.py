@@ -278,3 +278,16 @@ def test_file_exporter_writes_jsonl(tmp_path):
         for line in metrics[0].read_text(encoding="utf-8").splitlines()
     }
     assert "facta.test.counter" in metric_names
+
+
+# ---------- 工具成败分类（外评 ER-20261220-06） ----------
+
+
+def test_classify_tool_result_known_failure_prefixes():
+    """不走异常路径的失败文案必须认作 error，否则错误率被系统性低估。"""
+    assert obs._classify_tool_result("错误：超时") == "error"
+    assert obs._classify_tool_result("文件不存在：a.py（可用 list_dir 浏览目录）") == "error"
+    assert obs._classify_tool_result("MCP 服务器已离线，无法调用 x") == "error"
+    assert obs._classify_tool_result("操作被确认闸门拒绝") == "denied"
+    assert obs._classify_tool_result("第 1-3 行：...") == "ok"
+    assert obs._classify_tool_result(None) == "ok"

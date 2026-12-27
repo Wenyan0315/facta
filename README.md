@@ -230,12 +230,12 @@ See the [architecture guide](docs/architecture.md) and 127 [decision records](do
   BGE-M3 embeddings + an incremental ChromaDB vector store + a knowledge graph (extraction / incremental sync / query primitives); retrieval always carries provenance.
 - **LLM 网关 / LLM gateway**：OpenAI 兼容接口；记账、重试超时、双档缓存、熔断四件套 + FallbackLLM 降级链。<br>
   An OpenAI-compatible interface with metering, retry/timeout, two-tier caching, and circuit breaking, plus a FallbackLLM degradation chain.
-- **崩溃恢复 / Crash recovery**：工具边界落盘账本，进程被 kill -9 后重启自动 heal，已记录的结果原样恢复；结果未知的副作用会提示模型先核验再继续。<br>
-  A ledger is persisted at tool boundaries; after a kill -9 the process self-heals on restart — recorded results are restored as-is, and side effects with unknown outcomes prompt the model to verify before continuing.
+- **崩溃恢复 / Crash recovery**：工具边界落盘账本，进程被 kill -9 后重启自动 heal，已记录的结果原样恢复；结果未知的副作用会提示模型先核验再继续。逐工具账本由 Web 服务维护；CLI 只在轮末落盘（ADR 040）。<br>
+  A ledger is persisted at tool boundaries; after a kill -9 the process self-heals on restart — recorded results are restored as-is, and side effects with unknown outcomes prompt the model to verify before continuing. The per-tool ledger is maintained by the Web server; the CLI persists only at round end (ADR 040).
 - **安全收口 / Safety gates**：L0/L1 命令白名单 + L2 确认缝、外部命令三档执行隔离（`FACTA_SANDBOX`：none / workspace-write / container；后端按平台探测 seatbelt 或 bwrap，无可用后端时诚实降级不假装有围栏）× 三档确认策略（`FACTA_APPROVAL_POLICY`：untrusted / on-request / never）、记忆写入围栏、审计 append-only；当前档位与实际后端在 Web 侧栏徽章直接可见。<br>
   L0/L1 command whitelists + an L2 confirmation gate, three-tier sandboxing for external commands (`FACTA_SANDBOX`: none / workspace-write / container; seatbelt or bwrap backend detected per platform, with honest degradation when no backend is available) × three-tier approval policy (`FACTA_APPROVAL_POLICY`: untrusted / on-request / never), a memory-write fence, and append-only audit logs; the configured level and actual backend are visible on the web sidebar badge.
-- **CLI + Web 双壳 + VS Code 宿主 / CLI + Web shells + VS Code host**：FastAPI + SSE 流式（仅绑 127.0.0.1），零构建对话壳 + Preact 八入口（任务 / 记忆 / 知识图谱 / 语料 / MCP 配置 / 方案评审 / 开工 Brief / 项目）；VS Code 壳单跳 iframe 复用同一界面，附任务面板命令（`facta.openTasks`）与状态栏只读计数。<br>
-  FastAPI + SSE streaming (bound to 127.0.0.1 only): a zero-build chat shell plus eight Preact entries — tasks / memory / knowledge graph / corpus / MCP config / review / brief / projects. The VS Code host reuses the same UI via a single-hop iframe, adding a task-panel command and read-only status-bar counts.
+- **CLI + Web 双壳 + VS Code 宿主 / CLI + Web shells + VS Code host**：FastAPI + SSE 流式（仅绑 127.0.0.1），零构建对话壳 + Preact 十一入口（任务视图（主入口）/ 任务 / 记忆 / 知识图谱 / 语料 / MCP 配置 / 方案评审 / 开工 Brief / 项目 / 代码交付 / 技能）；VS Code 壳单跳 iframe 复用同一界面，附任务面板命令（`facta.openTasks`）与状态栏只读计数。<br>
+  FastAPI + SSE streaming (bound to 127.0.0.1 only): a zero-build chat shell plus eleven Preact entries — home (task view) / tasks / memory / knowledge graph / corpus / MCP config / review / brief / projects / code / skills. The VS Code host reuses the same UI via a single-hop iframe, adding a task-panel command and read-only status-bar counts.
 - **离线评估 / Offline evaluation**：冻结题库 + git archive 副本剥离 + 注入金丝雀 + LLM-as-judge，CI 中与单元测试同跑。<br>
   A frozen scenario bank + git-archive copy isolation + injection canaries + LLM-as-judge, running in CI alongside unit tests.
 
@@ -283,6 +283,7 @@ Honest about current boundaries (M1–M4 ledger; nothing undelivered is claimed 
 | 任务事件续传有窗口 / Task-event replay window is bounded | 断线重连超出发射端 500 条环形缓冲就退化为全量快照自愈（幂等，大列表会闪一下）；任务面事件本身不落盘 / reconnects beyond the 500-event ring fall back to an idempotent full snapshot; task events themselves are not persisted |
 | 扩展不上 marketplace / Extension not on marketplace | VS Code 壳本地打包：`cd vscode && npm install && npm run compile && npx --yes @vscode/vsce package`，再手工安装 `.vsix` / build locally with that sequence, then install the `.vsix` |
 | 无 CHANGELOG.md / No CHANGELOG.md | 变更历史真值源 = ADR + GitHub Release notes / change history lives in ADRs + GitHub Release notes |
+| 长任务无人值守时长未验收 / Unattended long-task duration not accepted | M1 的「≥1 小时无人值守跑完」验收钉子六轮未达成，失败模式为模型在重活步骤前弃跑/跳步（调度/续跑/保险丝按设计工作），详见 [M1 验收报告](m1-acceptance-report.md) / M1's ≥1h unattended-run criterion was not met in six rounds — the model quits before heavy steps (scheduling/resume/fuses worked as designed); see the [M1 acceptance report](m1-acceptance-report.md) |
 
 ---
 
